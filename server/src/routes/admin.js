@@ -1,0 +1,169 @@
+import express from 'express';
+import { maskKey, PROVIDER_TYPES } from '../config/loader.js';
+import {
+  chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
+} from '../adapters/normalize.js';
+import { handleCanonicalRequest } from '../core/handler.js';
+
+export function createAdminRouter(app) {
+  const router = express.Router();
+
+  // ---- providers ----
+  router.get('/providers', (req, res) => {
+    res.json(app.cfg.providers.map(maskProvider));
+  });
+
+  router.post('/providers', (req, res) => {
+    const p = req.body;
+    if (!p.id || !PROVIDER_TYPES.includes(p.type) || !p.base_url) {
+      return res.status(400).json({ error: { type: 'invalid_provider', message: 'id/type/base_url 必填，type 需是 ' + PROVIDER_TYPES.join('/') } });
+    }
+    if (app.cfg.providers.some((x) => x.id === p.id)) {
+      return res.status(409).json({ error: { type: 'duplicate_id', message: `provider id "${p.id}" 已存在` } });
+    }
+    const provider = {
+      id: p.id, name: p.name || p.id, type: p.type, base_url: p.base_url,
+      api_key: p.api_key || '', enabled: p.enabled !== false,
+      timeout_ms: p.timeout_ms || app.cfg.gateway.request_timeout_ms,
+      headers: p.headers || {}, paths: p.paths || {},
+    };
+    app.cfg.providers.push(provider);
+    app.saveConfig();
+    res.status(201).json(maskProvider(provider));
+  });
+
+  router.put('/providers/:id', (req, res) => {
+    const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
+    const existing = app.cfg.providers[idx];
+    const patch = req.body || {};
+    // api_key 为空字符串表示“不修改”，避免前端回显掩码后误写回
+    if (patch.api_key === '') delete patch.api_key;
+    app.cfg.providers[idx] = { ...existing, ...patch, id: existing.id };
+    app.saveConfig();
+    res.json(maskProvider(app.cfg.providers[idx]));
+  });
+
+  // 复制一个 provider：同一个中转站常常同时支持多种协议（比如既能走
+  // openai-chat 又能走 anthropic-messages），复制时把 base_url/api_key 原样
+  // 带过去，只需要在前端改 id 和 type，真实 api_key 全程不经过浏览器。
+  router.post('/providers/:id/duplicate', (req, res) => {
+    const source = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!source) return res.status(404).json({ error: { type: 'not_found' } });
+
+    const newId = req.body?.id;
+    if (!newId) return res.status(400).json({ error: { type: 'invalid_body', message: '需要新的 id' } });
+    if (app.cfg.providers.some((x) => x.id === newId)) {
+      return res.status(409).json({ error: { type: 'duplicate_id', message: `provider id "${newId}" 已存在` } });
+    }
+    const newType = req.body?.type;
+    if (newType && !PROVIDER_TYPES.includes(newType)) {
+      return res.status(400).json({ error: { type: 'invalid_type', message: 'type 需是 ' + PROVIDER_TYPES.join('/') } });
+    }
+
+    const copy = {
+      ...source,
+      id: newId,
+      name: req.body?.name || `${source.name} (副本)`,
+      type: newType || source.type,
+      // paths 是按 type 走的固定后缀（chat/responses/messages 三选一），
+      // 换了 type 后旧的 paths 覆盖不一定还适用，直接清空让路由用默认路径。
+      paths: newType && newType !== source.type ? {} : { ...source.paths },
+      headers: { ...source.headers },
+    };
+    app.cfg.providers.push(copy);
+    app.saveConfig();
+    res.status(201).json(maskProvider(copy));
+  });
+
+  router.delete('/providers/:id', (req, res) => {
+    const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
+    app.cfg.providers.splice(idx, 1);
+    for (const model of Object.keys(app.cfg.routes)) {
+      app.cfg.routes[model] = app.cfg.routes[model].filter((r) => r.provider_id !== req.params.id);
+      if (app.cfg.routes[model].length === 0) delete app.cfg.routes[model];
+    }
+    app.saveConfig();
+    res.status(204).end();
+  });
+
+  // ---- routes（模型 -> provider 优先级列表） ----
+  router.get('/routes', (req, res) => {
+    res.json(app.cfg.routes);
+  });
+
+  router.put('/routes/:model', (req, res) => {
+    const model = req.params.model;
+    const list = req.body;
+    if (!Array.isArray(list)) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: '需要 [{provider_id,priority,enabled}] 数组' } });
+    }
+    for (const r of list) {
+      if (!r.provider_id || !app.cfg.providers.some((p) => p.id === r.provider_id)) {
+        return res.status(400).json({ error: { type: 'unknown_provider', message: `未知 provider_id: ${r.provider_id}` } });
+      }
+    }
+    app.cfg.routes[model] = list.map((r, i) => ({
+      provider_id: r.provider_id,
+      priority: r.priority ?? i + 1,
+      enabled: r.enabled !== false,
+    }));
+    app.saveConfig();
+    res.json(app.cfg.routes[model]);
+  });
+
+  router.delete('/routes/:model', (req, res) => {
+    delete app.cfg.routes[req.params.model];
+    app.saveConfig();
+    res.status(204).end();
+  });
+
+  // ---- health ----
+  router.get('/health', (req, res) => {
+    res.json(app.health.snapshot());
+  });
+
+  router.post('/health/reset', (req, res) => {
+    app.health.reset(req.body?.provider_id, req.body?.model);
+    res.json(app.health.snapshot());
+  });
+
+  // ---- logs ----
+  router.get('/logs', (req, res) => {
+    const limit = Math.min(parseInt(req.query.limit, 10) || 100, app.cfg.gateway.max_log_entries);
+    res.json(app.logs.list(limit));
+  });
+
+  router.delete('/logs', (req, res) => {
+    app.logs.clear();
+    res.status(204).end();
+  });
+
+  // ---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----
+  router.post('/test', async (req, res) => {
+    const { model, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
+    if (!model) return res.status(400).json({ error: { type: 'invalid_body', message: '需要 model' } });
+
+    let canonical;
+    if (kind === 'responses') {
+      canonical = responsesRequestToCanonical({ model, input: prompt, max_output_tokens: max_tokens, stream: false });
+    } else if (kind === 'messages') {
+      canonical = messagesRequestToCanonical({ model, messages: [{ role: 'user', content: prompt }], max_tokens, stream: false });
+    } else {
+      canonical = chatRequestToCanonical({ model, messages: [{ role: 'user', content: prompt }], max_tokens, stream: false });
+    }
+    await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res });
+  });
+
+  router.get('/config/gateway', (req, res) => {
+    const { local_api_key, ...rest } = app.cfg.gateway;
+    res.json({ ...rest, local_api_key: maskKey(local_api_key) });
+  });
+
+  return router;
+}
+
+function maskProvider(p) {
+  return { ...p, api_key: maskKey(p.api_key) };
+}

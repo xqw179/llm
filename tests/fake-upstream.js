@@ -1,0 +1,274 @@
+// 测试用假上游：模拟 openai-chat / openai-responses / anthropic-messages 三种协议，
+// 并可通过环境变量控制某个 provider 的行为（success / 403 / cloudflare / 500 / slow）。
+import express from 'express';
+
+// 记录每个 provider 实际收到的最后一次请求体，供测试断言"网关确实把某个
+// 字段（如 reasoning_effort / thinking）转发到了上游"，而不仅仅是转换函数
+// 单元测试层面看起来正确。
+export const lastReceivedRequests = { chat: null, responses: null, messages: null };
+
+export function startFakeUpstream(port) {
+  const app = express();
+  app.use(express.json());
+
+  function behaviorFor(req) {
+    return req.headers['x-fake-behavior'] || 'ok';
+  }
+
+  app.post('/chat/completions', async (req, res) => {
+    lastReceivedRequests.chat = req.body;
+    const behavior = behaviorFor(req);
+    if (await maybeFail(res, behavior)) return;
+    if (req.body.stream) return streamChat(res, { ...req.body, __fakeBehavior: behavior });
+    if (behavior === 'tool-call') {
+      return res.json({
+        id: 'fake-chat-tool-1',
+        model: req.body.model,
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{ id: 'call_abc123', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+        usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+      });
+    }
+    res.json({
+      id: 'fake-chat-1',
+      model: req.body.model,
+      choices: [{ index: 0, message: { role: 'assistant', content: `echo:${lastUserText(req.body.messages)}` }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+    });
+  });
+
+  app.post('/responses', async (req, res) => {
+    lastReceivedRequests.responses = req.body;
+    const behavior = behaviorFor(req);
+    if (await maybeFail(res, behavior)) return;
+    if (req.body.stream) return streamResponses(res, req.body);
+    if (behavior === 'tool-call') {
+      return res.json({
+        id: 'fake-resp-tool-1',
+        model: req.body.model,
+        status: 'completed',
+        output: [{ type: 'function_call', call_id: 'call_xyz789', name: 'get_time', arguments: '{"tz":"UTC"}' }],
+        usage: { prompt_tokens: 18, completion_tokens: 7, total_tokens: 25 },
+      });
+    }
+    const text = typeof req.body.input === 'string' ? req.body.input : lastUserText(req.body.input || []);
+    res.json({
+      id: 'fake-resp-1',
+      model: req.body.model,
+      status: 'completed',
+      output_text: `echo:${text}`,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `echo:${text}` }] }],
+      usage: { prompt_tokens: 8, completion_tokens: 3, total_tokens: 11 },
+    });
+  });
+
+  app.post('/v1/messages', async (req, res) => {
+    lastReceivedRequests.messages = req.body;
+    const behavior = behaviorFor(req);
+    if (await maybeFail(res, behavior)) return;
+    if (req.body.stream) return streamMessages(res, req.body);
+    if (behavior === 'tool-call') {
+      return res.json({
+        id: 'fake-msg-tool-1',
+        type: 'message',
+        role: 'assistant',
+        model: req.body.model,
+        content: [{ type: 'tool_use', id: 'toolu_abc', name: 'get_time', input: { tz: 'UTC' } }],
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 15, output_tokens: 5 },
+      });
+    }
+    res.json({
+      id: 'fake-msg-1',
+      type: 'message',
+      role: 'assistant',
+      model: req.body.model,
+      content: [{ type: 'text', text: `echo:${lastUserText(req.body.messages)}` }],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 6, output_tokens: 2 },
+    });
+  });
+
+  return new Promise((resolve) => {
+    const server = app.listen(port, '127.0.0.1', () => resolve(server));
+  });
+}
+
+async function maybeFail(res, behavior) {
+  if (behavior === 'ok') return false;
+  if (behavior === '403') {
+    res.status(403).json({ error: { type: 'auth_failed', message: 'fake 403' } });
+    return true;
+  }
+  if (behavior === 'cloudflare') {
+    res.status(403).set('Content-Type', 'text/html').send('<html><body>Sorry, you have been blocked cloudflare</body></html>');
+    return true;
+  }
+  if (behavior === '500') {
+    res.status(500).json({ error: { type: 'server_error', message: 'fake 500' } });
+    return true;
+  }
+  if (behavior === '429') {
+    res.status(429).json({ error: { type: 'rate_limit_error', message: 'fake 429' } });
+    return true;
+  }
+  return false;
+}
+
+function lastUserText(messages) {
+  const arr = Array.isArray(messages) ? messages : [];
+  const last = arr[arr.length - 1];
+  if (!last) return '';
+  return typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
+}
+
+function streamChat(res, body) {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (behaviorHeader(body) === 'tool-call') return streamChatToolCall(res, body);
+  const parts = ['He', 'llo', '!'];
+  writeSSEChunks(res, parts, (t) => JSON.stringify({ id: 'fake-chat-1', model: body.model, choices: [{ index: 0, delta: { content: t }, finish_reason: null }] }), () => JSON.stringify({ id: 'fake-chat-1', model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } }), '[DONE]');
+}
+
+function streamResponses(res, body) {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (behaviorHeader(body) === 'tool-call') return streamResponsesToolCall(res, body);
+  const parts = ['He', 'llo', '!'];
+  writeSSEChunks(
+    res, parts,
+    (t) => JSON.stringify({ type: 'response.output_text.delta', delta: t }),
+    () => JSON.stringify({ type: 'response.completed', response: { id: 'fake-resp-1', model: body.model, usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } } }),
+    null
+  );
+}
+
+function streamMessages(res, body) {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (behaviorHeader(body) === 'tool-call') return streamMessagesToolCall(res, body);
+  const parts = ['He', 'llo', '!'];
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i < parts.length) {
+      res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: parts[i] } })}\n\n`);
+      i++;
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}
+
+// x-fake-behavior 是 header，不在 body 里；streamChat/streamResponses/streamMessages
+// 只拿到了 body，behaviorFor(req) 又只在最外层的 route handler 里能拿到 req。
+// 简化处理：直接把 behavior 字符串挂在 body 上传进来（见下面三个 route handler
+// 里 streamXxx 调用前的赋值），避免为此重新设计整条调用链的参数传递。
+function behaviorHeader(body) {
+  return body.__fakeBehavior;
+}
+
+// 模拟 OpenAI Chat 的流式工具调用：tool_calls[0].function.arguments 按分段
+// 字符串增量推送，最后一个 chunk 带 finish_reason: 'tool_calls'。
+function streamChatToolCall(res, body) {
+  const argParts = ['{"tz"', ':"UTC"}'];
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i === 0) {
+      // 第一个 chunk：带 id/name，arguments 是这次的第一段
+      res.write(`data: ${JSON.stringify({
+        id: 'fake-chat-tool-stream-1', model: body.model,
+        choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_stream_abc', type: 'function', function: { name: 'get_time', arguments: argParts[0] } }] }, finish_reason: null }],
+      })}\n\n`);
+      i++;
+    } else if (i < argParts.length) {
+      res.write(`data: ${JSON.stringify({
+        id: 'fake-chat-tool-stream-1', model: body.model,
+        choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: argParts[i] } }] }, finish_reason: null }],
+      })}\n\n`);
+      i++;
+    } else {
+      res.write(`data: ${JSON.stringify({
+        id: 'fake-chat-tool-stream-1', model: body.model,
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}
+
+// 模拟 Anthropic 的流式 tool_use：content_block_start(type:tool_use) ->
+// content_block_delta(input_json_delta 分段) -> content_block_stop -> message_delta -> message_stop。
+function streamMessagesToolCall(res, body) {
+  const argParts = ['{"tz"', ':"UTC"}'];
+  let phase = 0; // 0=start, 1..argParts.length=delta, 之后 stop -> message_delta -> message_stop
+  const timer = setInterval(() => {
+    if (phase === 0) {
+      res.write(`data: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_stream_abc', name: 'get_time', input: {} } })}\n\n`);
+      phase++;
+    } else if (phase <= argParts.length) {
+      res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: argParts[phase - 1] } })}\n\n`);
+      phase++;
+    } else if (phase === argParts.length + 1) {
+      res.write(`data: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n`);
+      phase++;
+    } else if (phase === argParts.length + 2) {
+      res.write(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 5 } })}\n\n`);
+      phase++;
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}
+
+// 模拟 OpenAI Responses 的流式 function_call：output_item.added ->
+// function_call_arguments.delta(分段) -> output_item.done -> response.completed。
+function streamResponsesToolCall(res, body) {
+  const argParts = ['{"tz"', ':"UTC"}'];
+  let phase = 0;
+  const timer = setInterval(() => {
+    if (phase === 0) {
+      res.write(`data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', call_id: 'call_stream_xyz', name: 'get_time' } })}\n\n`);
+      phase++;
+    } else if (phase <= argParts.length) {
+      res.write(`data: ${JSON.stringify({ type: 'response.function_call_arguments.delta', output_index: 0, delta: argParts[phase - 1] })}\n\n`);
+      phase++;
+    } else if (phase === argParts.length + 1) {
+      res.write(`data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', call_id: 'call_stream_xyz', name: 'get_time', arguments: argParts.join('') } })}\n\n`);
+      phase++;
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'fake-resp-tool-stream-1', model: body.model, usage: { prompt_tokens: 18, completion_tokens: 7, total_tokens: 25 } } })}\n\n`);
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}
+
+function writeSSEChunks(res, parts, encodeText, encodeFinish, doneMarker) {
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i < parts.length) {
+      res.write(`data: ${encodeText(parts[i])}\n\n`);
+      i++;
+    } else {
+      res.write(`data: ${encodeFinish()}\n\n`);
+      if (doneMarker) res.write(`data: ${doneMarker}\n\n`);
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}

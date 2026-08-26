@@ -1,0 +1,347 @@
+// 流式增量的协议互转：把任意上游的 SSE data 帧解析成 canonical delta，
+// 再按客户端期望的协议重新编码成对应的 SSE data 帧。
+//
+// canonical delta 形状：
+// - { type: 'text', text }
+// - { type: 'tool_call_delta', index, id?, name?, arguments_delta? }
+//   —— id/name 只出现在该 index 第一次出现时（工具调用刚开始，
+//      此时 arguments_delta 为空字符串）；之后同一 index 的增量只带
+//      arguments_delta（分段的 JSON 参数字符串，客户端侧拼接后才是完整参数）。
+// - { type: 'tool_call_stop', index }
+//   —— 该 index 对应的工具调用参数已经完整，可以收尾。
+// - { type: 'finish', finish_reason?, usage?, model?, id? }
+// - { type: 'done' }
+// - { type: 'noop' }
+//
+// 流式工具调用是本模块最复杂的部分：三个协议的“增量”粒度完全不同
+// （OpenAI Chat 按 tool_calls[].function.arguments 字符串增量；Anthropic 按
+// content_block_start/delta(input_json_delta)/stop 三段式；OpenAI Responses
+// 按 output_item.added + function_call_arguments.delta + .done）。这里的策略是
+// 解析时把它们都拍扁成上面的 tool_call_delta/tool_call_stop 两种通用事件，
+// 编码时再按目标协议重建对应的分段事件，必要的跨 chunk 状态（index 映射、
+// 累积的 arguments 字符串）存在 ctx 里，由 newStreamContext 创建。
+
+import crypto from 'node:crypto';
+
+export function parseChatChunk(dataStr) {
+  if (dataStr === '[DONE]') return { type: 'done' };
+  let json;
+  try {
+    json = JSON.parse(dataStr);
+  } catch {
+    return null;
+  }
+  const choice = json.choices?.[0];
+  const delta = choice?.delta || {};
+  const finish = choice?.finish_reason ?? null;
+
+  // OpenAI 每个 chunk 的 delta.tool_calls 实际上总是单元素数组（每次只推进
+  // 一个工具调用的一小步）；即使理论上可能出现多元素，这里只取第一个，
+  // 多余的会被丢弃——这是已知的简化，真实 API 观察到的行为都是单元素。
+  if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+    const tc = delta.tool_calls[0];
+    return {
+      type: 'tool_call_delta',
+      index: tc.index ?? 0,
+      id: tc.id,
+      name: tc.function?.name,
+      arguments_delta: tc.function?.arguments,
+      raw: json,
+    };
+  }
+
+  const text = delta.content ?? '';
+  return {
+    type: text ? 'text' : finish ? 'finish' : 'noop',
+    text,
+    finish_reason: finish,
+    usage: json.usage || null,
+    model: json.model,
+    id: json.id,
+    raw: json,
+  };
+}
+
+export function parseMessagesEvent(dataStr) {
+  let json;
+  try {
+    json = JSON.parse(dataStr);
+  } catch {
+    return null;
+  }
+  switch (json.type) {
+    case 'content_block_start':
+      if (json.content_block?.type === 'tool_use') {
+        return {
+          type: 'tool_call_delta',
+          index: json.index,
+          id: json.content_block.id,
+          name: json.content_block.name,
+          arguments_delta: '',
+          raw: json,
+        };
+      }
+      return { type: 'noop', raw: json }; // 文本块的 start，当前实现不需要显式处理
+    case 'content_block_delta':
+      if (json.delta?.type === 'input_json_delta') {
+        return { type: 'tool_call_delta', index: json.index, arguments_delta: json.delta.partial_json || '', raw: json };
+      }
+      return { type: 'text', text: json.delta?.text || '', raw: json };
+    case 'content_block_stop':
+      // 文本块和工具块共用同一个事件类型，这里不区分——是不是真的对应一个
+      // 工具调用，由 handler.js 里维护的 index 集合在调用 encode 前过滤决定。
+      return { type: 'tool_call_stop', index: json.index, raw: json };
+    case 'message_delta':
+      return { type: 'finish', finish_reason: json.delta?.stop_reason || null, usage: json.usage, raw: json };
+    case 'message_stop':
+      return { type: 'done', raw: json };
+    default:
+      return { type: 'noop', raw: json };
+  }
+}
+
+export function parseResponsesEvent(dataStr) {
+  let json;
+  try {
+    json = JSON.parse(dataStr);
+  } catch {
+    return null;
+  }
+  switch (json.type) {
+    case 'response.output_text.delta':
+      return { type: 'text', text: json.delta || '', raw: json };
+    case 'response.output_item.added':
+      if (json.item?.type === 'function_call') {
+        return {
+          type: 'tool_call_delta',
+          index: json.output_index ?? 0,
+          id: json.item.call_id ?? json.item.id,
+          name: json.item.name,
+          arguments_delta: '',
+          raw: json,
+        };
+      }
+      return { type: 'noop', raw: json };
+    case 'response.function_call_arguments.delta':
+      return { type: 'tool_call_delta', index: json.output_index ?? 0, arguments_delta: json.delta || '', raw: json };
+    case 'response.output_item.done':
+      if (json.item?.type === 'function_call') {
+        return { type: 'tool_call_stop', index: json.output_index ?? 0, raw: json };
+      }
+      return { type: 'noop', raw: json };
+    case 'response.completed':
+      return {
+        type: 'finish',
+        finish_reason: 'stop',
+        usage: json.response?.usage,
+        model: json.response?.model,
+        id: json.response?.id,
+        raw: json,
+      };
+    default:
+      return { type: 'noop', raw: json };
+  }
+}
+
+// ---- canonical delta -> 各协议 SSE data 帧字符串（不含 "data: " 前缀和空行） ----
+
+export function encodeAsChatChunk(delta, ctx) {
+  if (delta.type === 'done') return '[DONE]';
+
+  if (delta.type === 'tool_call_delta') {
+    const toolCall = { index: delta.index };
+    if (delta.id) {
+      toolCall.id = delta.id;
+      toolCall.type = 'function';
+    }
+    if (delta.name != null || delta.arguments_delta != null) {
+      toolCall.function = {};
+      if (delta.name != null) toolCall.function.name = delta.name;
+      if (delta.arguments_delta != null) toolCall.function.arguments = delta.arguments_delta;
+    }
+    return JSON.stringify({
+      id: ctx.id,
+      object: 'chat.completion.chunk',
+      created: ctx.created,
+      model: ctx.model,
+      choices: [{ index: 0, delta: { tool_calls: [toolCall] }, finish_reason: null }],
+    });
+  }
+  if (delta.type === 'tool_call_stop') return null; // OpenAI Chat 协议不需要单独的“工具块结束”事件
+
+  const payload = {
+    id: ctx.id,
+    object: 'chat.completion.chunk',
+    created: ctx.created,
+    model: ctx.model,
+    choices: [
+      {
+        index: 0,
+        delta: delta.type === 'text' ? { content: delta.text } : {},
+        finish_reason: delta.type === 'finish' ? normalizeFinishReason(delta.finish_reason, 'chat') || 'stop' : null,
+      },
+    ],
+  };
+  if (delta.usage) payload.usage = toOpenAIUsageShape(delta.usage);
+  return JSON.stringify(payload);
+}
+
+export function encodeAsMessagesEvent(delta, ctx) {
+  if (delta.type === 'tool_call_delta') {
+    const isFirstSeen = !ctx._anthropicBlockMap.has(delta.index);
+    if (isFirstSeen) {
+      const blockIndex = ctx._anthropicNextBlockIndex++;
+      ctx._anthropicBlockMap.set(delta.index, blockIndex);
+      return {
+        event: 'content_block_start',
+        data: JSON.stringify({
+          type: 'content_block_start',
+          index: blockIndex,
+          content_block: { type: 'tool_use', id: delta.id, name: delta.name, input: {} },
+        }),
+      };
+    }
+    const blockIndex = ctx._anthropicBlockMap.get(delta.index);
+    return {
+      event: 'content_block_delta',
+      data: JSON.stringify({
+        type: 'content_block_delta',
+        index: blockIndex,
+        delta: { type: 'input_json_delta', partial_json: delta.arguments_delta || '' },
+      }),
+    };
+  }
+  if (delta.type === 'tool_call_stop') {
+    if (!ctx._anthropicBlockMap.has(delta.index)) return null; // 不是工具块的收尾（比如文本块），忽略
+    const blockIndex = ctx._anthropicBlockMap.get(delta.index);
+    return { event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) };
+  }
+
+  if (delta.type === 'text') {
+    return {
+      event: 'content_block_delta',
+      data: JSON.stringify({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: delta.text },
+      }),
+    };
+  }
+  if (delta.type === 'finish') {
+    return {
+      event: 'message_delta',
+      data: JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: normalizeFinishReason(delta.finish_reason, 'messages') || 'end_turn' },
+        usage: toAnthropicUsageShape(delta.usage),
+      }),
+    };
+  }
+  if (delta.type === 'done') {
+    return { event: 'message_stop', data: JSON.stringify({ type: 'message_stop' }) };
+  }
+  return null;
+}
+
+export function encodeAsResponsesEvent(delta, ctx) {
+  if (delta.type === 'tool_call_delta') {
+    const isFirstSeen = !ctx._responsesToolStarted.has(delta.index);
+    if (isFirstSeen) {
+      ctx._responsesToolStarted.set(delta.index, { id: delta.id, name: delta.name });
+      ctx._responsesArgsAccum.set(delta.index, '');
+      return {
+        event: 'response.output_item.added',
+        data: JSON.stringify({
+          type: 'response.output_item.added',
+          output_index: delta.index,
+          item: { type: 'function_call', call_id: delta.id, name: delta.name },
+        }),
+      };
+    }
+    const prev = ctx._responsesArgsAccum.get(delta.index) || '';
+    ctx._responsesArgsAccum.set(delta.index, prev + (delta.arguments_delta || ''));
+    return {
+      event: 'response.function_call_arguments.delta',
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.delta',
+        output_index: delta.index,
+        delta: delta.arguments_delta || '',
+      }),
+    };
+  }
+  if (delta.type === 'tool_call_stop') {
+    if (!ctx._responsesToolStarted.has(delta.index)) return null;
+    const fullArgs = ctx._responsesArgsAccum.get(delta.index) || '';
+    return {
+      event: 'response.function_call_arguments.done',
+      data: JSON.stringify({ type: 'response.function_call_arguments.done', output_index: delta.index, arguments: fullArgs }),
+    };
+  }
+
+  if (delta.type === 'text') {
+    return {
+      event: 'response.output_text.delta',
+      data: JSON.stringify({ type: 'response.output_text.delta', delta: delta.text }),
+    };
+  }
+  if (delta.type === 'finish') {
+    return {
+      event: 'response.completed',
+      data: JSON.stringify({
+        type: 'response.completed',
+        response: {
+          id: ctx.id,
+          model: ctx.model,
+          usage: toOpenAIUsageShape(delta.usage),
+          status: 'completed',
+        },
+      }),
+    };
+  }
+  return null;
+}
+
+export function newStreamContext(model) {
+  return {
+    id: `llgw-${crypto.randomUUID()}`,
+    model,
+    created: Math.floor(Date.now() / 1000),
+    // 以下字段只在编码目标协议需要“记住跨 chunk 状态”时用到：
+    // Anthropic 目标：源 index -> 分配的 content block index（从 1 开始，
+    // 0 留给文本流，和既有文本编码里硬编码的 index:0 保持一致）。
+    _anthropicBlockMap: new Map(),
+    _anthropicNextBlockIndex: 1,
+    // Responses 目标：记录每个 index 是否已发过 output_item.added，
+    // 以及累积的 arguments 字符串，用于 stop 时补发完整参数。
+    _responsesToolStarted: new Map(),
+    _responsesArgsAccum: new Map(),
+  };
+}
+
+// 把工具调用相关的 finish_reason 在协议间对齐；非工具调用场景原样返回
+// （文本场景的 finish_reason 语义差异是既有的、已在 README 记录的限制，
+// 这里不展开处理，只解决“工具调用完成”这一个信号必须能被目标协议正确
+// 识别的问题——否则客户端可能因为看到一个陌生的 finish_reason 值而误判）。
+function normalizeFinishReason(reason, targetKind) {
+  const isToolFinish = reason === 'tool_calls' || reason === 'tool_use';
+  if (!isToolFinish) return reason;
+  if (targetKind === 'chat') return 'tool_calls';
+  if (targetKind === 'messages') return 'tool_use';
+  return reason;
+}
+
+function toOpenAIUsageShape(u) {
+  if (!u) return undefined;
+  if (u.prompt_tokens != null) return u; // 已是 openai 形状
+  return {
+    prompt_tokens: u.input_tokens || 0,
+    completion_tokens: u.output_tokens || 0,
+    total_tokens: (u.input_tokens || 0) + (u.output_tokens || 0),
+  };
+}
+
+function toAnthropicUsageShape(u) {
+  if (!u) return undefined;
+  if (u.output_tokens != null) return u;
+  return { input_tokens: u.prompt_tokens || 0, output_tokens: u.completion_tokens || 0 };
+}

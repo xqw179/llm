@@ -1,0 +1,30 @@
+{
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 17888,
+    "local_api_key": "llgw-local-key-please-change",
+    "request_timeout_ms": 120000,
+    "cooldown_error_ms": 60000,
+    "cooldown_auth_ms": 300000,
+    "max_log_entries": 500
+  },
+  "providers": [
+    {
+      "id": "merge",
+      "name": "Merge Gateway",
+      "type": "openai-chat",
+      "base_url": "https://api-gateway.merge.dev/v1",
+      "api_key": "填你的 mg_ key",
+      "enabled": true,
+      "timeout_ms": 120000,
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+      }
+    }
+  ],
+  "routes": {
+    "glm-5.3": [
+      { "provider_id": "merge", "priority": 1, "enabled": true }
+    ]
+  }
+}
