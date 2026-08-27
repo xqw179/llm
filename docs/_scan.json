@@ -1,0 +1,937 @@
+{
+  "language": "node",
+  "file_count": 27,
+  "routes": [
+    {
+      "file": "server/src/app.js",
+      "line": 35,
+      "method": "GET",
+      "path": "/api/ping",
+      "handler": "line 35"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 47,
+      "method": "GET",
+      "path": "*",
+      "handler": "line 47"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 52,
+      "method": "GET",
+      "path": "/",
+      "handler": "line 52"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 12,
+      "method": "GET",
+      "path": "/providers",
+      "handler": "line 12"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 16,
+      "method": "POST",
+      "path": "/providers",
+      "handler": "line 16"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 35,
+      "method": "PUT",
+      "path": "/providers/:id",
+      "handler": "line 35"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 50,
+      "method": "POST",
+      "path": "/providers/:id/duplicate",
+      "handler": "line 50"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 79,
+      "method": "DELETE",
+      "path": "/providers/:id",
+      "handler": "line 79"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 99,
+      "method": "GET",
+      "path": "/routes",
+      "handler": "line 99"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 103,
+      "method": "PUT",
+      "path": "/routes/:model",
+      "handler": "line 103"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 123,
+      "method": "DELETE",
+      "path": "/routes/:model",
+      "handler": "line 123"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 130,
+      "method": "GET",
+      "path": "/health",
+      "handler": "line 130"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 134,
+      "method": "POST",
+      "path": "/health/reset",
+      "handler": "line 134"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 140,
+      "method": "GET",
+      "path": "/logs",
+      "handler": "line 140"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 145,
+      "method": "DELETE",
+      "path": "/logs",
+      "handler": "line 145"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 151,
+      "method": "POST",
+      "path": "/test",
+      "handler": "line 151"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 166,
+      "method": "GET",
+      "path": "/config/gateway",
+      "handler": "line 166"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 12,
+      "method": "POST",
+      "path": "/chat/completions",
+      "handler": "line 12"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 17,
+      "method": "POST",
+      "path": "/responses",
+      "handler": "line 17"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 22,
+      "method": "POST",
+      "path": "/messages",
+      "handler": "line 22"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 28,
+      "method": "GET",
+      "path": "/models",
+      "handler": "line 28"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 18,
+      "method": "POST",
+      "path": "/chat/completions",
+      "handler": "line 18"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 47,
+      "method": "POST",
+      "path": "/responses",
+      "handler": "line 47"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 72,
+      "method": "POST",
+      "path": "/v1/messages",
+      "handler": "line 72"
+    }
+  ],
+  "symbols": [
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 29,
+      "kind": "function",
+      "name": "chatRequestToCanonical",
+      "signature": "export function chatRequestToCanonical(body) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 51,
+      "kind": "function",
+      "name": "canonicalToChatRequest",
+      "signature": "export function canonicalToChatRequest(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 69,
+      "kind": "function",
+      "name": "responsesRequestToCanonical",
+      "signature": "export function responsesRequestToCanonical(body) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 98,
+      "kind": "function",
+      "name": "canonicalToResponsesRequest",
+      "signature": "export function canonicalToResponsesRequest(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 118,
+      "kind": "function",
+      "name": "messagesRequestToCanonical",
+      "signature": "export function messagesRequestToCanonical(body) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 119,
+      "kind": "arrow",
+      "name": "messages",
+      "signature": "const messages = (body.messages || []).map((m) => ({"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 137,
+      "kind": "function",
+      "name": "canonicalToMessagesRequest",
+      "signature": "export function canonicalToMessagesRequest(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 155,
+      "kind": "function",
+      "name": "chatResponseToCanonical",
+      "signature": "export function chatResponseToCanonical(json) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 176,
+      "kind": "function",
+      "name": "messagesResponseToCanonical",
+      "signature": "export function messagesResponseToCanonical(json) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 198,
+      "kind": "function",
+      "name": "responsesResponseToCanonical",
+      "signature": "export function responsesResponseToCanonical(json) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 231,
+      "kind": "function",
+      "name": "canonicalToChatResponse",
+      "signature": "export function canonicalToChatResponse(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 256,
+      "kind": "function",
+      "name": "canonicalToMessagesResponse",
+      "signature": "export function canonicalToMessagesResponse(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 275,
+      "kind": "function",
+      "name": "canonicalToResponsesResponse",
+      "signature": "export function canonicalToResponsesResponse(c) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 298,
+      "kind": "function",
+      "name": "normalizeUsage",
+      "signature": "function normalizeUsage(usage, from) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 314,
+      "kind": "function",
+      "name": "toOpenAIUsage",
+      "signature": "function toOpenAIUsage(u) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 319,
+      "kind": "function",
+      "name": "toAnthropicUsage",
+      "signature": "function toAnthropicUsage(u) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 326,
+      "kind": "function",
+      "name": "flattenContent",
+      "signature": "function flattenContent(content) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 337,
+      "kind": "function",
+      "name": "flattenResponsesContent",
+      "signature": "function flattenResponsesContent(content) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 348,
+      "kind": "function",
+      "name": "pick",
+      "signature": "function pick(obj, keys) {"
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 357,
+      "kind": "function",
+      "name": "safeParseJSON",
+      "signature": "function safeParseJSON(s) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 26,
+      "kind": "function",
+      "name": "parseChatChunk",
+      "signature": "export function parseChatChunk(dataStr) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 65,
+      "kind": "function",
+      "name": "parseMessagesEvent",
+      "signature": "export function parseMessagesEvent(dataStr) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 103,
+      "kind": "function",
+      "name": "parseResponsesEvent",
+      "signature": "export function parseResponsesEvent(dataStr) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 148,
+      "kind": "function",
+      "name": "encodeAsChatChunk",
+      "signature": "export function encodeAsChatChunk(delta, ctx) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 189,
+      "kind": "function",
+      "name": "encodeAsMessagesEvent",
+      "signature": "export function encodeAsMessagesEvent(delta, ctx) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 246,
+      "kind": "function",
+      "name": "encodeAsResponsesEvent",
+      "signature": "export function encodeAsResponsesEvent(delta, ctx) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 304,
+      "kind": "function",
+      "name": "newStreamContext",
+      "signature": "export function newStreamContext(model) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 325,
+      "kind": "function",
+      "name": "normalizeFinishReason",
+      "signature": "function normalizeFinishReason(reason, targetKind) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 333,
+      "kind": "function",
+      "name": "toOpenAIUsageShape",
+      "signature": "function toOpenAIUsageShape(u) {"
+    },
+    {
+      "file": "server/src/adapters/stream.js",
+      "line": 343,
+      "kind": "function",
+      "name": "toAnthropicUsageShape",
+      "signature": "function toAnthropicUsageShape(u) {"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 16,
+      "kind": "function",
+      "name": "createApp",
+      "signature": "export function createApp(cfgOverride, { configPath = CONFIG_PATH } = {}) {"
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 27,
+      "kind": "function",
+      "name": "loadConfig",
+      "signature": "export function loadConfig(configPath = CONFIG_PATH) {"
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 51,
+      "kind": "function",
+      "name": "saveConfig",
+      "signature": "export function saveConfig(cfg, configPath = CONFIG_PATH) {"
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 57,
+      "kind": "function",
+      "name": "maskKey",
+      "signature": "export function maskKey(key) {"
+    },
+    {
+      "file": "server/src/core/classify.js",
+      "line": 2,
+      "kind": "function",
+      "name": "classifyUpstream",
+      "signature": "export function classifyUpstream(status, contentType, bodyText) {"
+    },
+    {
+      "file": "server/src/core/classify.js",
+      "line": 3,
+      "kind": "arrow",
+      "name": "body",
+      "signature": "const body = (bodyText || '').slice(0, 4096);"
+    },
+    {
+      "file": "server/src/core/classify.js",
+      "line": 5,
+      "kind": "arrow",
+      "name": "isHtml",
+      "signature": "const isHtml = (contentType || '').includes('text/html');"
+    },
+    {
+      "file": "server/src/core/classify.js",
+      "line": 30,
+      "kind": "function",
+      "name": "classifyClientError",
+      "signature": "export function classifyClientError(err) {"
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 42,
+      "kind": "function",
+      "name": "handleCanonicalRequest",
+      "signature": "export async function handleCanonicalRequest({ app, clientKind, canonical, req, res }) {"
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 133,
+      "kind": "function",
+      "name": "encodeClientResponse",
+      "signature": "function encodeClientResponse(clientKind, c) {"
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 142,
+      "kind": "function",
+      "name": "mapStatusForClient",
+      "signature": "function mapStatusForClient(upstreamStatus, errorInfo) {"
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 148,
+      "kind": "function",
+      "name": "forwardStream",
+      "signature": "async function forwardStream({ app, clientKind, providerType, providerId, model, upstreamRes, req, res, traceId, attempts, startedAt }) {"
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 201,
+      "kind": "function",
+      "name": "writeEncoded",
+      "signature": "function writeEncoded(res, encoded) {"
+    },
+    {
+      "file": "server/src/core/health.js",
+      "line": 2,
+      "kind": "class",
+      "name": "HealthStore",
+      "signature": "export class HealthStore {"
+    },
+    {
+      "file": "server/src/core/logger.js",
+      "line": 4,
+      "kind": "class",
+      "name": "LogRing",
+      "signature": "export class LogRing {"
+    },
+    {
+      "file": "server/src/core/logger.js",
+      "line": 32,
+      "kind": "function",
+      "name": "summarizeBody",
+      "signature": "export function summarizeBody(body, max = 800) {"
+    },
+    {
+      "file": "server/src/core/logger.js",
+      "line": 39,
+      "kind": "function",
+      "name": "safeStringify",
+      "signature": "function safeStringify(obj) {"
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 2,
+      "kind": "function",
+      "name": "pickCandidates",
+      "signature": "export function pickCandidates(cfg, health, model, now = Date.now()) {"
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 3,
+      "kind": "arrow",
+      "name": "entries",
+      "signature": "const entries = (cfg.routes[model] || [])"
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 24,
+      "kind": "function",
+      "name": "upstreamRequestPath",
+      "signature": "export function upstreamRequestPath(provider) {"
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 25,
+      "kind": "arrow",
+      "name": "base",
+      "signature": "const base = (provider.base_url || '').replace(/\\/+$/, '');"
+    },
+    {
+      "file": "server/src/core/sse.js",
+      "line": 25,
+      "kind": "function",
+      "name": "indexOfEventBoundary",
+      "signature": "function indexOfEventBoundary(buf) {"
+    },
+    {
+      "file": "server/src/core/sse.js",
+      "line": 33,
+      "kind": "function",
+      "name": "extractData",
+      "signature": "function extractData(rawEvent) {"
+    },
+    {
+      "file": "server/src/core/sse.js",
+      "line": 40,
+      "kind": "function",
+      "name": "sseFrame",
+      "signature": "export function sseFrame(dataStr) {"
+    },
+    {
+      "file": "server/src/core/sse.js",
+      "line": 44,
+      "kind": "function",
+      "name": "sseDone",
+      "signature": "export function sseDone() {"
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 4,
+      "kind": "function",
+      "name": "localAuth",
+      "signature": "export function localAuth(cfg) {"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 8,
+      "kind": "function",
+      "name": "createAdminRouter",
+      "signature": "export function createAdminRouter(app) {"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 174,
+      "kind": "function",
+      "name": "maskProvider",
+      "signature": "function maskProvider(p) {"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 9,
+      "kind": "function",
+      "name": "createV1Router",
+      "signature": "export function createV1Router(app) {"
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 5,
+      "kind": "function",
+      "name": "buildAuthHeaders",
+      "signature": "export function buildAuthHeaders(provider) {"
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 19,
+      "kind": "function",
+      "name": "callProvider",
+      "signature": "export async function callProvider(provider, upstreamBody, { signal } = {}) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 10,
+      "kind": "function",
+      "name": "startFakeUpstream",
+      "signature": "export function startFakeUpstream(port) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 14,
+      "kind": "function",
+      "name": "behaviorFor",
+      "signature": "function behaviorFor(req) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 104,
+      "kind": "function",
+      "name": "maybeFail",
+      "signature": "async function maybeFail(res, behavior) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 125,
+      "kind": "function",
+      "name": "lastUserText",
+      "signature": "function lastUserText(messages) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 132,
+      "kind": "function",
+      "name": "streamChat",
+      "signature": "function streamChat(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 140,
+      "kind": "function",
+      "name": "streamResponses",
+      "signature": "function streamResponses(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 153,
+      "kind": "function",
+      "name": "streamMessages",
+      "signature": "function streamMessages(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 176,
+      "kind": "function",
+      "name": "behaviorHeader",
+      "signature": "function behaviorHeader(body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 182,
+      "kind": "function",
+      "name": "streamChatToolCall",
+      "signature": "function streamChatToolCall(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 214,
+      "kind": "function",
+      "name": "streamMessagesToolCall",
+      "signature": "function streamMessagesToolCall(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 240,
+      "kind": "function",
+      "name": "streamResponsesToolCall",
+      "signature": "function streamResponsesToolCall(res, body) {"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 261,
+      "kind": "function",
+      "name": "writeSSEChunks",
+      "signature": "function writeSSEChunks(res, parts, encodeText, encodeFinish, doneMarker) {"
+    },
+    {
+      "file": "tests/gateway.test.js",
+      "line": 116,
+      "kind": "function",
+      "name": "authHeaders",
+      "signature": "function authHeaders() {"
+    },
+    {
+      "file": "tests/gateway.test.js",
+      "line": 396,
+      "kind": "function",
+      "name": "parseSSEEvents",
+      "signature": "function parseSSEEvents(rawText) {"
+    },
+    {
+      "file": "ui/src/api.js",
+      "line": 4,
+      "kind": "function",
+      "name": "getLocalKey",
+      "signature": "export function getLocalKey() {"
+    },
+    {
+      "file": "ui/src/api.js",
+      "line": 8,
+      "kind": "function",
+      "name": "setLocalKey",
+      "signature": "export function setLocalKey(key) {"
+    },
+    {
+      "file": "ui/src/api.js",
+      "line": 12,
+      "kind": "function",
+      "name": "request",
+      "signature": "async function request(path, options = {}) {"
+    },
+    {
+      "file": "ui/src/App.jsx",
+      "line": 17,
+      "kind": "function",
+      "name": "App",
+      "signature": "export default function App() {"
+    },
+    {
+      "file": "ui/src/pages/HealthPage.jsx",
+      "line": 4,
+      "kind": "function",
+      "name": "HealthPage",
+      "signature": "export default function HealthPage() {"
+    },
+    {
+      "file": "ui/src/pages/HealthPage.jsx",
+      "line": 25,
+      "kind": "function",
+      "name": "reset",
+      "signature": "async function reset(provider_id, model) {"
+    },
+    {
+      "file": "ui/src/pages/LogsPage.jsx",
+      "line": 4,
+      "kind": "function",
+      "name": "LogsPage",
+      "signature": "export default function LogsPage() {"
+    },
+    {
+      "file": "ui/src/pages/LogsPage.jsx",
+      "line": 20,
+      "kind": "function",
+      "name": "clear",
+      "signature": "async function clear() {"
+    },
+    {
+      "file": "ui/src/pages/LogsPage.jsx",
+      "line": 30,
+      "kind": "function",
+      "name": "statusBadge",
+      "signature": "function statusBadge(status) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 7,
+      "kind": "function",
+      "name": "ProvidersPage",
+      "signature": "export default function ProvidersPage() {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 16,
+      "kind": "function",
+      "name": "reload",
+      "signature": "async function reload() {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 27,
+      "kind": "function",
+      "name": "startEdit",
+      "signature": "function startEdit(p) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 33,
+      "kind": "function",
+      "name": "cancelEdit",
+      "signature": "function cancelEdit() {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 38,
+      "kind": "function",
+      "name": "submit",
+      "signature": "async function submit(e) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 57,
+      "kind": "function",
+      "name": "remove",
+      "signature": "async function remove(id) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 67,
+      "kind": "function",
+      "name": "toggleEnabled",
+      "signature": "async function toggleEnabled(p) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 76,
+      "kind": "function",
+      "name": "startDuplicate",
+      "signature": "function startDuplicate(p) {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 82,
+      "kind": "function",
+      "name": "cancelDuplicate",
+      "signature": "function cancelDuplicate() {"
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 87,
+      "kind": "function",
+      "name": "submitDuplicate",
+      "signature": "async function submitDuplicate(e) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 4,
+      "kind": "function",
+      "name": "RoutesPage",
+      "signature": "export default function RoutesPage() {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 11,
+      "kind": "function",
+      "name": "reload",
+      "signature": "async function reload() {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 24,
+      "kind": "function",
+      "name": "toggleExpanded",
+      "signature": "function toggleExpanded(model) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 33,
+      "kind": "function",
+      "name": "addModel",
+      "signature": "async function addModel(e) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 48,
+      "kind": "function",
+      "name": "removeModel",
+      "signature": "async function removeModel(model, e) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 59,
+      "kind": "function",
+      "name": "addProviderToModel",
+      "signature": "async function addProviderToModel(model, providerId) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 72,
+      "kind": "function",
+      "name": "removeProviderFromModel",
+      "signature": "async function removeProviderFromModel(model, providerId) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 73,
+      "kind": "arrow",
+      "name": "next",
+      "signature": "const next = (routes[model] || []).filter((r) => r.provider_id !== providerId);"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 82,
+      "kind": "function",
+      "name": "move",
+      "signature": "async function move(model, index, dir) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 96,
+      "kind": "function",
+      "name": "toggleRouteEnabled",
+      "signature": "async function toggleRouteEnabled(model, providerId) {"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 97,
+      "kind": "arrow",
+      "name": "next",
+      "signature": "const next = (routes[model] || []).map((r) =>"
+    },
+    {
+      "file": "ui/src/pages/RoutesPage.jsx",
+      "line": 108,
+      "kind": "function",
+      "name": "provider",
+      "signature": "function provider(id) {"
+    },
+    {
+      "file": "ui/src/pages/TestConsolePage.jsx",
+      "line": 4,
+      "kind": "function",
+      "name": "TestConsolePage",
+      "signature": "export default function TestConsolePage() {"
+    },
+    {
+      "file": "ui/src/pages/TestConsolePage.jsx",
+      "line": 22,
+      "kind": "function",
+      "name": "run",
+      "signature": "async function run() {"
+    }
+  ],
+  "imports": {
+    "ui/src/main.jsx": [
+      "./styles.css"
+    ]
+  }
+}

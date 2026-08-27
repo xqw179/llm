@@ -157,6 +157,7 @@ async function forwardStream({ app, clientKind, providerType, providerId, model,
   const parse = CHUNK_PARSERS[providerType];
   const encode = CLIENT_ENCODERS[clientKind];
   let textLength = 0;
+  let doneSent = false;
 
   try {
     for await (const dataStr of iterateSSE(upstreamRes.body)) {
@@ -169,6 +170,7 @@ async function forwardStream({ app, clientKind, providerType, providerId, model,
         // Responses/Messages 客户端则通过各自的 encode 得到收尾事件（如 message_stop）。
         if (clientKind === 'chat') {
           res.write(sseDone());
+          doneSent = true;
         } else {
           const encoded = encode(delta, ctx);
           if (encoded) writeEncoded(res, encoded);
@@ -179,6 +181,15 @@ async function forwardStream({ app, clientKind, providerType, providerId, model,
       const encoded = encode(delta, ctx);
       if (encoded == null) continue;
       writeEncoded(res, encoded);
+    }
+    // 只有原生 OpenAI Chat 协议才有 [DONE] 这个哨兵事件；上游是
+    // openai-responses 或 anthropic-messages 时，流结束的信号是 'finish'
+    // 之后连接自然关闭，从来不会产生 canonical 的 'done' delta。这里必须
+    // 补发一次 [DONE]，否则 chat 客户端会一直等这个终止标记等到超时，
+    // 表现为“Stream ended without finish_reason”——即使网关已经正确写出
+    // 了带 finish_reason 的最后一个 chunk。
+    if (clientKind === 'chat' && !doneSent) {
+      res.write(sseDone());
     }
     health.recordSuccess(providerId, model);
     logs.add({

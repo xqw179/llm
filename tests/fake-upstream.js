@@ -48,7 +48,7 @@ export function startFakeUpstream(port) {
     lastReceivedRequests.responses = req.body;
     const behavior = behaviorFor(req);
     if (await maybeFail(res, behavior)) return;
-    if (req.body.stream) return streamResponses(res, req.body);
+    if (req.body.stream) return streamResponses(res, { ...req.body, __fakeBehavior: behavior });
     if (behavior === 'tool-call') {
       return res.json({
         id: 'fake-resp-tool-1',
@@ -73,7 +73,7 @@ export function startFakeUpstream(port) {
     lastReceivedRequests.messages = req.body;
     const behavior = behaviorFor(req);
     if (await maybeFail(res, behavior)) return;
-    if (req.body.stream) return streamMessages(res, req.body);
+    if (req.body.stream) return streamMessages(res, { ...req.body, __fakeBehavior: behavior });
     if (behavior === 'tool-call') {
       return res.json({
         id: 'fake-msg-tool-1',

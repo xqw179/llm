@@ -80,9 +80,16 @@ export function createAdminRouter(app) {
     const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
     app.cfg.providers.splice(idx, 1);
+    // 只清掉“因为这次删除而变空”的模型路由，绝不能动那些原本就是空数组的
+    // 占位模型（比如用户提前注册了模型名、还没来得及配 provider）。这里曾
+    // 经只按“过滤后长度是 0”判断是否删除整条路由，导致删除任意一个
+    // provider 时会误删所有跟它毫无关系的空路由条目。
     for (const model of Object.keys(app.cfg.routes)) {
-      app.cfg.routes[model] = app.cfg.routes[model].filter((r) => r.provider_id !== req.params.id);
-      if (app.cfg.routes[model].length === 0) delete app.cfg.routes[model];
+      const before = app.cfg.routes[model];
+      if (before.length === 0) continue; // 本来就是空的，不是这次删除造成的
+      const after = before.filter((r) => r.provider_id !== req.params.id);
+      if (after.length === before.length) continue; // 没引用被删的 provider，不动
+      app.cfg.routes[model] = after;
     }
     app.saveConfig();
     res.status(204).end();

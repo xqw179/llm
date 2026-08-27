@@ -296,6 +296,29 @@ test('管理 API：复制不存在的 provider 应 404', async () => {
   assert.equal(res.status, 404);
 });
 
+test('管理 API：删除 provider 不应误删跟它无关的空占位模型路由（真实事故回归）', async () => {
+  // 复现真实发生过的问题：曾经删除任意 provider 时，会把所有原本就是空
+  // 数组的模型路由（比如用户提前占位、还没配 provider 的模型名）一并删掉，
+  // 即使这些空路由跟被删的 provider 毫无关系。
+  await fetch(`${baseUrl}/api/routes/empty-placeholder-model`, {
+    method: 'PUT', headers: authHeaders(), body: JSON.stringify([]),
+  });
+  const tempProvider = await fetch(`${baseUrl}/api/providers`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ id: 'temp-to-delete', type: 'openai-chat', base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'temp' }),
+  });
+  assert.equal(tempProvider.status, 201);
+
+  const del = await fetch(`${baseUrl}/api/providers/temp-to-delete`, { method: 'DELETE', headers: authHeaders() });
+  assert.equal(del.status, 204);
+
+  const routes = await (await fetch(`${baseUrl}/api/routes`, { headers: authHeaders() })).json();
+  assert.ok('empty-placeholder-model' in routes, '删除一个无关 provider 不应该清掉本来就是空数组的模型路由');
+  assert.deepEqual(routes['empty-placeholder-model'], []);
+
+  await fetch(`${baseUrl}/api/routes/empty-placeholder-model`, { method: 'DELETE', headers: authHeaders() }); // 清理
+});
+
 // ---- 工具调用（tool_calls）回归：早期版本这里完全没解析，模型选择调用工具时
 // 网关会把响应误判为“成功但内容为空”，见 docs/plans/architecture.md 记录的教训 ----
 
@@ -362,4 +385,112 @@ test('跨协议：messages 客户端请求一个 openai-responses provider，fun
   assert.ok(toolUse, 'content 里应该有 tool_use 块');
   assert.equal(toolUse.name, 'get_time');
   assert.deepEqual(toolUse.input, { tz: 'UTC' });
+});
+
+// ---- 流式工具调用回归：工具调用在流式场景下是跨多个 SSE chunk 累积的，
+// 三个协议的分段事件形态完全不同（OpenAI Chat 按 arguments 字符串增量；
+// Anthropic 按 content_block_start/delta/stop 三段式；OpenAI Responses 按
+// output_item.added + function_call_arguments.delta + .done）----
+
+// 从原始 SSE 文本里按 "data: " 前缀提取每一帧的 JSON（跳过 [DONE] 字面量）
+function parseSSEEvents(rawText) {
+  return rawText
+    .split('\n\n')
+    .map((block) => block.split('\n').find((line) => line.startsWith('data: ')))
+    .filter(Boolean)
+    .map((line) => line.slice('data: '.length))
+    .filter((data) => data !== '[DONE]')
+    .map((data) => JSON.parse(data));
+}
+
+test('流式 chat -> openai-chat provider：跨 chunk 的 tool_calls.arguments 增量拼接后应是完整 JSON', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'chat-tool-model', messages: [{ role: 'user', content: 'what time is it' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const toolChunks = events.filter((e) => e.choices?.[0]?.delta?.tool_calls);
+  assert.ok(toolChunks.length >= 2, '应该有多个带 tool_calls 增量的 chunk');
+  assert.equal(toolChunks[0].choices[0].delta.tool_calls[0].function.name, 'get_time');
+  const fullArgs = toolChunks.map((e) => e.choices[0].delta.tool_calls[0].function.arguments || '').join('');
+  assert.deepEqual(JSON.parse(fullArgs), { tz: 'UTC' });
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.equal(finishChunk.choices[0].finish_reason, 'tool_calls');
+});
+
+test('流式 messages -> anthropic-messages provider：content_block_start/delta/stop 三段式应完整出现', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-tool-model', messages: [{ role: 'user', content: 'what time is it' }], stream: true, max_tokens: 32 }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const start = events.find((e) => e.type === 'content_block_start');
+  assert.ok(start, '应该有 content_block_start');
+  assert.equal(start.content_block.type, 'tool_use');
+  assert.equal(start.content_block.name, 'get_time');
+  const deltas = events.filter((e) => e.type === 'content_block_delta' && e.delta?.type === 'input_json_delta');
+  assert.ok(deltas.length >= 2, '应该有多个 input_json_delta 增量');
+  const fullArgs = deltas.map((e) => e.delta.partial_json).join('');
+  assert.deepEqual(JSON.parse(fullArgs), { tz: 'UTC' });
+  const stop = events.find((e) => e.type === 'content_block_stop');
+  assert.ok(stop, '应该有 content_block_stop');
+  assert.equal(stop.index, start.index, 'stop 的 index 应该和 start 一致');
+  const msgDelta = events.find((e) => e.type === 'message_delta');
+  assert.equal(msgDelta.delta.stop_reason, 'tool_use');
+});
+
+test('流式 responses -> openai-responses provider：output_item.added/delta/done 应完整出现', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-tool-model', input: 'what time is it', stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const added = events.find((e) => e.type === 'response.output_item.added');
+  assert.ok(added, '应该有 response.output_item.added');
+  assert.equal(added.item.type, 'function_call');
+  assert.equal(added.item.name, 'get_time');
+  const deltas = events.filter((e) => e.type === 'response.function_call_arguments.delta');
+  assert.ok(deltas.length >= 2, '应该有多个 function_call_arguments.delta');
+  const fullArgs = deltas.map((e) => e.delta).join('');
+  assert.deepEqual(JSON.parse(fullArgs), { tz: 'UTC' });
+  const done = events.find((e) => e.type === 'response.function_call_arguments.done');
+  assert.ok(done, '应该有 response.function_call_arguments.done');
+});
+
+test('跨协议流式：chat 客户端请求 anthropic-messages provider，工具调用增量应转成 tool_calls chunk', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-tool-model', messages: [{ role: 'user', content: 'what time is it' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const toolChunks = events.filter((e) => e.choices?.[0]?.delta?.tool_calls);
+  assert.ok(toolChunks.length >= 2, '应该有多个带 tool_calls 增量的 chunk');
+  assert.equal(toolChunks[0].choices[0].delta.tool_calls[0].function.name, 'get_time');
+  const fullArgs = toolChunks.map((e) => e.choices[0].delta.tool_calls[0].function.arguments || '').join('');
+  assert.deepEqual(JSON.parse(fullArgs), { tz: 'UTC' });
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.equal(finishChunk.choices[0].finish_reason, 'tool_calls');
+});
+
+test('跨协议流式：chat 客户端请求 openai-responses provider，流结束后必须补发 [DONE]（真实事故回归）', async () => {
+  // 复现真实发生过的问题：openai-responses / anthropic-messages 协议本身没有
+  // [DONE] 这个哨兵事件，流结束的信号是 finish 之后连接自然关闭。之前的
+  // forwardStream 只在收到 canonical 'done' delta 时才写 [DONE]——但这种
+  // 上游从来不会产生 'done' delta，导致 chat 客户端永远等不到终止标记，
+  // 表现为“Stream ended without finish_reason”，即使 finish_reason 本身
+  // 已经正确写出了。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-model', messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const rawText = await res.text();
+  assert.match(rawText, /data: \[DONE\]/, '流结束后必须有 [DONE]，否则 chat 客户端会一直等终止标记');
+  const events = parseSSEEvents(rawText);
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.ok(finishChunk, '应该有一个带 finish_reason 的 chunk');
 });
