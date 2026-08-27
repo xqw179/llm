@@ -114,7 +114,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop.ps1
 
 1. **只保证纯文本对话可靠**：三协议互转对 `messages/system/max_tokens/
    temperature/stream` 做了严谨适配，并有自动化测试覆盖（非流式 + 流式 +
-   跨协议 + 故障转移 + 思考参数透传，共 15 个用例，见 `tests/gateway.test.js`）。
+   跨协议 + 故障转移 + 思考参数透传 + 多轮工具调用，共 37 个用例，
+   见 `tests/gateway.test.js`）。
 2. **tools / 思考(reasoning/thinking) / 多模态是"透传，不保证跨协议一致"**：
    - 思考控制参数（OpenAI 的 `reasoning` / `reasoning_effort`，Anthropic 的
      `thinking`）已加入透传白名单：客户端协议和上游 provider 类型**一致**
@@ -126,9 +127,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop.ps1
    - 流式响应目前**不转发思考过程增量**（thinking/reasoning_content
      delta），只会在最终答案里看到普通文本；只透传"要不要思考"的请求参数，
      不透传"思考的内容"。
-   - 你用 Anthropic Messages 发一个 `tools` 字段给一个只认 OpenAI Chat 的
-     provider，字段会原样转发，但两家的 tool-call 协议本身不同，网关不做
-     语义级转换，出现不兼容行为屬于已知限制。
+   - **tools 已支持跨协议语义转换**：工具定义（Anthropic 的 `input_schema`
+     ↔ OpenAI 的 `parameters`）、多轮工具历史（Anthropic 的 `tool_use` /
+     `tool_result` 块 ↔ OpenAI 的 `tool_calls` / `role:"tool"` 消息）、
+     Responses 协议的 `function_call` / `function_call_output` item、以及
+     流式的增量参数拼接，请求与响应两个方向都做了完整转换并有测试覆盖。
+     前提是模型本身支持 function calling。
 3. **`stop_reason` 语义近似而非精确映射**：例如 OpenAI 的 `"stop"` 被原样塞进
    Anthropic 响应的 `stop_reason` 字段，不会被翻译成 `end_turn`。多数客户端
    只关心"有没有正常结束"，但如果你的代码严格匹配 `stop_reason` 的枚举值，

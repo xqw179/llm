@@ -40,6 +40,7 @@ export const api = {
   updateProvider: (id, patch) => request(`/api/providers/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(patch) }),
   deleteProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   duplicateProvider: (id, payload) => request(`/api/providers/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify(payload) }),
+  providerModels: (id) => request(`/api/providers/${encodeURIComponent(id)}/models`, { method: 'POST' }),
 
   listRoutes: () => request('/api/routes'),
   setRoute: (model, list) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'PUT', body: JSON.stringify(list) }),
@@ -49,6 +50,7 @@ export const api = {
   resetHealth: (provider_id, model) => request('/api/health/reset', { method: 'POST', body: JSON.stringify({ provider_id, model }) }),
 
   logs: (limit = 100) => request(`/api/logs?limit=${limit}`),
+  logsSince: (seq) => request(`/api/logs?after_seq=${seq}`),
   clearLogs: () => request('/api/logs', { method: 'DELETE' }),
 
   test: (payload) => request('/api/test', { method: 'POST', body: JSON.stringify(payload) }),

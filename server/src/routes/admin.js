@@ -4,6 +4,7 @@ import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { fetchProviderModels } from '../upstreams/request.js';
 
 export function createAdminRouter(app) {
   const router = express.Router();
@@ -66,6 +67,9 @@ export function createAdminRouter(app) {
       id: newId,
       name: req.body?.name || `${source.name} (副本)`,
       type: newType || source.type,
+      // 可选覆盖 key：同一中转站多账号（每把 key 能用的模型不同）场景下，
+      // 复制后直接换成新 key，省一次编辑；留空则沿用原 key。
+      api_key: req.body?.api_key ? String(req.body.api_key) : source.api_key,
       // paths 是按 type 走的固定后缀（chat/responses/messages 三选一），
       // 换了 type 后旧的 paths 覆盖不一定还适用，直接清空让路由用默认路径。
       paths: newType && newType !== source.type ? {} : { ...source.paths },
@@ -74,6 +78,27 @@ export function createAdminRouter(app) {
     app.cfg.providers.push(copy);
     app.saveConfig();
     res.status(201).json(maskProvider(copy));
+  });
+
+  // 用 provider 自己的 key 拉上游模型列表：同一中转站的不同 key 能调的模型
+  // 集往往不一样，这个接口让面板直接展示“这把 key 实际能用哪些模型”。
+  router.post('/providers/:id/models', async (req, res) => {
+    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
+    if (!provider.api_key) return res.status(400).json({ error: { type: 'no_api_key', message: '该 provider 未配置 api_key' } });
+
+    const out = await fetchProviderModels(provider);
+    if (!out.ok) {
+      return res.status(502).json({
+        error: {
+          type: out.errorInfo?.kind || 'upstream_error',
+          message: out.message || '拉取模型列表失败',
+          status: out.status,
+          retriable: out.errorInfo?.retriable,
+        },
+      });
+    }
+    res.json({ provider_id: provider.id, url: out.url, count: out.models.length, models: out.models });
   });
 
   router.delete('/providers/:id', (req, res) => {
@@ -138,6 +163,12 @@ export function createAdminRouter(app) {
 
   // ---- logs ----
   router.get('/logs', (req, res) => {
+    // 增量拉取：?after_seq=N 只返回比 N 新的条目（时间正序），
+    // 供面板日志流轮询用，避免每次全量传 100+ 条
+    if (req.query.after_seq != null) {
+      const afterSeq = parseInt(req.query.after_seq, 10) || 0;
+      return res.json(app.logs.listSince(afterSeq));
+    }
     const limit = Math.min(parseInt(req.query.limit, 10) || 100, app.cfg.gateway.max_log_entries);
     res.json(app.logs.list(limit));
   });

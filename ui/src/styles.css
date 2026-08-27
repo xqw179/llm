@@ -1,14 +1,15 @@
 :root {
-  --bg: #0f1115;
-  --panel: #171a21;
-  --panel-2: #1d2129;
-  --border: #2a2f3a;
-  --text: #e6e8ec;
-  --muted: #8b93a3;
-  --accent: #5b8cff;
-  --ok: #35c37a;
-  --warn: #e0a83a;
-  --err: #ef5a5a;
+  /* 暖深灰 + 低饱和紫；状态色保持语义但整体降饱和，避开冷蓝后台风 */
+  --bg: #171512;
+  --panel: #201d1a;
+  --panel-2: #292520;
+  --border: #38332b;
+  --text: #ece7df;
+  --muted: #9c9488;
+  --accent: #a08cc9;
+  --ok: #58a67a;
+  --warn: #c9a04e;
+  --err: #d97070;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -99,6 +100,55 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .icon-btn:hover { color: var(--text); border-color: var(--accent); }
 .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .icon-btn.danger:hover { color: var(--err); border-color: var(--err); }
+.copy-btn:hover { color: var(--ok); border-color: var(--ok); }
 
 .add-provider-select { font-size: 12px; padding: 3px 6px; margin-top: 6px; }
 .model-list-collapsed { color: var(--muted); font-size: 12px; padding: 4px 0; }
+
+/* ---- 状态点：健康指示，纯 CSS 无动画 ---- */
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dot.ok { background: var(--ok); }
+.dot.cooling { background: var(--warn); }
+.dot.off { background: var(--muted); opacity: 0.55; }
+.dot.unknown { background: transparent; border: 1px solid var(--muted); }
+
+/* ---- 观测页：上健康表 + 下日志流 ---- */
+.observe-hint { color: var(--muted); font-size: 12px; }
+.cooldown-left { color: var(--warn); font-size: 12px; }
+
+/* ---- Providers 类型分组 ---- */
+.provider-group-row th {
+  color: var(--muted); font-size: 11px; font-weight: 600;
+  letter-spacing: 0.5px; text-transform: uppercase;
+  background: var(--panel-2); border-bottom: none; padding-top: 10px;
+}
+tr.provider-group-row:first-child th { padding-top: 0; }
+
+/* ---- 路由页内联健康状态 ---- */
+.route-health-summary {
+  display: inline-flex; gap: 10px; margin-left: 12px;
+  color: var(--muted); font-size: 11px;
+  overflow: hidden; max-width: 420px; white-space: nowrap;
+}
+.route-health-summary > span { display: inline-flex; align-items: center; gap: 3px; }
+.route-health { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); flex-shrink: 0; }
+
+/* ---- 全站模型扫描（Models/Routing 页） ---- */
+.scan-status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chips-scroll {
+  max-height: 130px; overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* ---- 模型列表 chips（Providers 页「模型」按钮展开） ---- */
+.model-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.model-chip {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 1px 8px; font-size: 11px;
+}
+.model-chip.clickable { cursor: pointer; }
+.model-chip.clickable:hover { border-color: var(--accent); }
+.model-chip.selected { border-color: var(--accent); color: var(--accent); background: rgba(160,140,201,0.12); }
+
+
+

@@ -4,9 +4,15 @@
 // {
 //   model, stream, max_tokens, temperature, top_p,
 //   system: string|null,
-//   messages: [{ role: 'user'|'assistant', content: string|array }],
-//   tools, tool_choice,          // 原样传递，不做工具协议转换（见 README 限制）
-//   extra: {}                    // 未识别字段，尽量透传给上游
+//   messages: [
+//     { role: 'user'|'assistant', content: string|array },
+//     { role: 'assistant', content, tool_calls: [{id, name, arguments}] },  // 工具调用历史
+//     { role: 'tool', tool_call_id, content },                             // 工具执行结果回传
+//   ],
+//   tools,       // 统一存 OpenAI 函数格式：[{type:'function', function:{name,description?,parameters?}}]
+//                // （responses/messages 入口收到自家形状时会先归一成这种，见下方转换函数）
+//   tool_choice, // 统一存 OpenAI 枚举/对象：'auto'|'none'|'required'|{type:'function',function:{name}}
+//   extra: {}    // 未识别字段，尽量透传给上游
 // }
 //
 // canonical 响应形状（非流式）：
@@ -32,7 +38,18 @@ export function chatRequestToCanonical(body) {
   const rest = [];
   for (const m of messages) {
     if (m.role === 'system' && system == null) system = flattenContent(m.content);
-    else rest.push({ role: m.role, content: m.content });
+    else if (m.role === 'tool') rest.push({ role: 'tool', tool_call_id: m.tool_call_id ?? null, content: flattenContent(m.content) });
+    else {
+      const msg = { role: m.role, content: m.content };
+      if (Array.isArray(m.tool_calls)) {
+        msg.tool_calls = m.tool_calls.map((tc) => ({
+          id: tc.id,
+          name: tc.function?.name,
+          arguments: tc.function?.arguments ?? '{}',
+        }));
+      }
+      rest.push(msg);
+    }
   }
   return {
     model: body.model,
@@ -42,7 +59,7 @@ export function chatRequestToCanonical(body) {
     top_p: body.top_p ?? null,
     system,
     messages: rest,
-    tools: body.tools ?? null,
+    tools: normalizeOpenAITools(body.tools),
     tool_choice: body.tool_choice ?? null,
     extra: pick(body, ['response_format', 'stop', 'n', 'seed', 'reasoning_effort', 'reasoning']),
   };
@@ -51,7 +68,24 @@ export function chatRequestToCanonical(body) {
 export function canonicalToChatRequest(c) {
   const messages = [];
   if (c.system) messages.push({ role: 'system', content: c.system });
-  for (const m of c.messages) messages.push({ role: m.role, content: m.content });
+  for (const m of c.messages) {
+    const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+    if (m.role === 'tool') {
+      messages.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content });
+    } else if (hasToolCalls) {
+      // 模型带了工具调用时 OpenAI 约定 content 用 null（而非 ''），部分上游会校验
+      messages.push({
+        role: m.role,
+        content: m.content || null,
+        tool_calls: m.tool_calls.map((tc) => ({
+          id: tc.id, type: 'function',
+          function: { name: tc.name, arguments: tc.arguments },
+        })),
+      });
+    } else {
+      messages.push({ role: m.role, content: m.content });
+    }
+  }
   const out = {
     model: c.model,
     messages,
@@ -60,7 +94,7 @@ export function canonicalToChatRequest(c) {
   if (c.max_tokens != null) out.max_tokens = c.max_tokens;
   if (c.temperature != null) out.temperature = c.temperature;
   if (c.top_p != null) out.top_p = c.top_p;
-  if (c.tools) out.tools = c.tools;
+  if (c.tools) out.tools = c.tools; // 已是目标格式，无需转换
   if (c.tool_choice) out.tool_choice = c.tool_choice;
   Object.assign(out, c.extra || {});
   return out;
@@ -74,6 +108,21 @@ export function responsesRequestToCanonical(body) {
     messages.push({ role: 'user', content: input });
   } else if (Array.isArray(input)) {
     for (const item of input) {
+      // 工具调用相关 item：function_call 归一到 assistant.tool_calls（多个连续
+      // function_call 合并进同一条 assistant 消息，与 chat 协议的形状对齐），
+      // function_call_output 归一成 role:'tool' 消息
+      if (item?.type === 'function_call') {
+        pushAssistantToolCall(messages, {
+          id: item.call_id ?? item.id,
+          name: item.name,
+          arguments: item.arguments ?? '{}',
+        });
+        continue;
+      }
+      if (item?.type === 'function_call_output') {
+        messages.push({ role: 'tool', tool_call_id: item.call_id ?? null, content: flattenContent(item.output) });
+        continue;
+      }
       if (item.role === 'system' && system == null) {
         system = flattenContent(item.content);
         continue;
@@ -89,17 +138,35 @@ export function responsesRequestToCanonical(body) {
     top_p: body.top_p ?? null,
     system,
     messages,
-    tools: body.tools ?? null,
-    tool_choice: body.tool_choice ?? null,
+    tools: responsesToolsToCanonical(body.tools),
+    tool_choice: normalizeToolChoiceIn(body.tool_choice),
     extra: pick(body, ['response_format', 'store', 'metadata', 'reasoning', 'reasoning_effort']),
   };
 }
 
 export function canonicalToResponsesRequest(c) {
-  const input = c.messages.map((m) => ({
-    role: m.role,
-    content: typeof m.content === 'string' ? m.content : flattenContent(m.content),
-  }));
+  const input = [];
+  for (const m of c.messages) {
+    const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+    if (m.role === 'tool') {
+      // output 字段在 Responses API 里要求是字符串
+      input.push({
+        type: 'function_call_output',
+        call_id: m.tool_call_id,
+        output: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
+      });
+    } else if (hasToolCalls) {
+      if (m.content) input.push({ role: m.role, content: String(m.content) });
+      for (const tc of m.tool_calls) {
+        input.push({ type: 'function_call', call_id: tc.id, name: tc.name, arguments: tc.arguments });
+      }
+    } else {
+      input.push({
+        role: m.role,
+        content: typeof m.content === 'string' ? m.content : flattenContent(m.content),
+      });
+    }
+  }
   const out = {
     model: c.model,
     input,
@@ -109,17 +176,53 @@ export function canonicalToResponsesRequest(c) {
   if (c.max_tokens != null) out.max_output_tokens = c.max_tokens;
   if (c.temperature != null) out.temperature = c.temperature;
   if (c.top_p != null) out.top_p = c.top_p;
-  if (c.tools) out.tools = c.tools;
-  if (c.tool_choice) out.tool_choice = c.tool_choice;
+  const tools = canonicalToResponsesTools(c.tools);
+  if (tools) out.tools = tools;
+  if (c.tool_choice) out.tool_choice = c.tool_choice; // 枚举/嵌套形状两协议一致
   Object.assign(out, c.extra || {});
   return out;
 }
 
 export function messagesRequestToCanonical(body) {
-  const messages = (body.messages || []).map((m) => ({
-    role: m.role,
-    content: flattenContent(m.content),
-  }));
+  const messages = [];
+  for (const m of body.messages || []) {
+    if (m.role === 'assistant') {
+      // Anthropic 把工具调用放在 assistant 的 content 数组里（与文本块并列），
+      // 这里拆出来：文本进 content，tool_use 块进 canonical 的 tool_calls
+      const blocks = Array.isArray(m.content) ? m.content : [];
+      const msg = { role: 'assistant', content: flattenContent(m.content) };
+      const toolCalls = blocks.filter((b) => b?.type === 'tool_use').map((b) => ({
+        id: b.id,
+        name: b.name,
+        arguments: JSON.stringify(b.input ?? {}),
+      }));
+      if (toolCalls.length > 0) msg.tool_calls = toolCalls;
+      messages.push(msg);
+    } else if (m.role === 'user' && Array.isArray(m.content)) {
+      // user 消息里的 tool_result 块必须还原成独立的 role:'tool' 消息，
+      // 否则 OpenAI 系上游无法把结果和它的 tool_call id 对上；穿插的
+      // 文本块保持原有顺序合并成普通 user 文本
+      let pendingText = '';
+      const flushText = () => {
+        if (pendingText) {
+          messages.push({ role: 'user', content: pendingText });
+          pendingText = '';
+        }
+      };
+      for (const b of m.content) {
+        if (typeof b === 'string') { pendingText += b; continue; }
+        if (b?.type === 'tool_result') {
+          flushText();
+          messages.push({ role: 'tool', tool_call_id: b.tool_use_id ?? null, content: flattenContent(b.content) });
+        } else if (b && typeof b.text === 'string') {
+          pendingText += b.text; // 其余块类型（image 等）MVP 阶段忽略，行为同旧版
+        }
+      }
+      flushText();
+    } else {
+      messages.push({ role: m.role, content: flattenContent(m.content) });
+    }
+  }
   return {
     model: body.model,
     stream: !!body.stream,
@@ -128,24 +231,47 @@ export function messagesRequestToCanonical(body) {
     top_p: body.top_p ?? null,
     system: body.system ? flattenContent(body.system) : null,
     messages,
-    tools: body.tools ?? null,
-    tool_choice: body.tool_choice ?? null,
+    tools: anthropicToolsToCanonical(body.tools),
+    tool_choice: anthropicToolChoiceToCanonical(body.tool_choice),
     extra: pick(body, ['metadata', 'stop_sequences', 'thinking']),
   };
 }
 
 export function canonicalToMessagesRequest(c) {
+  const messages = [];
+  for (const m of c.messages) {
+    const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+    if (m.role === 'tool') {
+      // OpenAI 的一条 role:'tool' 结果 -> Anthropic 的一个 user 轮 + tool_result 块。
+      // 每条结果单独成轮是合法形态（等价于并行工具的多个 tool_result 各自回传）
+      messages.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: m.content }],
+      });
+    } else if (hasToolCalls) {
+      const content = [];
+      if (m.content) content.push({ type: 'text', text: m.content });
+      for (const tc of m.tool_calls) {
+        content.push({ type: 'tool_use', id: tc.id, name: tc.name, input: safeParseJSON(tc.arguments) });
+      }
+      messages.push({ role: m.role, content });
+    } else {
+      messages.push({ role: m.role, content: m.content });
+    }
+  }
   const out = {
     model: c.model,
-    messages: c.messages.map((m) => ({ role: m.role, content: m.content })),
+    messages,
     max_tokens: c.max_tokens ?? 1024, // Anthropic 强制要求该字段
     stream: !!c.stream,
   };
   if (c.system) out.system = c.system;
   if (c.temperature != null) out.temperature = c.temperature;
   if (c.top_p != null) out.top_p = c.top_p;
-  if (c.tools) out.tools = c.tools;
-  if (c.tool_choice) out.tool_choice = c.tool_choice;
+  const tools = canonicalToAnthropicTools(c.tools);
+  if (tools) out.tools = tools;
+  const toolChoice = canonicalToAnthropicToolChoice(c.tool_choice);
+  if (toolChoice !== undefined) out.tool_choice = toolChoice;
   Object.assign(out, c.extra || {});
   return out;
 }
@@ -319,6 +445,109 @@ function toOpenAIUsage(u) {
 function toAnthropicUsage(u) {
   if (!u) return undefined;
   return { input_tokens: u.input, output_tokens: u.output };
+}
+
+// ---- 工具定义 / tool_choice 的协议间归一 ----
+//
+// canonical 统一存 OpenAI 函数格式（nested），因为同协议场景（openai 入口 ->
+// openai 上游，最常见）可以零成本恒等透传；其余组合由入口解析/上游编码两侧
+// 各自转换。三种原始形状：
+//   openai-chat:  {type:'function', function:{name, description?, parameters?}}
+//   responses:    {type:'function', name, description?, parameters?}（扁平）
+//   anthropic:    {name, description?, input_schema}
+
+function normalizeOpenAITools(tools) {
+  if (!Array.isArray(tools)) return tools ?? null;
+  return tools.map((t) => {
+    // 已是嵌套形状则原样；Responses 扁平形状包一层
+    if (t?.type === 'function' && t.function && typeof t.function === 'object') return t;
+    if (t?.type === 'function' && typeof t.name === 'string') {
+      const fn = { name: t.name };
+      if (t.description != null) fn.description = t.description;
+      if (t.parameters != null) fn.parameters = t.parameters;
+      return { type: 'function', function: fn };
+    }
+    return t; // 未知形状原样保留（与旧版透传行为一致）
+  });
+}
+
+function responsesToolsToCanonical(tools) {
+  return normalizeOpenAITools(tools); // 同一套识别规则
+}
+
+function canonicalToResponsesTools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return tools ?? undefined;
+  const out = tools.map((t) => {
+    if (typeof t?.function?.name === 'string') {
+      const flat = { type: 'function', name: t.function.name };
+      if (t.function.description != null) flat.description = t.function.description;
+      if (t.function.parameters != null) flat.parameters = t.function.parameters;
+      return flat;
+    }
+    return t;
+  });
+  return out;
+}
+
+function anthropicToolsToCanonical(tools) {
+  if (!Array.isArray(tools)) return tools ?? null; // 非 Anthropic 形状原样放行
+  return tools.map((t) => {
+    if (typeof t?.name !== 'string' || t.type === 'function') return t; // 已是/疑似 openai 形状则不动
+    const fn = { name: t.name };
+    if (t.description != null) fn.description = t.description;
+    if (t.input_schema != null) fn.parameters = t.input_schema;
+    return { type: 'function', function: fn };
+  });
+}
+
+function canonicalToAnthropicTools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return tools ?? undefined;
+  return tools.map((t) => {
+    if (typeof t?.function?.name !== 'string') return t;
+    const anth = { name: t.function.name };
+    if (t.function.description != null) anth.description = t.function.description;
+    if (t.function.parameters != null) anth.input_schema = t.function.parameters;
+    return anth;
+  });
+}
+
+// tool_choice：canonical 统一存 OpenAI 枚举。Anthropic 与 OpenAI 的语义对齐：
+// auto<->auto、any<->required、tool(name)<->function({name})。
+// 'none' 在 Anthropic 没有对应语义（不定义 tools 即是 none），不转发。
+
+function anthropicToolChoiceToCanonical(tc) {
+  if (!tc || typeof tc !== 'object') return tc ?? null;
+  if (tc.type === 'auto') return 'auto';
+  if (tc.type === 'any') return 'required';
+  if (tc.type === 'tool' && typeof tc.name === 'string') {
+    return { type: 'function', function: { name: tc.name } };
+  }
+  return tc; // 其他形状原样
+}
+
+function canonicalToAnthropicToolChoice(tc) {
+  if (tc == null) return undefined;
+  if (tc === 'none') return undefined; // Anthropic 无此语义：丢掉，靠不发 tools 达成近似效果有限，见 README 限制
+  if (tc === 'auto') return { type: 'auto' };
+  if (tc === 'required') return { type: 'any' };
+  if (typeof tc?.function?.name === 'string') return { type: 'tool', name: tc.function.name };
+  return tc;
+}
+
+function normalizeToolChoiceIn(tc) {
+  return tc ?? null; // Responses 与 OpenAI Chat 的 tool_choice 形状一致
+}
+
+// Responses 把一次工具调用表示成独立的 function_call item；归一时如果上一条
+// canonical 消息就是 assistant 且其后没有插入其他角色消息，就合并进它的
+// tool_calls，避免把一个模型回合拆成多条 assistant 消息。
+function pushAssistantToolCall(messages, toolCall) {
+  const last = messages[messages.length - 1];
+  if (last && last.role === 'assistant' && Array.isArray(last.tool_calls)) {
+    last.tool_calls.push(toolCall);
+    return;
+  }
+  messages.push({ role: 'assistant', content: '', tool_calls: [toolCall] });
 }
 
 // ---- 小工具 ----

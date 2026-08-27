@@ -241,6 +241,55 @@ test('管理 API：logs 应包含刚才的调用', async () => {
   assert.ok(list.every((l) => !JSON.stringify(l).includes('k1')), '日志不应泄露 api_key');
 });
 
+test('管理 API：logs?after_seq 增量拉取应只返回新条目且按时间正序', async () => {
+  const all = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const maxSeq = Math.max(...all.map((l) => l.seq));
+  const midSeq = all[Math.floor(all.length / 2)].seq;
+
+  const none = await (await fetch(`${baseUrl}/api/logs?after_seq=${maxSeq}`, { headers: authHeaders() })).json();
+  assert.equal(none.length, 0, 'after_seq=最大seq 时不应有新条目');
+
+  const since = await (await fetch(`${baseUrl}/api/logs?after_seq=${midSeq}`, { headers: authHeaders() })).json();
+  assert.ok(since.length > 0);
+  assert.ok(since.every((l) => l.seq > midSeq));
+  const seqs = since.map((l) => l.seq);
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), '增量结果应按时间正序返回');
+});
+
+test('管理 API：providers/:id/models 应拉取并解析上游模型列表', async () => {
+  const res = await fetch(`${baseUrl}/api/providers/secondary/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.models, ['model-alpha', 'model-mid', 'model-zeta'], '应排序输出去重前的 id 列表');
+  assert.equal(body.count, 3);
+  // 用的是 secondary 自己的 key（openai 系 → Bearer）
+  assert.equal(lastReceivedRequests.models.authorization, 'Bearer k2');
+});
+
+test('管理 API：duplicate 支持 api_key 覆盖，旧有“留空沿用原 key”不回归', async () => {
+  // 带 api_key 复制：新条目应当用新 key 发请求
+  const dupRes = await fetch(`${baseUrl}/api/providers/secondary/duplicate`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ id: 'secondary-key2', api_key: 'k9-second-key' }),
+  });
+  assert.equal(dupRes.status, 201);
+  assert.ok(!JSON.stringify(await dupRes.json()).includes('k9-second-key'), '管理 API 响应不得泄露完整新 key');
+
+  await fetch(`${baseUrl}/api/providers/secondary-key2/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(lastReceivedRequests.models.authorization, 'Bearer k9-second-key');
+
+  // 不带 api_key 复制：沿用源 key
+  const dup2 = await fetch(`${baseUrl}/api/providers/anth/duplicate`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ id: 'anth-copy-nokey' }),
+  });
+  assert.equal(dup2.status, 201);
+  await fetch(`${baseUrl}/api/providers/anth-copy-nokey/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(lastReceivedRequests.models.x_api_key, 'k3', '留空时 anthropic 复制品应沿用原 x-api-key');
+});
+
 test('chat -> openai-chat provider：reasoning_effort 应原样转发给上游', async () => {
   const res = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST', headers: authHeaders(),
@@ -385,6 +434,146 @@ test('跨协议：messages 客户端请求一个 openai-responses provider，fun
   assert.ok(toolUse, 'content 里应该有 tool_use 块');
   assert.equal(toolUse.name, 'get_time');
   assert.deepEqual(toolUse.input, { tz: 'UTC' });
+});
+
+// ---- 请求方向的工具转换回归（多轮工具循环）：上面这组只验证了"模型发起工具
+// 调用"的单轮响应；agent（尤其 Claude Code）真正依赖的是第二轮——把上一轮的
+// assistant 工具调用和执行结果放回请求再问一遍。这部分此前完全缺失：
+// messagesRequestToCanonical 会把 tool_use/tool_result 块拍成空字符串，
+// 工具定义格式（input_schema vs parameters）也不转换，跨协议下多轮工具对话必死 ----
+
+test('messages -> openai-chat provider：tools 定义与工具历史应转成 function/tool_calls 格式', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'chat-tool-model',
+      max_tokens: 128,
+      system: 'You are helpful.',
+      tools: [
+        { name: 'get_time', description: '查询当前时间', input_schema: { type: 'object', properties: { tz: { type: 'string' } }, required: ['tz'] } },
+      ],
+      tool_choice: { type: 'auto' },
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: [{ type: 'text', text: 'let me check.' }, { type: 'tool_use', id: 'toolu_1', name: 'get_time', input: { tz: 'UTC' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: '12:00' }] }] },
+        { role: 'user', content: 'thanks, now summarize' },
+      ],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.chat;
+  assert.deepEqual(sent.tools, [{
+    type: 'function',
+    function: {
+      name: 'get_time',
+      description: '查询当前时间',
+      parameters: { type: 'object', properties: { tz: { type: 'string' } }, required: ['tz'] },
+    },
+  }]);
+  assert.equal(sent.tool_choice, 'auto');
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  assert.ok(asst, 'assistant 工具调用历史不应被丢弃');
+  assert.equal(asst.content, 'let me check.');
+  assert.deepEqual(asst.tool_calls, [{ id: 'toolu_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }]);
+
+  const toolResult = sent.messages.find((m) => m.role === 'tool');
+  assert.ok(toolResult, 'tool_result 应还原成 role:"tool" 消息而不是空串');
+  assert.equal(toolResult.tool_call_id, 'toolu_1');
+  assert.equal(toolResult.content, '12:00');
+});
+
+test('chat -> anthropic-messages provider：tool_calls/role tool 应转成 tool_use/tool_result 块', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-tool-model',
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: '12:00 UTC' },
+      ],
+      tools: [{ type: 'function', function: { name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } } }],
+      tool_choice: 'auto',
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+
+  assert.deepEqual(sent.tools, [{ name: 'get_time', description: 'd', input_schema: { type: 'object', properties: {} } }]);
+  assert.deepEqual(sent.tool_choice, { type: 'auto' });
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  const toolUse = asst?.content?.find((b) => b.type === 'tool_use');
+  assert.ok(toolUse, 'assistant 的 tool_calls 应转成 tool_use 块');
+  assert.equal(toolUse.id, 'call_1');
+  assert.equal(toolUse.name, 'get_time');
+  assert.deepEqual(toolUse.input, { tz: 'UTC' });
+
+  const turn = sent.messages.find((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'));
+  assert.ok(turn, 'role:"tool" 结果应转成 user 轮里的 tool_result 块');
+  assert.equal(turn.content[0].tool_use_id, 'call_1');
+  assert.equal(turn.content[0].content, '12:00 UTC');
+});
+
+test('chat -> openai-responses provider：tools 定义应扁平化，role tool 应转成 function_call_output', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'resp-tool-model',
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: '12:00 UTC' },
+      ],
+      tools: [{ type: 'function', function: { name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } } }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.responses;
+
+  assert.deepEqual(sent.tools, [{ type: 'function', name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } }]);
+
+  const fnCall = sent.input.find((i) => i.type === 'function_call');
+  assert.ok(fnCall, 'assistant 的 tool_calls 应转成 function_call item');
+  assert.equal(fnCall.call_id, 'call_1');
+  assert.equal(fnCall.arguments, '{"tz":"UTC"}');
+
+  const fnOut = sent.input.find((i) => i.type === 'function_call_output');
+  assert.ok(fnOut, 'role:"tool" 应转成 function_call_output item');
+  assert.equal(fnOut.call_id, 'call_1');
+  assert.equal(fnOut.output, '12:00 UTC');
+});
+
+test('responses -> anthropic-messages provider：input 里的 function_call/output 应还原成工具块', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-tool-model',
+      input: [
+        { role: 'user', content: 'what time is it' },
+        { type: 'function_call', call_id: 'call_r1', name: 'get_time', arguments: '{"tz":"UTC"}' },
+        { type: 'function_call_output', call_id: 'call_r1', output: '12:00' },
+        { role: 'user', content: 'now summarize' },
+      ],
+      tools: [{ type: 'function', name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+
+  assert.deepEqual(sent.tools, [{ name: 'get_time', description: 'd', input_schema: { type: 'object', properties: {} } }]);
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  const toolUse = asst?.content?.find((b) => b.type === 'tool_use');
+  assert.ok(toolUse, 'input 的 function_call 应还原成 assistant 的 tool_use 块');
+  assert.equal(toolUse.id, 'call_r1');
+
+  const resultTurn = sent.messages.find((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'));
+  assert.ok(resultTurn, 'function_call_output 应还原成 user 轮里的 tool_result 块');
+  assert.equal(resultTurn.content[0].tool_use_id, 'call_r1');
+  assert.equal(resultTurn.content[0].content, '12:00');
 });
 
 // ---- 流式工具调用回归：工具调用在流式场景下是跨多个 SSE chunk 累积的，

@@ -5,7 +5,7 @@ import express from 'express';
 // 记录每个 provider 实际收到的最后一次请求体，供测试断言"网关确实把某个
 // 字段（如 reasoning_effort / thinking）转发到了上游"，而不仅仅是转换函数
 // 单元测试层面看起来正确。
-export const lastReceivedRequests = { chat: null, responses: null, messages: null };
+export const lastReceivedRequests = { chat: null, responses: null, messages: null, models: null };
 
 export function startFakeUpstream(port) {
   const app = express();
@@ -94,6 +94,16 @@ export function startFakeUpstream(port) {
       stop_reason: 'end_turn',
       usage: { input_tokens: 6, output_tokens: 2 },
     });
+  });
+
+  // 模型列表接口：openai 系 base 以 /v1 结尾拼 /models，anthropic 系直接拼
+  // /v1/models，两者都落在这里。记录鉴权头供测试断言"用了哪把 key"。
+  app.get('/v1/models', (req, res) => {
+    lastReceivedRequests.models = {
+      authorization: req.headers['authorization'] || null,
+      x_api_key: req.headers['x-api-key'] || null,
+    };
+    res.json({ data: [{ id: 'model-zeta' }, { id: 'model-alpha' }, { id: 'model-mid' }] });
   });
 
   return new Promise((resolve) => {
