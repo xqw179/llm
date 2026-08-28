@@ -11,7 +11,7 @@ import {
 import {
   parseChatChunk, parseMessagesEvent, parseResponsesEvent,
   encodeAsChatChunk, encodeAsMessagesEvent, encodeAsResponsesEvent,
-  newStreamContext,
+  newStreamContext, stashUsage,
 } from '../adapters/stream.js';
 
 const REQUEST_ENCODERS = {
@@ -115,6 +115,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
     }
     health.recordSuccess(provider.id, model);
     const c = RESPONSE_DECODERS[provider.type](json);
+    // 上游响应里的 usage.cost 是该次调用的实际成本（USD），merge 等中转会返回。
+    // 记进日志用于累计统计——不依赖 mgmt_ management key 就能算出花了多少。
+    const cost = typeof json?.usage?.cost === 'number' ? json.usage.cost : null;
     logs.add({
       trace_id: traceId,
       client_kind: clientKind,
@@ -123,11 +126,24 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       attempts,
       final_status: 200,
       duration_ms: Date.now() - startedAt,
+      cost,
+      ...usageLogFields(c.usage),
       body_summary: summarizeBody({ content: c.content?.slice?.(0, 200) }),
     });
     res.status(200).json(encodeClientResponse(clientKind, c));
     return;
   }
+}
+
+// 请求日志里的 token 与缓存字段。缓存命中量是判断"提示缓存到底有没有生效"
+// 的唯一可观测信号——不记的话面板上只看到耗时，无法区分"没配缓存"和
+// "配了但断点位置不对"。零值不写，避免给不支持缓存的上游日志加噪音。
+function usageLogFields(usage) {
+  if (!usage) return {};
+  const out = { input_tokens: usage.input || 0, output_tokens: usage.output || 0 };
+  if (usage.cache_read) out.cache_read_tokens = usage.cache_read;
+  if (usage.cache_write) out.cache_write_tokens = usage.cache_write;
+  return out;
 }
 
 function encodeClientResponse(clientKind, c) {
@@ -158,12 +174,25 @@ async function forwardStream({ app, clientKind, providerType, providerId, model,
   const encode = CLIENT_ENCODERS[clientKind];
   let textLength = 0;
   let doneSent = false;
+  let cost = null; // 从流式 finish chunk 的 usage.cost 提取（如果有）
 
   try {
     for await (const dataStr of iterateSSE(upstreamRes.body)) {
       const delta = parse(dataStr);
       if (!delta || delta.type === 'noop') continue;
       textLength += delta.text?.length || 0;
+
+      // finish delta 带 usage（含 cost），非流式路径在上游 JSON 里拿，流式在这里拿
+      if (delta.type === 'finish' && delta.usage?.cost != null) {
+        cost = delta.usage.cost;
+      }
+
+      // 只报告 usage 的前置事件（Anthropic message_start 的输入侧 + 缓存明细）：
+      // 暂存起来等收尾时合并，本身不产生任何客户端事件。
+      if (delta.type === 'usage') {
+        stashUsage(delta, ctx);
+        continue;
+      }
 
       if (delta.type === 'done') {
         // OpenAI Chat 客户端期望字面量 "data: [DONE]"，不是一段 JSON body；
@@ -195,14 +224,16 @@ async function forwardStream({ app, clientKind, providerType, providerId, model,
     logs.add({
       trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
-      stream: true, text_length: textLength,
+      stream: true, text_length: textLength, cost,
+      ...usageLogFields(ctx._finalUsage),
     });
   } catch (err) {
     health.recordFailure(providerId, model, 'stream_interrupted');
     logs.add({
       trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,
-      stream: true, error: 'stream_interrupted', text_length: textLength,
+      stream: true, error: 'stream_interrupted', text_length: textLength, cost,
+      ...usageLogFields(ctx._finalUsage),
     });
   } finally {
     if (!res.writableEnded) res.end();

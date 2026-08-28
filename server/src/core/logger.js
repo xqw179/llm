@@ -5,11 +5,14 @@ export class LogRing {
   constructor(max = 500) {
     this.max = max;
     this.items = [];
+    // 自增序号：湖增拉取（after_seq）用，id 是 UUID 没法比较先后
+    this.seq = 0;
   }
 
   add(entry) {
     const item = {
       id: crypto.randomUUID(),
+      seq: ++this.seq,
       at: new Date().toISOString(),
       ...entry,
     };
@@ -21,6 +24,11 @@ export class LogRing {
 
   list(limit = 200) {
     return this.items.slice(-limit).reverse();
+  }
+
+  // 返回 seq > afterSeq 的新条目，按时间正序，前端直接 append
+  listSince(afterSeq) {
+    return this.items.filter((x) => x.seq > afterSeq);
   }
 
   clear() {

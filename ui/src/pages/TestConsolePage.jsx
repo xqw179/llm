@@ -6,7 +6,7 @@ export default function TestConsolePage() {
   const [model, setModel] = useState('');
   const [kind, setKind] = useState('chat');
   const [prompt, setPrompt] = useState('Reply with exactly OK');
-  const [maxTokens, setMaxTokens] = useState(32);
+  const [maxTokens, setMaxTokens] = useState(512);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -61,7 +61,12 @@ export default function TestConsolePage() {
         </div>
         <div className="form-grid">
           <label>max_tokens</label>
-          <input type="number" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} style={{ width: 100 }} />
+          <span className="row">
+            <input type="number" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} style={{ width: 100 }} />
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+              默认 512：推理模型（如 gpt-5.6-luna）在过小 max_tokens 下会因输出被截断而报 400，并非配置错误
+            </span>
+          </span>
         </div>
         <button className="btn" onClick={run} disabled={loading || !model}>
           {loading ? '请求中…' : '发送测试请求'}

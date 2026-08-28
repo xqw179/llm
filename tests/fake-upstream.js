@@ -5,7 +5,7 @@ import express from 'express';
 // 记录每个 provider 实际收到的最后一次请求体，供测试断言"网关确实把某个
 // 字段（如 reasoning_effort / thinking）转发到了上游"，而不仅仅是转换函数
 // 单元测试层面看起来正确。
-export const lastReceivedRequests = { chat: null, responses: null, messages: null };
+export const lastReceivedRequests = { chat: null, chatHeaders: null, responses: null, messages: null, models: null };
 
 export function startFakeUpstream(port) {
   const app = express();
@@ -17,6 +17,8 @@ export function startFakeUpstream(port) {
 
   app.post('/chat/completions', async (req, res) => {
     lastReceivedRequests.chat = req.body;
+    // 记录鉴权头供断言“api_key 为空的 provider 是否真的不带 Authorization”
+    lastReceivedRequests.chatHeaders = { authorization: req.headers['authorization'] ?? null };
     const behavior = behaviorFor(req);
     if (await maybeFail(res, behavior)) return;
     if (req.body.stream) return streamChat(res, { ...req.body, __fakeBehavior: behavior });
@@ -40,7 +42,10 @@ export function startFakeUpstream(port) {
       id: 'fake-chat-1',
       model: req.body.model,
       choices: [{ index: 0, message: { role: 'assistant', content: `echo:${lastUserText(req.body.messages)}` }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+      usage: behavior === 'cache-hit'
+        // OpenAI 口径：prompt_tokens 已含缓存命中的 token，明细是它的子集
+        ? { prompt_tokens: 126, completion_tokens: 4, total_tokens: 130, prompt_tokens_details: { cached_tokens: 100 } }
+        : { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
     });
   });
 
@@ -92,8 +97,21 @@ export function startFakeUpstream(port) {
       model: req.body.model,
       content: [{ type: 'text', text: `echo:${lastUserText(req.body.messages)}` }],
       stop_reason: 'end_turn',
-      usage: { input_tokens: 6, output_tokens: 2 },
+      usage: behavior === 'cache-hit'
+        // Anthropic 口径：input_tokens 不含缓存部分，缓存明细与它并列相加
+        ? { input_tokens: 6, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 }
+        : { input_tokens: 6, output_tokens: 2 },
     });
+  });
+
+  // 模型列表接口：openai 系 base 以 /v1 结尾拼 /models，anthropic 系直接拼
+  // /v1/models，两者都落在这里。记录鉴权头供测试断言"用了哪把 key"。
+  app.get('/v1/models', (req, res) => {
+    lastReceivedRequests.models = {
+      authorization: req.headers['authorization'] || null,
+      x_api_key: req.headers['x-api-key'] || null,
+    };
+    res.json({ data: [{ id: 'model-zeta' }, { id: 'model-alpha' }, { id: 'model-mid' }] });
   });
 
   return new Promise((resolve) => {
@@ -154,8 +172,20 @@ function streamMessages(res, body) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   if (behaviorHeader(body) === 'tool-call') return streamMessagesToolCall(res, body);
+  const withCache = behaviorHeader(body) === 'cache-hit';
   const parts = ['He', 'llo', '!'];
   let i = 0;
+  // 真实 Anthropic 流的第一个事件是 message_start，输入侧 usage 和缓存命中量
+  // 只在这里出现；收尾的 message_delta 只报 output_tokens。
+  res.write(`data: ${JSON.stringify({
+    type: 'message_start',
+    message: {
+      id: 'fake-msg-stream-1', type: 'message', role: 'assistant', model: body.model,
+      usage: withCache
+        ? { input_tokens: 6, output_tokens: 0, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 }
+        : { input_tokens: 6, output_tokens: 0 },
+    },
+  })}\n\n`);
   const timer = setInterval(() => {
     if (i < parts.length) {
       res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: parts[i] } })}\n\n`);

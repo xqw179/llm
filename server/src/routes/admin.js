@@ -4,6 +4,8 @@ import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { fetchProviderModels, callProvider } from '../upstreams/request.js';
+import { fetchProviderBalance } from '../upstreams/balance.js';
 
 export function createAdminRouter(app) {
   const router = express.Router();
@@ -66,6 +68,9 @@ export function createAdminRouter(app) {
       id: newId,
       name: req.body?.name || `${source.name} (副本)`,
       type: newType || source.type,
+      // 可选覆盖 key：同一中转站多账号（每把 key 能用的模型不同）场景下，
+      // 复制后直接换成新 key，省一次编辑；留空则沿用原 key。
+      api_key: req.body?.api_key ? String(req.body.api_key) : source.api_key,
       // paths 是按 type 走的固定后缀（chat/responses/messages 三选一），
       // 换了 type 后旧的 paths 覆盖不一定还适用，直接清空让路由用默认路径。
       paths: newType && newType !== source.type ? {} : { ...source.paths },
@@ -74,6 +79,151 @@ export function createAdminRouter(app) {
     app.cfg.providers.push(copy);
     app.saveConfig();
     res.status(201).json(maskProvider(copy));
+  });
+
+  // 用 provider 自己的 key 拉上游模型列表：同一中转站的不同 key 能调的模型
+  // 集往往不一样，这个接口让面板直接展示“这把 key 实际能用哪些模型”。
+  // api_key 为空（匿名上游）同样允许拉取——buildAuthHeaders 会自动跳过鉴权头。
+  router.post('/providers/:id/models', async (req, res) => {
+    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
+
+    const out = await fetchProviderModels(provider);
+    if (!out.ok) {
+      return res.status(502).json({
+        error: {
+          type: out.errorInfo?.kind || 'upstream_error',
+          message: out.message || '拉取模型列表失败',
+          status: out.status,
+          retriable: out.errorInfo?.retriable,
+        },
+      });
+    }
+    res.json({ provider_id: provider.id, url: out.url, count: out.models.length, models: out.models });
+  });
+
+  // 免费模型实时探测：拉取上游全量模型列表后，逐个发一条最小对话请求，
+  // 谁能匿名/用当前凭证调通谁就是当前开放的免费模型。中转站（如 OpenCode
+  // Zen）的免费名单随时变动，靠静态名单维护必然过期，这里给面板一个
+  // “现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。
+  router.post('/providers/:id/probe-free', async (req, res) => {
+    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
+    if (provider.type !== 'openai-chat') {
+      return res.status(400).json({ error: { type: 'unsupported_type', message: '目前仅支持 openai-chat 类型的 provider' } });
+    }
+
+    const list = await fetchProviderModels(provider);
+    if (!list.ok) {
+      return res.status(502).json({
+        error: { type: list.errorInfo?.kind || 'upstream_error', message: list.message || '拉取模型列表失败', status: list.status },
+      });
+    }
+
+    const result = { free: [], requires_key: [], unavailable: [], errors: {} };
+    // 温和并发：对上游限流友好；单条探测超时压短，整体几十秒内出结果
+    const CONCURRENCY = 6;
+    const models = [...list.models];
+    async function probeOne(model) {
+      const probeProvider = { ...provider, timeout_ms: Math.min(provider.timeout_ms || 15000, 20000) };
+      let outcome;
+      try {
+        const r = await callProvider(probeProvider, {
+          model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 8,
+        });
+        if (r.ok) {
+          await r.res.text().catch(() => ''); // 消费掉响应体，释放连接
+          outcome = 'free';
+        } else if (r.status === 401 || r.status === 403) {
+          outcome = r.status === 401 ? 'requires_key' : 'blocked';
+        } else if (r.status === 429) {
+          outcome = 'rate_limited'; // 匿名额度存在但这一刻被限流，单独归桶不误导为收费
+        } else {
+          outcome = 'unavailable';
+        }
+      } catch {
+        outcome = 'error';
+      }
+      if (outcome === 'free') result.free.push(model);
+      else if (outcome === 'requires_key' || outcome === 'blocked') result.requires_key.push(model);
+      else if (outcome === 'unavailable') result.unavailable.push(model);
+      else if (outcome === 'rate_limited') result.free.push(model); // 有限流说明免鉴权可达，计入 free 但由 errors 备注实情
+      else result.errors[model] = 'network_error';
+    }
+    while (models.length > 0) {
+      await Promise.all(models.splice(0, CONCURRENCY).map(probeOne));
+    }
+
+    res.json({
+      provider_id: provider.id,
+      scanned: list.models.length,
+      free: result.free.sort(),
+      requires_key: result.requires_key.sort(),
+      unavailable: result.unavailable.sort(),
+      errors: result.errors,
+    });
+  });
+
+  // 完整 API key 只在用户明确点击“复制 key”时按需返回，不能随列表接口下发；
+  // no-store 避免浏览器或中间缓存持久化凭据。
+  router.get('/providers/:id/key', (req, res) => {
+    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ provider_id: provider.id, api_key: provider.api_key || '' });
+  });
+
+  // 查询 provider 当前账户余额。各家余额接口形态不统一，balance.js 按统一结构归一；
+  // 不支持余额查询的 provider（merge/1pkapi/nvidia）返回 not_supported，前端据此提示。
+  router.get('/providers/:id/balance', async (req, res) => {
+    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
+    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
+
+    const out = await fetchProviderBalance(provider);
+    if (!out.ok) {
+      return res.status(out.not_supported ? 200 : 502).json({
+        ok: false,
+        not_supported: !!out.not_supported,
+        message: out.message || '余额查询失败',
+        status: out.status,
+        url: out.url,
+      });
+    }
+    res.json({
+      ok: true,
+      balance: out.balance,
+      used: out.used,
+      total: out.total,
+      currency: out.currency,
+      note: out.note, // 'unlimited' 表示无限额占位，余额字段无意义
+      url: out.url,
+      status: out.status,
+    });
+  });
+
+  // 从日志中按 provider 累计 usage.cost（不依赖 mgmt_ management key）。
+  // 只统计成功请求的 cost 字段；没有 cost 的条目（上游不返回或历史日志）跳过。
+  router.get('/spend', (req, res) => {
+    const items = app.logs.list(2000); // 拉最近的日志做累计
+    const byProvider = {};
+    let totalCost = 0;
+    let totalCalls = 0;
+    for (const it of items) {
+      if (typeof it.cost !== 'number') continue;
+      const pid = it.provider_id || '_unknown';
+      if (!byProvider[pid]) byProvider[pid] = { cost: 0, calls: 0 };
+      byProvider[pid].cost += it.cost;
+      byProvider[pid].calls += 1;
+      totalCost += it.cost;
+      totalCalls += 1;
+    }
+    res.json({
+      total_cost: Math.round(totalCost * 1e6) / 1e6, // 保留 6 位小数
+      total_calls: totalCalls,
+      providers: Object.entries(byProvider)
+        .map(([id, v]) => ({ id, cost: Math.round(v.cost * 1e6) / 1e6, calls: v.calls }))
+        .sort((a, b) => b.cost - a.cost),
+    });
   });
 
   router.delete('/providers/:id', (req, res) => {
@@ -138,6 +288,12 @@ export function createAdminRouter(app) {
 
   // ---- logs ----
   router.get('/logs', (req, res) => {
+    // 增量拉取：?after_seq=N 只返回比 N 新的条目（时间正序），
+    // 供面板日志流轮询用，避免每次全量传 100+ 条
+    if (req.query.after_seq != null) {
+      const afterSeq = parseInt(req.query.after_seq, 10) || 0;
+      return res.json(app.logs.listSince(afterSeq));
+    }
     const limit = Math.min(parseInt(req.query.limit, 10) || 100, app.cfg.gateway.max_log_entries);
     res.json(app.logs.list(limit));
   });

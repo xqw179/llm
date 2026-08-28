@@ -15,15 +15,28 @@ if (Test-Path $cfgPath) {
 $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
 if (-not $conns) {
     Write-Host "[stop] 端口 $port 上没有监听进程"
-    exit 0
+} else {
+    foreach ($c in $conns) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
+        if ($proc -and $proc.Name -match 'node') {
+            Stop-Process -Id $c.OwningProcess -Force
+            Write-Host "[stop] 已停止 pid $($c.OwningProcess) ($($proc.Name))"
+        } else {
+            Write-Warning "[stop] 端口 $port 被非 node 进程占用 (pid $($c.OwningProcess), $($proc.Name))，未停止"
+        }
+    }
 }
 
-foreach ($c in $conns) {
+# 一并停掉网关拉起的 Merge 反代（8788）：只匹配 vendor 脚本路径的 python/pythonw 进程，
+# 避免误杀其他用途的 Python 实例。
+$mgwConns = Get-NetTCPConnection -LocalPort 8788 -State Listen -ErrorAction SilentlyContinue
+foreach ($c in $mgwConns) {
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
-    if ($proc -and $proc.Name -match 'node') {
+    if (-not $proc) { continue }
+    if (($proc.Name -match '^pythonw?\.exe$') -and ("$($proc.CommandLine)" -match 'mgw_proxy\.py')) {
         Stop-Process -Id $c.OwningProcess -Force
-        Write-Host "[stop] 已停止 pid $($c.OwningProcess) ($($proc.Name))"
+        Write-Host "[stop] 已停止 merge 反代 pid $($c.OwningProcess) (8788)"
     } else {
-        Write-Warning "[stop] 端口 $port 被非 node 进程占用 (pid $($c.OwningProcess), $($proc.Name))，未停止"
+        Write-Host "[stop] 端口 8788 由其他程序占用 (pid $($c.OwningProcess), $($proc.Name))，保留"
     }
 }

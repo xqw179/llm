@@ -1,13 +1,15 @@
 import { upstreamRequestPath } from '../core/router.js';
 import { classifyUpstream, classifyClientError } from '../core/classify.js';
 
-// 组装 provider 的鉴权 header：openai 系用 Authorization: Bearer，anthropic 用 x-api-key
+// 组装 provider 的鉴权 header：openai 系用 Authorization: Bearer，anthropic 用 x-api-key。
+// api_key 为空表示匿名上游（如 OpenCode Zen 的免登录免费模型、Ollama 等）：此时完全
+// 不发送鉴权头——发一个残缺的 "Bearer " 或 undefined 凭证会被上游直接判成无效密钥。
 export function buildAuthHeaders(provider) {
   const headers = { 'Content-Type': 'application/json', ...provider.headers };
   if (provider.type === 'anthropic-messages') {
-    headers['x-api-key'] = provider.api_key;
+    if (provider.api_key) headers['x-api-key'] = provider.api_key;
     headers['anthropic-version'] = provider.anthropic_version || '2023-06-01';
-  } else {
+  } else if (provider.api_key) {
     headers['Authorization'] = `Bearer ${provider.api_key}`;
   }
   return headers;
@@ -54,4 +56,54 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
     url,
     errorInfo: classifyUpstream(res.status, contentType, bodyText),
   };
+}
+
+// 模型列表探测地址：OpenAI 系和 Anthropic 都提供 GET {base}/models 风格接口，
+// 区别只在 base 不含 /v1 时要不要补（Anthropic 官方是 /v1/models）。paths.models
+// 覆盖留给个别路径不规范的中转站。
+export function modelsRequestPath(provider) {
+  const base = (provider.base_url || '').replace(/\/+$/, '');
+  if (provider.paths?.models) return base + provider.paths.models;
+  return base + (base.endsWith('/v1') ? '/models' : '/v1/models');
+}
+
+// 用 provider 自己的 key 拉上游模型列表。返回
+// { ok:true, status, url, models:[id...] } 或 { ok:false, status, errorInfo, message }
+export async function fetchProviderModels(provider) {
+  const url = modelsRequestPath(provider);
+  const headers = buildAuthHeaders(provider);
+  delete headers['Content-Type']; // GET 无 body，避免个别严格网关挑剔
+  const timeoutMs = Math.min(provider.timeout_ms || 120000, 30000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res;
+  try {
+    res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    const info = classifyClientError(err);
+    return { ok: false, status: 0, errorInfo: info, message: info?.message || err.message };
+  }
+  clearTimeout(timer);
+
+  const bodyText = await res.text().catch(() => '');
+  if (!res.ok) {
+    const errorInfo = classifyUpstream(res.status, res.headers.get('content-type') || '', bodyText);
+    return { ok: false, status: res.status, errorInfo, message: errorInfo?.message || `HTTP ${res.status}` };
+  }
+
+  let json;
+  try {
+    json = JSON.parse(bodyText);
+  } catch {
+    return { ok: false, status: res.status, errorInfo: { kind: 'bad_response' }, message: '响应不是 JSON（可能被站点防护页拦截）' };
+  }
+  // 兼容三种常见形状：{data:[{id}]}（OpenAI/Anthropic 官方格式）、纯对象数组、字符串数组
+  const arr = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+  const models = arr
+    .map((m) => (typeof m === 'string' ? m : m?.id))
+    .filter((x) => typeof x === 'string' && x.length > 0)
+    .sort();
+  return { ok: true, status: res.status, url, models };
 }

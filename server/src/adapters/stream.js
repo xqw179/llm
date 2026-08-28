@@ -9,9 +9,19 @@
 //      arguments_delta（分段的 JSON 参数字符串，客户端侧拼接后才是完整参数）。
 // - { type: 'tool_call_stop', index }
 //   —— 该 index 对应的工具调用参数已经完整，可以收尾。
-// - { type: 'finish', finish_reason?, usage?, model?, id? }
+// - { type: 'finish', finish_reason?, usage?, usage_from?, model?, id? }
+// - { type: 'usage', usage, usage_from }
+//   —— 只携带 usage 的前置事件（Anthropic 的 message_start 在这里报告
+//      input_tokens 和缓存命中量，收尾的 message_delta 只报 output_tokens）。
+//      不产生任何客户端事件，仅把 usage 暂存进 ctx，等 finish 时合并输出。
 // - { type: 'done' }
 // - { type: 'noop' }
+//
+// usage_from 标记该 usage 的原始协议口径（'openai' | 'openai-responses' |
+// 'anthropic'），交给 normalize.js 的换算函数处理。早期版本靠"有没有
+// prompt_tokens 字段"猜形状，缓存字段进来后这种猜测会把 Anthropic 的
+// input_tokens（不含缓存）直接当成 OpenAI 的 prompt_tokens（含缓存）用，
+// 算出来的输入量偏小，所以改成显式标记。
 //
 // 流式工具调用是本模块最复杂的部分：三个协议的“增量”粒度完全不同
 // （OpenAI Chat 按 tool_calls[].function.arguments 字符串增量；Anthropic 按
@@ -22,6 +32,10 @@
 // 累积的 arguments 字符串）存在 ctx 里，由 newStreamContext 创建。
 
 import crypto from 'node:crypto';
+import {
+  ensureToolNameDelta, mapFinishReason,
+  normalizeUsageFrom, usageToOpenAIShape, usageToAnthropicShape,
+} from './normalize.js';
 
 export function parseChatChunk(dataStr) {
   if (dataStr === '[DONE]') return { type: 'done' };
@@ -44,7 +58,7 @@ export function parseChatChunk(dataStr) {
       type: 'tool_call_delta',
       index: tc.index ?? 0,
       id: tc.id,
-      name: tc.function?.name,
+      name: ensureToolNameDelta(tc.function?.name),
       arguments_delta: tc.function?.arguments,
       raw: json,
     };
@@ -56,6 +70,7 @@ export function parseChatChunk(dataStr) {
     text,
     finish_reason: finish,
     usage: json.usage || null,
+    usage_from: 'openai',
     model: json.model,
     id: json.id,
     raw: json,
@@ -70,13 +85,21 @@ export function parseMessagesEvent(dataStr) {
     return null;
   }
   switch (json.type) {
+    case 'message_start':
+      // Anthropic 把输入侧 usage（含 cache_read_input_tokens /
+      // cache_creation_input_tokens）放在流的第一个事件里，收尾的 message_delta
+      // 只报 output_tokens。不在这里抓的话缓存命中量就永久丢了。
+      if (json.message?.usage) {
+        return { type: 'usage', usage: json.message.usage, usage_from: 'anthropic', raw: json };
+      }
+      return { type: 'noop', raw: json };
     case 'content_block_start':
       if (json.content_block?.type === 'tool_use') {
         return {
           type: 'tool_call_delta',
           index: json.index,
           id: json.content_block.id,
-          name: json.content_block.name,
+          name: ensureToolNameDelta(json.content_block.name),
           arguments_delta: '',
           raw: json,
         };
@@ -92,7 +115,7 @@ export function parseMessagesEvent(dataStr) {
       // 工具调用，由 handler.js 里维护的 index 集合在调用 encode 前过滤决定。
       return { type: 'tool_call_stop', index: json.index, raw: json };
     case 'message_delta':
-      return { type: 'finish', finish_reason: json.delta?.stop_reason || null, usage: json.usage, raw: json };
+      return { type: 'finish', finish_reason: json.delta?.stop_reason || null, usage: json.usage, usage_from: 'anthropic', raw: json };
     case 'message_stop':
       return { type: 'done', raw: json };
     default:
@@ -116,7 +139,7 @@ export function parseResponsesEvent(dataStr) {
           type: 'tool_call_delta',
           index: json.output_index ?? 0,
           id: json.item.call_id ?? json.item.id,
-          name: json.item.name,
+          name: ensureToolNameDelta(json.item.name),
           arguments_delta: '',
           raw: json,
         };
@@ -134,6 +157,7 @@ export function parseResponsesEvent(dataStr) {
         type: 'finish',
         finish_reason: 'stop',
         usage: json.response?.usage,
+        usage_from: 'openai-responses',
         model: json.response?.model,
         id: json.response?.id,
         raw: json,
@@ -182,7 +206,8 @@ export function encodeAsChatChunk(delta, ctx) {
       },
     ],
   };
-  if (delta.usage) payload.usage = toOpenAIUsageShape(delta.usage);
+  const usage = resolveUsage(delta, ctx);
+  if (usage) payload.usage = usageToOpenAIShape(usage);
   return JSON.stringify(payload);
 }
 
@@ -233,7 +258,7 @@ export function encodeAsMessagesEvent(delta, ctx) {
       data: JSON.stringify({
         type: 'message_delta',
         delta: { stop_reason: normalizeFinishReason(delta.finish_reason, 'messages') || 'end_turn' },
-        usage: toAnthropicUsageShape(delta.usage),
+        usage: usageToAnthropicShape(resolveUsage(delta, ctx)),
       }),
     };
   }
@@ -292,7 +317,7 @@ export function encodeAsResponsesEvent(delta, ctx) {
         response: {
           id: ctx.id,
           model: ctx.model,
-          usage: toOpenAIUsageShape(delta.usage),
+          usage: usageToOpenAIShape(resolveUsage(delta, ctx)),
           status: 'completed',
         },
       }),
@@ -315,33 +340,61 @@ export function newStreamContext(model) {
     // 以及累积的 arguments 字符串，用于 stop 时补发完整参数。
     _responsesToolStarted: new Map(),
     _responsesArgsAccum: new Map(),
+    // 上游在流中途（Anthropic 的 message_start）先报过一次的 usage，
+    // 等收尾事件到达时与之合并，见 resolveUsage。
+    _pendingUsage: null,
+    // 合并后的最终 usage，供请求日志读取缓存命中量。
+    _finalUsage: null,
   };
 }
 
-// 把工具调用相关的 finish_reason 在协议间对齐；非工具调用场景原样返回
-// （文本场景的 finish_reason 语义差异是既有的、已在 README 记录的限制，
-// 这里不展开处理，只解决“工具调用完成”这一个信号必须能被目标协议正确
-// 识别的问题——否则客户端可能因为看到一个陌生的 finish_reason 值而误判）。
+// 流式收尾信号的协议间对齐。工具调用完成（tool_calls/tool_use）两侧枚举
+// 不同必须显式映射；文本收尾（stop/end_turn/length/max_tokens 等）复用
+// normalize.js 的 mapFinishReason 做同样的语义映射，避免非流式与流式两套
+// 转换对同一个值给出不同的解释。
 function normalizeFinishReason(reason, targetKind) {
   const isToolFinish = reason === 'tool_calls' || reason === 'tool_use';
-  if (!isToolFinish) return reason;
-  if (targetKind === 'chat') return 'tool_calls';
-  if (targetKind === 'messages') return 'tool_use';
-  return reason;
+  if (isToolFinish) {
+    if (targetKind === 'chat') return 'tool_calls';
+    if (targetKind === 'messages') return 'tool_use';
+    return reason;
+  }
+  return mapFinishReason(reason, targetKind) ?? reason;
 }
 
-function toOpenAIUsageShape(u) {
-  if (!u) return undefined;
-  if (u.prompt_tokens != null) return u; // 已是 openai 形状
+// 上游在收尾事件之前单独报告的 usage（Anthropic message_start）暂存进 ctx。
+// 由 handler.js 在 encode 之前调用：这类事件不产生任何客户端输出，只是让
+// 收尾时的 resolveUsage 能拿到输入侧和缓存明细。
+export function stashUsage(delta, ctx) {
+  if (!delta?.usage) return;
+  ctx._pendingUsage = normalizeUsageFrom(delta.usage, delta.usage_from);
+}
+
+// usage 的最终形态由 normalize.js 的换算函数统一决定，这里只负责把流式特有的
+// "分两个事件报告"合并起来：Anthropic 在 message_start 报输入侧（含缓存命中量），
+// 在 message_delta 只报 output_tokens。收尾时把两半拼成一份完整的 canonical
+// usage，缓存明细才不会在流式路径上丢掉。合并结果同时留在 ctx._finalUsage，
+// 供 handler.js 写请求日志时读取。
+function resolveUsage(delta, ctx) {
+  const merged = mergeUsage(delta, ctx);
+  if (merged) ctx._finalUsage = merged;
+  return merged;
+}
+
+function mergeUsage(delta, ctx) {
+  const tail = delta.usage ? normalizeUsageFrom(delta.usage, delta.usage_from) : null;
+  const head = ctx._pendingUsage;
+  if (!tail) return head || null;
+  if (!head) return tail;
+  // 输入侧只有 message_start 那一份可信（message_delta 的 usage 不重复报输入）
+  const input = head.input || tail.input;
+  const output = tail.output || head.output;
   return {
-    prompt_tokens: u.input_tokens || 0,
-    completion_tokens: u.output_tokens || 0,
-    total_tokens: (u.input_tokens || 0) + (u.output_tokens || 0),
+    input,
+    output,
+    total: input + output,
+    cache_read: head.cache_read || tail.cache_read || 0,
+    cache_write: head.cache_write || tail.cache_write || 0,
   };
 }
 
-function toAnthropicUsageShape(u) {
-  if (!u) return undefined;
-  if (u.output_tokens != null) return u;
-  return { input_tokens: u.prompt_tokens || 0, output_tokens: u.completion_tokens || 0 };
-}

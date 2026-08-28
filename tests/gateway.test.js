@@ -74,6 +74,16 @@ test.before(async () => {
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k8', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'tool-call' },
       },
+      {
+        id: 'anth-cache', name: 'Anthropic Cache Fake', type: 'anthropic-messages',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k9', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'cache-hit' },
+      },
+      {
+        id: 'chat-cache', name: 'Chat Cache Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k10', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'cache-hit' },
+      },
     ],
     routes: {
       'failover-model': [
@@ -87,6 +97,8 @@ test.before(async () => {
       'chat-tool-model': [{ provider_id: 'chat-tool', priority: 1, enabled: true }],
       'resp-tool-model': [{ provider_id: 'resp-tool', priority: 1, enabled: true }],
       'anth-tool-model': [{ provider_id: 'anth-tool', priority: 1, enabled: true }],
+      'anth-cache-model': [{ provider_id: 'anth-cache', priority: 1, enabled: true }],
+      'chat-cache-model': [{ provider_id: 'chat-cache', priority: 1, enabled: true }],
     },
   };
 
@@ -226,6 +238,20 @@ test('管理 API：providers 列表应对 api_key 做脱敏', async () => {
   }
 });
 
+test('管理 API：provider key 仅按需接口返回完整值，列表仍保持脱敏', async () => {
+  const unauthorized = await fetch(`${baseUrl}/api/providers/secondary/key`);
+  assert.equal(unauthorized.status, 401);
+
+  const listRes = await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() });
+  const listed = (await listRes.json()).find((p) => p.id === 'secondary');
+  assert.equal(listed.api_key, '***');
+
+  const keyRes = await fetch(`${baseUrl}/api/providers/secondary/key`, { headers: authHeaders() });
+  assert.equal(keyRes.status, 200);
+  assert.equal(keyRes.headers.get('cache-control'), 'no-store');
+  assert.equal((await keyRes.json()).api_key, 'k2');
+});
+
 test('管理 API：health 快照应记录刚才的失败与成功', async () => {
   const res = await fetch(`${baseUrl}/api/health`, { headers: authHeaders() });
   const list = await res.json();
@@ -239,6 +265,55 @@ test('管理 API：logs 应包含刚才的调用', async () => {
   const list = await res.json();
   assert.ok(list.length > 0);
   assert.ok(list.every((l) => !JSON.stringify(l).includes('k1')), '日志不应泄露 api_key');
+});
+
+test('管理 API：logs?after_seq 增量拉取应只返回新条目且按时间正序', async () => {
+  const all = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const maxSeq = Math.max(...all.map((l) => l.seq));
+  const midSeq = all[Math.floor(all.length / 2)].seq;
+
+  const none = await (await fetch(`${baseUrl}/api/logs?after_seq=${maxSeq}`, { headers: authHeaders() })).json();
+  assert.equal(none.length, 0, 'after_seq=最大seq 时不应有新条目');
+
+  const since = await (await fetch(`${baseUrl}/api/logs?after_seq=${midSeq}`, { headers: authHeaders() })).json();
+  assert.ok(since.length > 0);
+  assert.ok(since.every((l) => l.seq > midSeq));
+  const seqs = since.map((l) => l.seq);
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), '增量结果应按时间正序返回');
+});
+
+test('管理 API：providers/:id/models 应拉取并解析上游模型列表', async () => {
+  const res = await fetch(`${baseUrl}/api/providers/secondary/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.models, ['model-alpha', 'model-mid', 'model-zeta'], '应排序输出去重前的 id 列表');
+  assert.equal(body.count, 3);
+  // 用的是 secondary 自己的 key（openai 系 → Bearer）
+  assert.equal(lastReceivedRequests.models.authorization, 'Bearer k2');
+});
+
+test('管理 API：duplicate 支持 api_key 覆盖，旧有“留空沿用原 key”不回归', async () => {
+  // 带 api_key 复制：新条目应当用新 key 发请求
+  const dupRes = await fetch(`${baseUrl}/api/providers/secondary/duplicate`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ id: 'secondary-key2', api_key: 'k9-second-key' }),
+  });
+  assert.equal(dupRes.status, 201);
+  assert.ok(!JSON.stringify(await dupRes.json()).includes('k9-second-key'), '管理 API 响应不得泄露完整新 key');
+
+  await fetch(`${baseUrl}/api/providers/secondary-key2/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(lastReceivedRequests.models.authorization, 'Bearer k9-second-key');
+
+  // 不带 api_key 复制：沿用源 key
+  const dup2 = await fetch(`${baseUrl}/api/providers/anth/duplicate`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ id: 'anth-copy-nokey' }),
+  });
+  assert.equal(dup2.status, 201);
+  await fetch(`${baseUrl}/api/providers/anth-copy-nokey/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(lastReceivedRequests.models.x_api_key, 'k3', '留空时 anthropic 复制品应沿用原 x-api-key');
 });
 
 test('chat -> openai-chat provider：reasoning_effort 应原样转发给上游', async () => {
@@ -387,6 +462,238 @@ test('跨协议：messages 客户端请求一个 openai-responses provider，fun
   assert.deepEqual(toolUse.input, { tz: 'UTC' });
 });
 
+// ---- 请求方向的工具转换回归（多轮工具循环）：上面这组只验证了"模型发起工具
+// 调用"的单轮响应；agent（尤其 Claude Code）真正依赖的是第二轮——把上一轮的
+// assistant 工具调用和执行结果放回请求再问一遍。这部分此前完全缺失：
+// messagesRequestToCanonical 会把 tool_use/tool_result 块拍成空字符串，
+// 工具定义格式（input_schema vs parameters）也不转换，跨协议下多轮工具对话必死 ----
+
+test('messages -> openai-chat provider：tools 定义与工具历史应转成 function/tool_calls 格式', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'chat-tool-model',
+      max_tokens: 128,
+      system: 'You are helpful.',
+      tools: [
+        { name: 'get_time', description: '查询当前时间', input_schema: { type: 'object', properties: { tz: { type: 'string' } }, required: ['tz'] } },
+      ],
+      tool_choice: { type: 'auto' },
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: [{ type: 'text', text: 'let me check.' }, { type: 'tool_use', id: 'toolu_1', name: 'get_time', input: { tz: 'UTC' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: '12:00' }] }] },
+        { role: 'user', content: 'thanks, now summarize' },
+      ],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.chat;
+  assert.deepEqual(sent.tools, [{
+    type: 'function',
+    function: {
+      name: 'get_time',
+      description: '查询当前时间',
+      parameters: { type: 'object', properties: { tz: { type: 'string' } }, required: ['tz'] },
+    },
+  }]);
+  assert.equal(sent.tool_choice, 'auto');
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  assert.ok(asst, 'assistant 工具调用历史不应被丢弃');
+  assert.equal(asst.content, 'let me check.');
+  assert.deepEqual(asst.tool_calls, [{ id: 'toolu_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }]);
+
+  const toolResult = sent.messages.find((m) => m.role === 'tool');
+  assert.ok(toolResult, 'tool_result 应还原成 role:"tool" 消息而不是空串');
+  assert.equal(toolResult.tool_call_id, 'toolu_1');
+  assert.equal(toolResult.content, '12:00');
+});
+
+test('chat -> anthropic-messages provider：tool_calls/role tool 应转成 tool_use/tool_result 块', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-tool-model',
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: '12:00 UTC' },
+      ],
+      tools: [{ type: 'function', function: { name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } } }],
+      tool_choice: 'auto',
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+
+  assert.deepEqual(sent.tools, [{ name: 'get_time', description: 'd', input_schema: { type: 'object', properties: {} } }]);
+  assert.deepEqual(sent.tool_choice, { type: 'auto' });
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  const toolUse = asst?.content?.find((b) => b.type === 'tool_use');
+  assert.ok(toolUse, 'assistant 的 tool_calls 应转成 tool_use 块');
+  assert.equal(toolUse.id, 'call_1');
+  assert.equal(toolUse.name, 'get_time');
+  assert.deepEqual(toolUse.input, { tz: 'UTC' });
+
+  const turn = sent.messages.find((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'));
+  assert.ok(turn, 'role:"tool" 结果应转成 user 轮里的 tool_result 块');
+  assert.equal(turn.content[0].tool_use_id, 'call_1');
+  assert.equal(turn.content[0].content, '12:00 UTC');
+});
+
+test('chat -> openai-responses provider：tools 定义应扁平化，role tool 应转成 function_call_output', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'resp-tool-model',
+      messages: [
+        { role: 'user', content: 'what time is it' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_time', arguments: '{"tz":"UTC"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: '12:00 UTC' },
+      ],
+      tools: [{ type: 'function', function: { name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } } }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.responses;
+
+  assert.deepEqual(sent.tools, [{ type: 'function', name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } }]);
+
+  const fnCall = sent.input.find((i) => i.type === 'function_call');
+  assert.ok(fnCall, 'assistant 的 tool_calls 应转成 function_call item');
+  assert.equal(fnCall.call_id, 'call_1');
+  assert.equal(fnCall.arguments, '{"tz":"UTC"}');
+
+  const fnOut = sent.input.find((i) => i.type === 'function_call_output');
+  assert.ok(fnOut, 'role:"tool" 应转成 function_call_output item');
+  assert.equal(fnOut.call_id, 'call_1');
+  assert.equal(fnOut.output, '12:00 UTC');
+});
+
+test('responses -> anthropic-messages provider：input 里的 function_call/output 应还原成工具块', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-tool-model',
+      input: [
+        { role: 'user', content: 'what time is it' },
+        { type: 'function_call', call_id: 'call_r1', name: 'get_time', arguments: '{"tz":"UTC"}' },
+        { type: 'function_call_output', call_id: 'call_r1', output: '12:00' },
+        { role: 'user', content: 'now summarize' },
+      ],
+      tools: [{ type: 'function', name: 'get_time', description: 'd', parameters: { type: 'object', properties: {} } }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+
+  assert.deepEqual(sent.tools, [{ name: 'get_time', description: 'd', input_schema: { type: 'object', properties: {} } }]);
+
+  const asst = sent.messages.find((m) => m.role === 'assistant');
+  const toolUse = asst?.content?.find((b) => b.type === 'tool_use');
+  assert.ok(toolUse, 'input 的 function_call 应还原成 assistant 的 tool_use 块');
+  assert.equal(toolUse.id, 'call_r1');
+
+  const resultTurn = sent.messages.find((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'));
+  assert.ok(resultTurn, 'function_call_output 应还原成 user 轮里的 tool_result 块');
+  assert.equal(resultTurn.content[0].tool_use_id, 'call_r1');
+  assert.equal(resultTurn.content[0].content, '12:00');
+});
+
+test('responses 请求：空 function_call.name 应兜底后再转发', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'chat-tool-model',
+      input: [
+        { role: 'user', content: 'continue' },
+        { type: 'function_call', call_id: 'call_empty', name: '', arguments: '{}' },
+      ],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const asst = lastReceivedRequests.chat.messages.find((m) => m.role === 'assistant');
+  assert.equal(asst.tool_calls[0].function.name, 'unknown_tool');
+});
+
+// ---- 匿名上游支持：api_key 为空的 provider（如 OpenCode Zen 免登录免费模型、
+// Ollama 等）不能向下游发残缺的 "Bearer " 头，否则被判定为无效凭证 ----
+
+test('空 api_key 的 provider：发给上游的请求不应带 Authorization 头', async () => {
+  const created = await fetch(`${baseUrl}/api/providers`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ id: 'anon-upstream', type: 'openai-chat', base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: '', enabled: true }),
+  });
+  assert.equal(created.status, 201);
+  await fetch(`${baseUrl}/api/routes/anon-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([{ provider_id: 'anon-upstream', priority: 1 }]),
+  });
+
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anon-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.chatHeaders.authorization, null,
+    'api_key 为空时不应发送 Authorization 头');
+
+  await fetch(`${baseUrl}/api/providers/anon-upstream`, { method: 'DELETE', headers: authHeaders() });
+  await fetch(`${baseUrl}/api/routes/anon-model`, { method: 'DELETE', headers: authHeaders() });
+});
+
+// ---- 免费档实时探测（如 OpenCode Zen 免登录模型的动态名单）----
+// fake upstream 的 /v1/models 固定返回 model-zeta/model-alpha/model-mid，
+// 且 chat completions 对匿名请求一律 200，所以三个模型都应落入 free 桶。
+
+test('probe-free：空 key 匿名上游可拉模型列表并逐个探活', async () => {
+  await fetch(`${baseUrl}/api/providers`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ id: 'probe-src', type: 'openai-chat', base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: '', enabled: true }),
+  });
+
+  // 放开后的空 key 拉取：不应再被 no_api_key 拦截，也不应携带鉴权头
+  const modelsRes = await fetch(`${baseUrl}/api/providers/probe-src/models`, { method: 'POST', headers: authHeaders() });
+  assert.equal(modelsRes.status, 200);
+  assert.equal(lastReceivedRequests.models.authorization, null);
+
+  const res = await fetch(`${baseUrl}/api/providers/probe-src/probe-free`, { method: 'POST', headers: authHeaders() });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.provider_id, 'probe-src');
+  assert.equal(data.scanned, 3);
+  assert.deepEqual(data.free, ['model-alpha', 'model-mid', 'model-zeta']);
+  assert.deepEqual(data.requires_key, []);
+  assert.deepEqual(data.unavailable, []);
+
+  await fetch(`${baseUrl}/api/providers/probe-src`, { method: 'DELETE', headers: authHeaders() });
+});
+
+// ---- 文本收尾的跨协议映射：OpenAI 'stop' <-> Anthropic 'end_turn' 等。
+// 此前原样透传（'stop' 不是合法的 Anthropic stop_reason），严格客户端会误判 ----
+
+test('messages 客户端请求 chat 上游：自然结束应映射为 stop_reason=end_turn', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stream-model', messages: [{ role: 'user', content: 'hi' }], max_tokens: 16 }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.stop_reason, 'end_turn');
+});
+
+test('chat 客户端请求 anthropic-messages 上游：end_turn 应映射为 finish_reason=stop', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.choices[0].finish_reason, 'stop');
+});
+
 // ---- 流式工具调用回归：工具调用在流式场景下是跨多个 SSE chunk 累积的，
 // 三个协议的分段事件形态完全不同（OpenAI Chat 按 arguments 字符串增量；
 // Anthropic 按 content_block_start/delta/stop 三段式；OpenAI Responses 按
@@ -493,4 +800,166 @@ test('跨协议流式：chat 客户端请求 openai-responses provider，流结�
   const events = parseSSEEvents(rawText);
   const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
   assert.ok(finishChunk, '应该有一个带 finish_reason 的 chunk');
+});
+
+// ---- 提示缓存（cache_control / cache usage）----
+
+test('messages -> anthropic provider：system 的 cache_control 断点必须原样送到上游', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-model',
+      max_tokens: 64,
+      system: [{ type: 'text', text: '你是助手', cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content: 'ping' }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+  // 带断点的 system 必须保持块数组形态，字符串挂不住 cache_control
+  assert.ok(Array.isArray(sent.system), 'system 应该是块数组而不是被压成字符串');
+  assert.equal(sent.system[0].text, '你是助手');
+  assert.deepEqual(sent.system[0].cache_control, { type: 'ephemeral' });
+});
+
+test('messages -> anthropic provider：消息级 cache_control 断点必须落在最后一个块上', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-model',
+      max_tokens: 64,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: '很长的上下文', cache_control: { type: 'ephemeral' } }] },
+        { role: 'user', content: 'ping' },
+      ],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+  const cached = sent.messages.find((m) => Array.isArray(m.content) && m.content.some((b) => b.cache_control));
+  assert.ok(cached, '带断点的消息必须还原成块数组形态并保留 cache_control');
+  assert.equal(cached.content[cached.content.length - 1].text, '很长的上下文');
+  assert.deepEqual(cached.content[cached.content.length - 1].cache_control, { type: 'ephemeral' });
+  // 没有断点的消息不该被无谓地升级成块数组
+  const plain = sent.messages.find((m) => m.content === 'ping');
+  assert.ok(plain, '无断点的消息应保持字符串 content');
+});
+
+test('messages -> anthropic provider：tools 的 cache_control 必须透传', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-model',
+      max_tokens: 64,
+      tools: [{ name: 'get_time', description: '取时间', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content: 'ping' }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+  assert.equal(sent.tools[0].name, 'get_time');
+  assert.deepEqual(sent.tools[0].input_schema, { type: 'object' });
+  assert.deepEqual(sent.tools[0].cache_control, { type: 'ephemeral' });
+});
+
+test('messages -> openai-chat provider：cache_control 必须被剥离（OpenAI 无此字段，严格上游会 400）', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'stream-model', // 指向 openai-chat 的 secondary
+      max_tokens: 64,
+      system: [{ type: 'text', text: '你是助手', cache_control: { type: 'ephemeral' } }],
+      tools: [{ name: 'get_time', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'ping', cache_control: { type: 'ephemeral' } }] }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const raw = JSON.stringify(lastReceivedRequests.chat);
+  assert.ok(!raw.includes('cache_control'), `发给 openai-chat 上游的请求体不应含 cache_control：${raw}`);
+});
+
+test('messages 客户端 + anthropic 上游：缓存命中量必须原样回传（不因 canonical 换算而失真）', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-cache-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  // 上游报的是 input_tokens:6 + cache_read:100 + cache_write:20，
+  // 同协议往返必须一字不差地还原回去
+  assert.equal(json.usage.input_tokens, 6);
+  assert.equal(json.usage.cache_read_input_tokens, 100);
+  assert.equal(json.usage.cache_creation_input_tokens, 20);
+  assert.equal(json.usage.output_tokens, 2);
+});
+
+test('chat 客户端 + anthropic 上游：Anthropic 的分离口径要换算成 OpenAI 的含缓存口径', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-cache-model', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  // OpenAI 的 prompt_tokens 含缓存命中部分：6 + 100 + 20 = 126
+  assert.equal(json.usage.prompt_tokens, 126);
+  assert.equal(json.usage.prompt_tokens_details.cached_tokens, 100);
+  assert.equal(json.usage.completion_tokens, 2);
+});
+
+test('messages 客户端 + openai-chat 上游：OpenAI 的含缓存口径要换算回 Anthropic 的分离口径', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'chat-cache-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  // 上游 prompt_tokens:126 含 cached:100，Anthropic 的 input_tokens 要减掉缓存部分
+  assert.equal(json.usage.input_tokens, 26);
+  assert.equal(json.usage.cache_read_input_tokens, 100);
+  assert.equal(json.usage.output_tokens, 4);
+});
+
+test('请求日志：应记录缓存命中与写入 token，便于判断缓存是否真的生效', async () => {
+  await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-cache-model', max_tokens: 64, messages: [{ role: 'user', content: 'log-cache' }] }),
+  });
+  const res = await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() });
+  const list = await res.json();
+  const entry = list.find((x) => x.model === 'anth-cache-model' && x.final_status === 200 && !x.stream);
+  assert.ok(entry, '应该有一条 anth-cache-model 的成功日志');
+  assert.equal(entry.cache_read_tokens, 100);
+  assert.equal(entry.cache_write_tokens, 20);
+  assert.equal(entry.input_tokens, 126, '日志里的 input_tokens 统一按含缓存的口径记');
+});
+
+test('anthropic 流式：message_start 的缓存命中量不能丢（只在第一个事件出现）', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-cache-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const rawText = await res.text();
+  const events = parseSSEEvents(rawText);
+  const messageDelta = events.find((e) => e.type === 'message_delta');
+  assert.ok(messageDelta, '应该有 message_delta 收尾事件');
+  // 输入侧只在 message_start 报过，收尾事件里必须能看到合并后的缓存明细
+  assert.equal(messageDelta.usage.cache_read_input_tokens, 100);
+  assert.equal(messageDelta.usage.cache_creation_input_tokens, 20);
+  assert.equal(messageDelta.usage.output_tokens, 3);
+});
+
+test('跨协议流式 usage：anthropic 上游 -> chat 客户端，缓存命中要落到 prompt_tokens_details', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-cache-model', messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const rawText = await res.text();
+  const events = parseSSEEvents(rawText);
+  const withUsage = events.find((e) => e.usage);
+  assert.ok(withUsage, '收尾 chunk 应带 usage');
+  // 6(未命中) + 100(读缓存) + 20(写缓存) = 126
+  assert.equal(withUsage.usage.prompt_tokens, 126);
+  assert.equal(withUsage.usage.prompt_tokens_details.cached_tokens, 100);
 });

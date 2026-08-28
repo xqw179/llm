@@ -1,6 +1,8 @@
-' local-llm-gateway 无窗口后台启动器
-' 用法：双击本文件，或放入 Windows 启动文件夹实现开机自启
-' 前提：已运行过一次 scripts\start.ps1 完成依赖安装和前端构建
+' local-llm-gateway silent background launcher.
+' Usage: double-click this file, or put a shortcut in the Startup folder.
+' Prerequisite: run scripts\start.ps1 once to install deps and build the UI.
+' NOTE: keep this file ASCII-only -- VBScript is read as ANSI/GBK and
+' non-ASCII comments corrupt parsing (same class of issue as the .bat/.ps1 traps).
 Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 psScript = scriptDir & "\start-background.ps1"

@@ -1,4 +1,14 @@
 import { createApp } from './app.js';
+import { ensureMgwProxy } from './core/mgw-proxy.js';
+
+// 先确保 Merge 反代(8788)就绪再监听 17888，避免网关起来后早期请求打在未就绪的 merge 路由上；
+// 拉起失败只告警不阻塞（其他 provider 不依赖它）。
+const mgwStatus = await ensureMgwProxy();
+if (mgwStatus === 'started' || mgwStatus === 'reused-running') {
+  console.log(`[mgw-proxy] merge proxy on 127.0.0.1:8788 (${mgwStatus === 'started' ? 'spawned' : 'reused running instance'})`);
+} else {
+  console.warn(`[mgw-proxy] not ensured: ${mgwStatus} (merge routes will fail until it is available on 127.0.0.1:8788)`);
+}
 
 const app = createApp();
 const { host, port } = app.cfg.gateway;
