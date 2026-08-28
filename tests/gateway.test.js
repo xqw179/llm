@@ -109,6 +109,16 @@ test.before(async () => {
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k15', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'stream-error' },
       },
+      {
+        id: 'ignore-stream', name: 'Ignores stream:true (returns JSON)', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k16', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'ignore-stream-json' },
+      },
+      {
+        id: 'always-stream', name: 'Always streams (ignores stream:false)', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k17', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'always-stream' },
+      },
     ],
     routes: {
       'failover-model': [
@@ -129,6 +139,8 @@ test.before(async () => {
       'cjk-stream-model': [{ provider_id: 'cjk-stream', priority: 1, enabled: true }],
       'usage-tail-model': [{ provider_id: 'usage-tail', priority: 1, enabled: true }],
       'stream-err-model': [{ provider_id: 'stream-err', priority: 1, enabled: true }],
+      'ignore-stream-model': [{ provider_id: 'ignore-stream', priority: 1, enabled: true }],
+      'always-stream-model': [{ provider_id: 'always-stream', priority: 1, enabled: true }],
       // 同一个 provider 配了两条：以前 handler 用引用相等判断"最后一个候选"，
       // 会让第一个候选就被当成最后一个，故障转移静默失效
       'dup-provider-model': [
@@ -747,6 +759,27 @@ function parseSSEEvents(rawText) {
     .map((data) => JSON.parse(data));
 }
 
+// 连同 event: 名一起解析。Anthropic 协议的事件序列合法性（message_start 必须
+// 第一个、content block 必须配对 start/stop）只能靠事件名校验，光看 data 里的
+// type 字段会漏掉"网关根本没发这个事件"这类问题。
+function parseSSEFrames(rawText) {
+  return rawText
+    .split('\n\n')
+    .map((block) => {
+      const lines = block.split('\n');
+      const eventLine = lines.find((l) => l.startsWith('event: '));
+      const dataLine = lines.find((l) => l.startsWith('data: '));
+      if (!dataLine) return null;
+      const data = dataLine.slice('data: '.length);
+      return {
+        event: eventLine ? eventLine.slice('event: '.length) : null,
+        raw: data,
+        data: data === '[DONE]' ? null : JSON.parse(data),
+      };
+    })
+    .filter(Boolean);
+}
+
 test('流式 chat -> openai-chat provider：跨 chunk 的 tool_calls.arguments 增量拼接后应是完整 JSON', async () => {
   const res = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST', headers: authHeaders(),
@@ -1319,4 +1352,138 @@ test('畸形 JSON 请求体应回 400 而不是 500', async () => {
     body: '{"model": "x", broken',
   });
   assert.equal(res.status, 400);
+});
+
+// ---- Anthropic 流式事件序列合法性 ----
+// 官方 SDK 要求 message_start 是第一个事件、每个 content block 配对
+// start/stop。缺 start 时 SDK 直接抛 "Expected content block to be present"。
+
+test('messages 客户端 + chat 上游：纯文本流必须是合法的 Anthropic 事件序列', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stream-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const frames = parseSSEFrames(await res.text());
+  const names = frames.map((f) => f.event);
+
+  assert.equal(names[0], 'message_start', `第一个事件必须是 message_start，实际序列: ${names.join(',')}`);
+  assert.ok(names.includes('content_block_start'), '文本块必须有 content_block_start');
+  assert.ok(names.includes('content_block_delta'), '应该有文本增量');
+  assert.ok(names.includes('content_block_stop'), '文本块必须有配对的 content_block_stop');
+  assert.ok(names.includes('message_delta'), '应该有 message_delta 带 stop_reason');
+  assert.equal(names[names.length - 1], 'message_stop', '最后一个事件必须是 message_stop');
+
+  // start 必须在第一个 delta 之前，stop 必须在 message_delta 之前
+  assert.ok(names.indexOf('content_block_start') < names.indexOf('content_block_delta'), 'start 要在 delta 之前');
+  assert.ok(names.indexOf('content_block_stop') < names.indexOf('message_delta'), 'block stop 要在 message_delta 之前');
+
+  // message_start 的 payload 要带上 id/role/model，SDK 靠它建 message 对象
+  const start = frames[0].data.message;
+  assert.equal(start.type, 'message');
+  assert.equal(start.role, 'assistant');
+  assert.ok(start.id, 'message_start 必须带 id');
+  assert.equal(start.model, 'stream-model');
+
+  // 文本拼回来要完整
+  const text = frames
+    .filter((f) => f.event === 'content_block_delta' && f.data.delta?.type === 'text_delta')
+    .map((f) => f.data.delta.text)
+    .join('');
+  assert.equal(text, 'Hello!');
+});
+
+test('messages 客户端 + anthropic 上游：同协议直通也不能吞掉 message_start', async () => {
+  // parse 侧把上游的 message_start 转成 usage 事件、content_block_start 转成 noop，
+  // 编码侧必须重建它们，否则同协议直通反而比跨协议更不合法。
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const names = parseSSEFrames(await res.text()).map((f) => f.event);
+  assert.equal(names[0], 'message_start');
+  assert.ok(names.includes('content_block_start'));
+  assert.ok(names.includes('content_block_stop'));
+  assert.equal(names[names.length - 1], 'message_stop');
+});
+
+test('messages 客户端流式工具调用：tool_use 块要配对 start/stop 且不与文本块交错', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'chat-tool-model', max_tokens: 64, messages: [{ role: 'user', content: '几点' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const frames = parseSSEFrames(await res.text());
+  const names = frames.map((f) => f.event);
+  assert.equal(names[0], 'message_start');
+
+  const toolStart = frames.find((f) => f.event === 'content_block_start' && f.data.content_block?.type === 'tool_use');
+  assert.ok(toolStart, 'tool_use 块必须有 content_block_start');
+  assert.equal(toolStart.data.content_block.name, 'get_time');
+
+  const toolIndex = toolStart.data.index;
+  const toolStop = frames.find((f) => f.event === 'content_block_stop' && f.data.index === toolIndex);
+  assert.ok(toolStop, 'tool_use 块必须有配对的 content_block_stop');
+
+  // 参数增量拼回来要是完整 JSON
+  const args = frames
+    .filter((f) => f.event === 'content_block_delta' && f.data.index === toolIndex && f.data.delta?.type === 'input_json_delta')
+    .map((f) => f.data.delta.partial_json)
+    .join('');
+  assert.deepEqual(JSON.parse(args), { tz: 'UTC' });
+  assert.equal(names[names.length - 1], 'message_stop');
+});
+
+// ---- stream 参数错配：上游不遵守 stream 时网关必须转换 ----
+
+test('客户端要流式但上游回完整 JSON：网关必须转成合法的流式响应', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'ignore-stream-model', messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /text\/event-stream/, '客户端要流式就必须回 SSE');
+  const raw = await res.text();
+  assert.match(raw, /data: \[DONE\]/, '合成的流也必须有 [DONE]');
+  const events = parseSSEEvents(raw);
+  const text = events.map((e) => e.choices?.[0]?.delta?.content || '').join('');
+  assert.equal(text, 'JSON 而非流', '内容不能丢');
+  assert.ok(events.some((e) => e.choices?.[0]?.finish_reason), '必须有 finish_reason');
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'ignore-stream-model');
+  assert.equal(entry.stream_mismatch, 'upstream_json_client_stream', '错配要记进日志便于排查上游');
+});
+
+test('客户端要非流式但上游回 SSE：网关必须聚合成完整 JSON', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'always-stream-model', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /application\/json/, '客户端要非流式就必须回 JSON');
+  const json = await res.json();
+  assert.equal(json.object, 'chat.completion');
+  assert.equal(json.choices[0].message.content, 'Hello!', '流式内容要被完整聚合');
+  assert.equal(json.choices[0].finish_reason, 'stop');
+  assert.equal(json.usage.prompt_tokens, 5, '聚合时 usage 也要带上');
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'always-stream-model');
+  assert.equal(entry.stream_mismatch, 'upstream_stream_client_json');
+});
+
+test('错配转换 + 跨协议：messages 客户端要流式、chat 上游回 JSON', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'ignore-stream-model', max_tokens: 64, messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const names = parseSSEFrames(await res.text()).map((f) => f.event);
+  // 合成的流同样要满足 Anthropic 的事件序列要求
+  assert.equal(names[0], 'message_start');
+  assert.ok(names.includes('content_block_start'));
+  assert.ok(names.includes('content_block_stop'));
+  assert.equal(names[names.length - 1], 'message_stop');
 });

@@ -21,6 +21,20 @@ export function startFakeUpstream(port) {
     lastReceivedRequests.chatHeaders = { authorization: req.headers['authorization'] ?? null };
     const behavior = behaviorFor(req);
     if (await maybeFail(res, behavior)) return;
+    // 故意不遵守 stream 参数：中转站常见行为，用来验证网关的错配补偿
+    if (behavior === 'ignore-stream-json') {
+      // 客户端要流式，这里偏偏回完整 JSON
+      return res.json({
+        id: 'fake-chat-mismatch',
+        model: req.body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'JSON 而非流' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 },
+      });
+    }
+    if (behavior === 'always-stream') {
+      // 客户端要非流式，这里偏偏回 SSE
+      return streamChat(res, { ...req.body, stream: true, __fakeBehavior: 'ok' });
+    }
     if (req.body.stream) return streamChat(res, { ...req.body, __fakeBehavior: behavior });
     if (behavior === 'tool-call') {
       return res.json({

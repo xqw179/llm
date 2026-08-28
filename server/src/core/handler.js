@@ -122,7 +122,37 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         continue; // 尝试下一个 provider
       }
 
-      // 成功建立上游连接
+      // 成功建立上游连接。上游是否流式只看它自己的 content-type，和客户端请求的
+      // stream 完全可能不一致 —— 中转站不遵守 stream 参数是常见现象。两种错配
+      // 都必须由网关转换掉，否则客户端 SDK 直接崩：
+      //   客户端要流式、上游回 JSON  -> SDK 的 stream=True 解析器拿到裸 JSON 报错
+      //   客户端要非流式、上游回 SSE -> 客户端拿到没法 JSON.parse 的 SSE 文本
+      const wantStream = !!canonical.stream;
+
+      if (result.isStream && !wantStream) {
+        // 上游多给了流：读完聚合成一个完整响应再按非流式返回
+        const c = await aggregateStreamToCanonical({
+          providerType: provider.type, upstreamRes: result.res, clientGone,
+        }).catch(() => null);
+        result.abort?.();
+        if (!c) {
+          health.recordFailure(provider.id, model, 'stream_aggregate_failed');
+          attempts.push({ provider_id: provider.id, status: result.status, kind: 'stream_aggregate_failed' });
+          continue;
+        }
+        if (clientGone.signal.aborted) return;
+        health.recordSuccess(provider.id, model);
+        logs.add({
+          trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          attempts, final_status: 200, duration_ms: Date.now() - startedAt,
+          stream_mismatch: 'upstream_stream_client_json',
+          ...usageLogFields(c.usage),
+          body_summary: summarizeBody({ content: c.content?.slice?.(0, 200) }),
+        });
+        res.status(200).json(encodeClientResponse(clientKind, c));
+        return;
+      }
+
       if (result.isStream) {
         await forwardStream({
           app, clientKind, providerType: provider.type, providerId: provider.id, model,
@@ -144,6 +174,20 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       // 上游响应里的 usage.cost 是该次调用的实际成本（USD），merge 等中转会返回。
       // 记进日志用于累计统计——不依赖 mgmt_ management key 就能算出花了多少。
       const cost = typeof json?.usage?.cost === 'number' ? json.usage.cost : null;
+
+      if (wantStream) {
+        // 上游少给了流：把完整响应拆成合法的流式事件发给客户端
+        writeSyntheticStream({ clientKind, model, canonicalResponse: c, res });
+        logs.add({
+          trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          attempts, final_status: 200, duration_ms: Date.now() - startedAt, cost,
+          stream: true, stream_mismatch: 'upstream_json_client_stream',
+          text_length: (c.content || '').length,
+          ...usageLogFields(c.usage),
+        });
+        return;
+      }
+
       logs.add({
         trace_id: traceId,
         client_kind: clientKind,
@@ -290,11 +334,11 @@ async function forwardStream({
         // Responses/Messages 客户端则通过各自的 encode 得到收尾事件（如 message_stop）。
         if (clientKind === 'chat') {
           res.write(sseDone());
-          doneSent = true;
         } else {
           const encoded = encode(delta, ctx);
           if (encoded) writeEncoded(res, encoded);
         }
+        doneSent = true; // 非 chat 分支也要标记，否则 finalizeStream 会重复发一遍收尾
         break;
       }
 
@@ -410,10 +454,118 @@ function finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, re
 }
 
 function writeEncoded(res, encoded) {
+  // encoder 可能返回单个事件，也可能返回一组（Anthropic 目标下一个 canonical
+  // delta 常要展开成 message_start + content_block_start + delta 多个事件）
+  if (Array.isArray(encoded)) {
+    for (const e of encoded) writeEncoded(res, e);
+    return;
+  }
   if (typeof encoded === 'string') {
     res.write(sseFrame(encoded));
   } else {
     res.write(`event: ${encoded.event}\n`);
     res.write(sseFrame(encoded.data));
   }
+}
+
+// ---- stream 参数错配的两种补偿 ----
+
+// 上游回了 SSE 但客户端要非流式：把整条流读完，拼成一份 canonical 响应。
+// 复用流式 parser，所以三种上游协议都能走这条路。
+async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGone }) {
+  const parse = CHUNK_PARSERS[providerType];
+  const ctx = newStreamContext(null);
+  let content = '';
+  let finishReason = null;
+  let id = null;
+  let model = null;
+  const toolCalls = new Map(); // index -> { id, name, arguments }
+
+  for await (const dataStr of iterateSSE(upstreamRes.body)) {
+    if (clientGone?.signal.aborted) break;
+    const delta = parse(dataStr);
+    if (!delta) continue;
+    if (delta.id && !id) id = delta.id;
+    if (delta.model && !model) model = delta.model;
+
+    if (delta.type === 'usage') { stashUsage(delta, ctx); continue; }
+    if (delta.type === 'text') { content += delta.text || ''; continue; }
+    if (delta.type === 'tool_call_delta') {
+      const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
+      if (delta.id) cur.id = delta.id;
+      if (delta.name != null) cur.name = delta.name;
+      cur.arguments += delta.arguments_delta || '';
+      toolCalls.set(delta.index, cur);
+      continue;
+    }
+    if (delta.type === 'finish') {
+      finishReason = delta.finish_reason ?? finishReason;
+      if (delta.usage) stashUsage(delta, ctx);
+      continue;
+    }
+    if (delta.type === 'done') break;
+  }
+
+  const tc = [...toolCalls.values()]
+    .filter((x) => x.name)
+    .map((x) => ({ id: x.id, name: x.name, arguments: x.arguments || '{}' }));
+  return {
+    id, model, content,
+    tool_calls: tc.length > 0 ? tc : null,
+    finish_reason: finishReason,
+    usage: ctx._finalUsage || ctx._pendingUsage || null,
+    raw: null,
+  };
+}
+
+// 上游回了完整 JSON 但客户端要流式：把它拆成合法的流式事件序列。
+// 内容整块作为一个 text delta 发出（不切碎，没必要假装逐 token 生成），
+// 然后走正常的 finish + 收尾路径，保证客户端 SDK 能正确解析和终止。
+function writeSyntheticStream({ clientKind, model, canonicalResponse: c, res }) {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const ctx = newStreamContext(c.model || model);
+  const encode = CLIENT_ENCODERS[clientKind];
+
+  if (c.content) {
+    const encoded = encode({ type: 'text', text: c.content }, ctx);
+    if (encoded) writeEncoded(res, encoded);
+  }
+  // 工具调用：先开块（带 id/name），再补完整参数，再收块
+  for (const [i, tcItem] of (c.tool_calls || []).entries()) {
+    const open = encode({ type: 'tool_call_delta', index: i, id: tcItem.id, name: tcItem.name, arguments_delta: '' }, ctx);
+    if (open) writeEncoded(res, open);
+    const args = encode({ type: 'tool_call_delta', index: i, arguments_delta: tcItem.arguments || '{}' }, ctx);
+    if (args) writeEncoded(res, args);
+    const close = encode({ type: 'tool_call_stop', index: i }, ctx);
+    if (close) writeEncoded(res, close);
+  }
+
+  const finishDelta = {
+    type: 'finish',
+    finish_reason: c.tool_calls ? 'tool_calls' : (c.finish_reason || 'stop'),
+    usage: c.usage ? usageToUpstreamShape(c.usage) : null,
+    usage_from: 'openai',
+  };
+  const fin = encode(finishDelta, ctx);
+  if (fin) writeEncoded(res, fin);
+
+  if (clientKind === 'chat') {
+    res.write(sseDone());
+  } else {
+    const done = encode({ type: 'done' }, ctx);
+    if (done) writeEncoded(res, done);
+  }
+  res.end();
+}
+
+// canonical usage 回退成 OpenAI 形状，好让流式 encoder 走它统一的换算路径
+function usageToUpstreamShape(u) {
+  const out = { prompt_tokens: u.input || 0, completion_tokens: u.output || 0, total_tokens: u.total || 0 };
+  if (u.cache_read) out.prompt_tokens_details = { cached_tokens: u.cache_read };
+  return out;
 }

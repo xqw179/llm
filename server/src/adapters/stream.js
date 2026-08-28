@@ -220,60 +220,162 @@ export function encodeAsChatChunk(delta, ctx) {
   return JSON.stringify(payload);
 }
 
+// Anthropic 的流式协议对事件顺序有硬要求：message_start 必须是第一个事件，
+// 每个 content block 必须有配对的 content_block_start / content_block_stop，
+// 最后才是 message_delta + message_stop。官方 SDK 的解析器收到 content_block_delta
+// 而没有对应的 start 会直接抛 "Expected content block to be present"。
+//
+// 早期实现只发 delta / stop / message_delta / message_stop，既不发 message_start
+// 也不给文本块发 content_block_start —— 连 anthropic 上游直通也会被吃掉（parse
+// 侧把这两个事件转成 usage/noop，编码侧又不重建），导致纯文本流对 Anthropic
+// SDK / Claude Code 完全不可用。
+//
+// 因为一个 canonical delta 可能需要展开成多个 Anthropic 事件（例如第一个文本
+// delta 要先补 message_start + content_block_start），这里返回数组，由
+// handler 的 writeEncoded 逐个写出。
 export function encodeAsMessagesEvent(delta, ctx) {
+  const out = [];
+
+  // message_start 必须最先发一次。usage 用当前已知值，Anthropic 自己也是在
+  // message_start 里给一个初始 usage，后续用 message_delta 累计修正。
+  const ensureMessageStart = () => {
+    if (ctx._anthropicMessageStarted) return;
+    ctx._anthropicMessageStarted = true;
+    out.push({
+      event: 'message_start',
+      data: JSON.stringify({
+        type: 'message_start',
+        message: {
+          id: ctx.id,
+          type: 'message',
+          role: 'assistant',
+          model: ctx.model,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: usageToAnthropicShape(ctx._pendingUsage) || { input_tokens: 0, output_tokens: 0 },
+        },
+      }),
+    });
+  };
+
+  // 文本块用固定的 block index 0（工具块从 1 开始分配，见 newStreamContext）
+  const ensureTextBlockOpen = () => {
+    if (ctx._anthropicTextBlockOpen) return;
+    ctx._anthropicTextBlockOpen = true;
+    out.push({
+      event: 'content_block_start',
+      data: JSON.stringify({
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+      }),
+    });
+  };
+
+  const closeTextBlock = () => {
+    if (!ctx._anthropicTextBlockOpen) return;
+    ctx._anthropicTextBlockOpen = false;
+    out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: 0 }) });
+  };
+
+  // 收尾前把还开着的工具块也关掉，避免留下没有 stop 的块
+  const closeOpenToolBlocks = () => {
+    for (const [srcIndex, blockIndex] of ctx._anthropicBlockMap) {
+      if (ctx._anthropicClosedBlocks.has(srcIndex)) continue;
+      ctx._anthropicClosedBlocks.add(srcIndex);
+      out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
+    }
+  };
+
   if (delta.type === 'tool_call_delta') {
+    ensureMessageStart();
     const isFirstSeen = !ctx._anthropicBlockMap.has(delta.index);
     if (isFirstSeen) {
+      closeTextBlock(); // 工具块开始前先收掉文本块，块不能交错
       const blockIndex = ctx._anthropicNextBlockIndex++;
       ctx._anthropicBlockMap.set(delta.index, blockIndex);
-      return {
+      out.push({
         event: 'content_block_start',
         data: JSON.stringify({
           type: 'content_block_start',
           index: blockIndex,
           content_block: { type: 'tool_use', id: delta.id, name: delta.name, input: {} },
         }),
-      };
+      });
+      // OpenAI Chat 上游的第一个工具帧同时带 id/name 和第一段 arguments，
+      // 只发 content_block_start 会把这段参数丢掉，客户端拼出来的 JSON 少开头。
+      // Anthropic/Responses 上游的首帧 arguments 是空串，这里天然跳过。
+      if (delta.arguments_delta) {
+        out.push({
+          event: 'content_block_delta',
+          data: JSON.stringify({
+            type: 'content_block_delta',
+            index: blockIndex,
+            delta: { type: 'input_json_delta', partial_json: delta.arguments_delta },
+          }),
+        });
+      }
+      return out;
     }
     const blockIndex = ctx._anthropicBlockMap.get(delta.index);
-    return {
+    out.push({
       event: 'content_block_delta',
       data: JSON.stringify({
         type: 'content_block_delta',
         index: blockIndex,
         delta: { type: 'input_json_delta', partial_json: delta.arguments_delta || '' },
       }),
-    };
+    });
+    return out;
   }
+
   if (delta.type === 'tool_call_stop') {
     if (!ctx._anthropicBlockMap.has(delta.index)) return null; // 不是工具块的收尾（比如文本块），忽略
+    if (ctx._anthropicClosedBlocks.has(delta.index)) return null; // 已经关过，不重复发
+    ctx._anthropicClosedBlocks.add(delta.index);
     const blockIndex = ctx._anthropicBlockMap.get(delta.index);
-    return { event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) };
+    out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
+    return out;
   }
 
   if (delta.type === 'text') {
-    return {
+    ensureMessageStart();
+    ensureTextBlockOpen();
+    out.push({
       event: 'content_block_delta',
       data: JSON.stringify({
         type: 'content_block_delta',
         index: 0,
         delta: { type: 'text_delta', text: delta.text },
       }),
-    };
+    });
+    return out;
   }
+
   if (delta.type === 'finish') {
-    return {
+    ensureMessageStart(); // 空回复也必须有 message_start
+    closeTextBlock();
+    closeOpenToolBlocks();
+    out.push({
       event: 'message_delta',
       data: JSON.stringify({
         type: 'message_delta',
         delta: { stop_reason: normalizeFinishReason(delta.finish_reason, 'messages') || 'end_turn' },
         usage: usageToAnthropicShape(resolveUsage(delta, ctx)),
       }),
-    };
+    });
+    return out;
   }
+
   if (delta.type === 'done') {
-    return { event: 'message_stop', data: JSON.stringify({ type: 'message_stop' }) };
+    ensureMessageStart();
+    closeTextBlock();
+    closeOpenToolBlocks();
+    out.push({ event: 'message_stop', data: JSON.stringify({ type: 'message_stop' }) });
+    return out;
   }
+
   return null;
 }
 
@@ -342,9 +444,14 @@ export function newStreamContext(model) {
     created: Math.floor(Date.now() / 1000),
     // 以下字段只在编码目标协议需要“记住跨 chunk 状态”时用到：
     // Anthropic 目标：源 index -> 分配的 content block index（从 1 开始，
-    // 0 留给文本流，和既有文本编码里硬编码的 index:0 保持一致）。
+    // 0 留给文本流，和文本编码里硬编码的 index:0 保持一致）。
     _anthropicBlockMap: new Map(),
     _anthropicNextBlockIndex: 1,
+    // Anthropic 事件序列的合法性状态：message_start 只能发一次，文本块要
+    // 配对 start/stop，工具块不能重复 stop。
+    _anthropicMessageStarted: false,
+    _anthropicTextBlockOpen: false,
+    _anthropicClosedBlocks: new Set(),
     // Responses 目标：记录每个 index 是否已发过 output_item.added，
     // 以及累积的 arguments 字符串，用于 stop 时补发完整参数。
     _responsesToolStarted: new Map(),
