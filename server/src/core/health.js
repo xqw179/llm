@@ -51,6 +51,12 @@ export class HealthStore {
     return e.cooldown_until <= now;
   }
 
+  // 冷却截止时间戳；从未记录过失败的返回 0（等价于"立刻可用"）。
+  // router 在全部候选都冷却中时用它挑"最快能恢复"的那一个。
+  cooldownUntil(providerId, model) {
+    return this.map.get(this.key(providerId, model))?.cooldown_until ?? 0;
+  }
+
   reset(providerId, model) {
     if (providerId && model) this.map.delete(this.key(providerId, model));
     else if (providerId) {

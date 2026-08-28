@@ -137,6 +137,17 @@ async function maybeFail(res, behavior) {
     res.status(429).json({ error: { type: 'rate_limit_error', message: 'fake 429' } });
     return true;
   }
+  // 200 + application/json 但 body 是 HTML：中转站返回站点防护页时的真实形态。
+  // 网关的 res.json() 会解析失败，走 invalid_json 分支。
+  if (behavior === 'html-200') {
+    res.status(200).set('Content-Type', 'application/json').send('<html><body>checking your browser</body></html>');
+    return true;
+  }
+  // 上游错误信息里回显了收到的凭证：日志脱敏必须挡住这种
+  if (behavior === 'key-echo-401') {
+    res.status(401).json({ error: { type: 'auth_failed', message: 'invalid api key: sk-abcdef1234567890abcdef' } });
+    return true;
+  }
   return false;
 }
 
@@ -151,8 +162,69 @@ function streamChat(res, body) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   if (behaviorHeader(body) === 'tool-call') return streamChatToolCall(res, body);
+  // 逐字节切分多字节字符：验证 SSE 解码器的跨 chunk 状态是不是每流独立的。
+  // 模块级共享 TextDecoder 时并发两路会互相抢残留字节，中文变成 U+FFFD。
+  if (behaviorHeader(body) === 'stream-cjk') return streamChatCJK(res, body);
+  // finish 帧之后单独补一帧只带 usage 的 chunk：OpenAI 在
+  // stream_options.include_usage 下的真实行为
+  if (behaviorHeader(body) === 'stream-usage-tail') return streamChatUsageTail(res, body);
+  // 流中途上游明确报错
+  if (behaviorHeader(body) === 'stream-error') return streamChatError(res, body);
   const parts = ['He', 'llo', '!'];
   writeSSEChunks(res, parts, (t) => JSON.stringify({ id: 'fake-chat-1', model: body.model, choices: [{ index: 0, delta: { content: t }, finish_reason: null }] }), () => JSON.stringify({ id: 'fake-chat-1', model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } }), '[DONE]');
+}
+
+// 把整个 SSE 响应（内容帧 + finish 帧 + [DONE]）按单字节切开推送：每个事件的
+// JSON 本身完整，但 TCP chunk 边界会落在 UTF-8 多字节序列中间，用来验证
+// SSE 解码器的跨 chunk 残留状态是每流独立的。文本取自请求里最后一条 user 消息。
+async function streamChatCJK(res, body) {
+  const text = lastUserText(body.messages) || '中文';
+  const frames =
+    `data: ${JSON.stringify({ id: 'fake-chat-cjk', model: body.model, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n` +
+    `data: ${JSON.stringify({ id: 'fake-chat-cjk', model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n` +
+    'data: [DONE]\n\n';
+  const bytes = Buffer.from(frames, 'utf8');
+  for (let i = 0; i < bytes.length; i++) {
+    res.write(bytes.subarray(i, i + 1));
+    // 每个字节之间让出事件循环，确保两路并发请求的字节真正交错到达
+    await new Promise((r) => setImmediate(r));
+  }
+  res.end();
+}
+
+function streamChatUsageTail(res, body) {
+  const parts = ['Hi', '!'];
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i < parts.length) {
+      res.write(`data: ${JSON.stringify({ id: 'fake-chat-ut', model: body.model, choices: [{ index: 0, delta: { content: parts[i] }, finish_reason: null }] })}\n\n`);
+      i++;
+      return;
+    }
+    if (i === parts.length) {
+      // finish 帧本身不带 usage
+      res.write(`data: ${JSON.stringify({ id: 'fake-chat-ut', model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      i++;
+      return;
+    }
+    if (i === parts.length + 1) {
+      // 单独的 usage 帧：choices 为空数组
+      res.write(`data: ${JSON.stringify({ id: 'fake-chat-ut', model: body.model, choices: [], usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, prompt_tokens_details: { cached_tokens: 800 } } })}\n\n`);
+      i++;
+      return;
+    }
+    res.write('data: [DONE]\n\n');
+    clearInterval(timer);
+    res.end();
+  }, 5);
+}
+
+function streamChatError(res, body) {
+  res.write(`data: ${JSON.stringify({ id: 'fake-chat-err', model: body.model, choices: [{ index: 0, delta: { content: '开头' }, finish_reason: null }] })}\n\n`);
+  setTimeout(() => {
+    res.write(`data: ${JSON.stringify({ error: { type: 'server_error', message: 'upstream blew up mid-stream' } })}\n\n`);
+    res.end();
+  }, 10);
 }
 
 function streamResponses(res, body) {

@@ -15,16 +15,34 @@ export function buildAuthHeaders(provider) {
   return headers;
 }
 
-// 向单个 provider 发起请求。返回 { ok, status, contentType, isStream, res, bodyText, errorInfo }
+// 向单个 provider 发起请求。返回 { ok, status, contentType, isStream, res, bodyText, errorInfo, abort }
 // 出错（网络/超时）时 ok=false，errorInfo 来自 classifyClientError；
 // 收到响应但状态码非 2xx 时 ok=false，errorInfo 来自 classifyUpstream。
+//
+// signal 是调用方（handler）的客户端断开信号：客户端一走就取消上游请求，
+// 否则上游会继续把整轮回复生成完并全额计费。
+//
+// 超时分两段：连接/响应头阶段用 timeout_ms 总超时；响应头到达后清掉总超时，
+// 换成 IDLE_TIMEOUT_MS 空闲超时（由调用方在读流时靠 abort 触发）。早期实现
+// 在响应头到达时清掉 timer 就再无任何超时保护，上游发一帧后永久静默会让
+// 客户端连接和上游 socket 一起无限期挂着 —— 半开连接在真实环境里很常见。
 export async function callProvider(provider, upstreamBody, { signal } = {}) {
   const url = upstreamRequestPath(provider);
   const headers = buildAuthHeaders(provider);
   const timeoutMs = provider.timeout_ms || 120000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  if (signal) signal.addEventListener('abort', () => controller.abort());
+  // once:true 很关键：signal 由整个请求生命周期共享，不摘掉监听器的话
+  // 每次故障转移都会往同一个 signal 上再挂一个，长会话里会累积泄漏。
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      return { ok: false, aborted: true, errorInfo: { kind: 'client_aborted', retriable: false } };
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const cleanupSignal = () => signal?.removeEventListener('abort', onExternalAbort);
 
   let res;
   try {
@@ -36,6 +54,12 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
     });
   } catch (err) {
     clearTimeout(timer);
+    cleanupSignal();
+    // 客户端主动断开和上游超时都表现为 AbortError，必须区分：前者不是上游
+    // 故障，不该记进 provider 健康度，也不该触发故障转移。
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, errorInfo: { kind: 'client_aborted', retriable: false }, error: err };
+    }
     return { ok: false, network: true, errorInfo: classifyClientError(err), error: err };
   }
   clearTimeout(timer);
@@ -44,10 +68,17 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
   const isStream = res.ok && contentType.includes('text/event-stream');
 
   if (res.ok) {
-    return { ok: true, status: res.status, contentType, isStream, res, url };
+    // 流式响应把 abort 句柄交给调用方：读流阶段的空闲超时和客户端断开
+    // 都要靠它取消上游，否则 body 读取阶段完全没有超时保护。
+    return {
+      ok: true, status: res.status, contentType, isStream, res, url,
+      abort: () => { cleanupSignal(); controller.abort(); },
+      cleanup: cleanupSignal,
+    };
   }
 
   const bodyText = await res.text().catch(() => '');
+  cleanupSignal();
   return {
     ok: false,
     status: res.status,

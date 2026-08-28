@@ -38,9 +38,16 @@ export function createAdminRouter(app) {
     const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
     const existing = app.cfg.providers[idx];
-    const patch = req.body || {};
+    const patch = { ...(req.body || {}) };
     // api_key 为空字符串表示“不修改”，避免前端回显掩码后误写回
     if (patch.api_key === '') delete patch.api_key;
+
+    // PUT 必须和 POST 一样校验。这里以前零校验且直接落盘：type 写成任意值会被
+    // 持久化，而 loadConfig 启动时对 type 强校验并抛错 —— 一次面板误操作就能
+    // 把网关写成开不起来的状态，只能手工编辑 providers.json 抢救。
+    const invalid = validateProviderPatch(patch);
+    if (invalid) return res.status(400).json({ error: { type: 'invalid_provider', message: invalid } });
+
     app.cfg.providers[idx] = { ...existing, ...patch, id: existing.id };
     app.saveConfig();
     res.json(maskProvider(app.cfg.providers[idx]));
@@ -325,6 +332,42 @@ export function createAdminRouter(app) {
   });
 
   return router;
+}
+
+// 校验 PUT /providers/:id 的补丁。只检查"写进去会让网关起不来或路由不出去"
+// 的字段，其余（name/headers/paths 等）保持宽松，不给面板添无谓的限制。
+// 返回错误消息字符串，合法则返回 null。
+function validateProviderPatch(patch) {
+  if ('type' in patch && !PROVIDER_TYPES.includes(patch.type)) {
+    return `type 需是 ${PROVIDER_TYPES.join('/')} 之一，当前: ${patch.type}`;
+  }
+  if ('base_url' in patch) {
+    if (typeof patch.base_url !== 'string' || patch.base_url.trim() === '') {
+      return 'base_url 不能为空';
+    }
+    let u;
+    try {
+      u = new URL(patch.base_url);
+    } catch {
+      return `base_url 不是合法 URL: ${patch.base_url}`;
+    }
+    // 只允许 http/https：file:// 之类的协议 fetch 会直接抛错，写进配置只会
+    // 让这个 provider 每次调用都失败
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return `base_url 只支持 http/https，当前: ${u.protocol}`;
+    }
+  }
+  if ('timeout_ms' in patch) {
+    const n = Number(patch.timeout_ms);
+    if (!Number.isFinite(n) || n <= 0) return 'timeout_ms 必须是正数';
+  }
+  if ('headers' in patch && (typeof patch.headers !== 'object' || patch.headers === null || Array.isArray(patch.headers))) {
+    return 'headers 必须是对象';
+  }
+  if ('enabled' in patch && typeof patch.enabled !== 'boolean') {
+    return 'enabled 必须是布尔值';
+  }
+  return null;
 }
 
 function maskProvider(p) {

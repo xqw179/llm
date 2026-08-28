@@ -65,8 +65,17 @@ export function parseChatChunk(dataStr) {
   }
 
   const text = delta.content ?? '';
+  const kind = text ? 'text' : finish ? 'finish' : 'noop';
+  // OpenAI 在 stream_options.include_usage 下会在 finish 帧之后单独发一帧
+  // { choices: [], usage: {...} }。它没有 choices[0]，按上面的判断会落进 noop
+  // 被 handler 直接 continue 掉 —— 于是流式路径的 token 数和缓存命中量全丢，
+  // 而这正是我们特意透传 stream_options 想拿到的东西。带 usage 的 noop 帧要
+  // 改判成 'usage' 事件走 stashUsage 暂存。
+  if (kind === 'noop' && json.usage) {
+    return { type: 'usage', usage: json.usage, usage_from: 'openai', model: json.model, id: json.id, raw: json };
+  }
   return {
-    type: text ? 'text' : finish ? 'finish' : 'noop',
+    type: kind,
     text,
     finish_reason: finish,
     usage: json.usage || null,
@@ -362,12 +371,17 @@ function normalizeFinishReason(reason, targetKind) {
   return mapFinishReason(reason, targetKind) ?? reason;
 }
 
-// 上游在收尾事件之前单独报告的 usage（Anthropic message_start）暂存进 ctx。
-// 由 handler.js 在 encode 之前调用：这类事件不产生任何客户端输出，只是让
-// 收尾时的 resolveUsage 能拿到输入侧和缓存明细。
+// 上游在收尾事件之前/之后单独报告的 usage 暂存进 ctx。两种上游都会走这里：
+//   Anthropic：message_start 先报输入侧 + 缓存明细，message_delta 只报 output。
+//   OpenAI：finish 帧之后才补一帧只带 usage 的 chunk（include_usage 开启时）。
+// 由 handler.js 在 encode 之前调用：这类事件不产生客户端输出。同时把合并结果
+// 落到 _finalUsage，因为 OpenAI 那一帧到得比 finish 晚，resolveUsage 已经没有
+// 机会再跑一次，日志要靠这里才拿得到 token 数和缓存命中量。
 export function stashUsage(delta, ctx) {
   if (!delta?.usage) return;
-  ctx._pendingUsage = normalizeUsageFrom(delta.usage, delta.usage_from);
+  const incoming = normalizeUsageFrom(delta.usage, delta.usage_from);
+  ctx._pendingUsage = incoming;
+  ctx._finalUsage = mergeUsageValues(ctx._finalUsage, incoming);
 }
 
 // usage 的最终形态由 normalize.js 的换算函数统一决定，这里只负责把流式特有的
@@ -383,10 +397,14 @@ function resolveUsage(delta, ctx) {
 
 function mergeUsage(delta, ctx) {
   const tail = delta.usage ? normalizeUsageFrom(delta.usage, delta.usage_from) : null;
-  const head = ctx._pendingUsage;
+  return mergeUsageValues(ctx._pendingUsage, tail);
+}
+
+// 合并两份 canonical usage：输入侧取先报的那份（后续事件不重复报输入），
+// 输出侧取后报的那份（输出是累计推进的），缓存明细取非零的一方。
+function mergeUsageValues(head, tail) {
   if (!tail) return head || null;
   if (!head) return tail;
-  // 输入侧只有 message_start 那一份可信（message_delta 的 usage 不重复报输入）
   const input = head.input || tail.input;
   const output = tail.output || head.output;
   return {

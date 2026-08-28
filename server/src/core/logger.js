@@ -36,11 +36,29 @@ export class LogRing {
   }
 }
 
+// 上游错误响应里常把收到的凭证回显出来（"invalid api key: sk-xxxx..."）。
+// summarizeBody 对字符串以前只做截断，safeStringify 的键名脱敏只在传对象时
+// 才生效，于是这类文本会原样进内存日志环并通过 /api/logs 展示在面板上 ——
+// 和 LogRing 顶上"绝不写上游凭据"的承诺相违。这里按值的形状再脱一层。
+const SECRET_PATTERNS = [
+  /\b(sk|mg|pk|rk|api|key|tok)[-_][A-Za-z0-9_-]{12,}/gi, // sk-xxx / mg_xxx 这类前缀式 key
+  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,               // Authorization 头原文
+  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWT
+];
+
+export function redactSecrets(text) {
+  if (typeof text !== 'string' || text === '') return text;
+  let out = text;
+  for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  return out;
+}
+
 // body 摘要：截断 + 去掉可能携带的秘密字段
 export function summarizeBody(body, max = 800) {
   if (body == null) return null;
   let s = typeof body === 'string' ? body : safeStringify(body);
   if (!s) return null;
+  s = redactSecrets(s);
   return s.length > max ? s.slice(0, max) + `…(${s.length} bytes)` : s;
 }
 

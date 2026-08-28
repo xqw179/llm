@@ -54,11 +54,20 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH } = {}) {
     });
   }
 
-  // 兜底错误处理，避免未捕获异常直接把进程带崩且不给客户端任何响应
+  // 兜底错误处理，避免未捕获异常直接把进程带崩且不给客户端任何响应。
+  // 尊重 err.status：body-parser 对畸形 JSON 给的是 400，硬编码 500 会让客户端
+  // 以为是网关自己坏了。同时 4xx 才回显 message（客户端自己的请求问题），
+  // 5xx 只给通用文案，避免把内部实现细节透出去。
   app.use((err, req, res, next) => {
-    console.error('[unhandled]', err);
+    const status = err?.status || err?.statusCode || 500;
+    if (status >= 500) console.error('[unhandled]', err);
     if (res.headersSent) return res.end();
-    res.status(500).json({ error: { type: 'internal_error', message: String(err?.message || err) } });
+    res.status(status).json({
+      error: {
+        type: status >= 500 ? 'internal_error' : (err?.type || 'bad_request'),
+        message: status >= 500 ? '网关内部错误，请查看服务端日志' : String(err?.message || err),
+      },
+    });
   });
 
   return app;

@@ -9,10 +9,14 @@
 //     { role: 'assistant', content, tool_calls: [{id, name, arguments}] },  // 工具调用历史
 //     { role: 'tool', tool_call_id, content },                             // 工具执行结果回传
 //   ],
+//   // content 是纯文本时为字符串；含图片等非文本块时保持块数组，块形状统一成
+//   // { type:'text', text } 和 { type:'image', url } / { type:'image', media_type, data }，
+//   // 由各编码侧翻译成目标协议的图片表示，见 normalizeContent / contentToXxx。
 //   tools,       // 统一存 OpenAI 函数格式：[{type:'function', function:{name,description?,parameters?}}]
 //                // （responses/messages 入口收到自家形状时会先归一成这种，见下方转换函数）
 //   tool_choice, // 统一存 OpenAI 枚举/对象：'auto'|'none'|'required'|{type:'function',function:{name}}
-//   extra: {}    // 未识别字段，尽量透传给上游
+//   extra: {},      // canonical 未显式消费的字段，见下方 collectExtra / applyExtra
+//   extra_from,     // extra 的来源协议：同协议全量透传，跨协议按目标协议过滤
 //
 //   // 提示缓存断点（Anthropic cache_control）。content 数组被 flattenContent 压成
 //   // 字符串后块级粒度就没了，所以统一提升一级保存：system 级、消息级、单个 tool 级。
@@ -33,8 +37,8 @@
 // }
 //
 // 说明：MVP 保证纯文本 + 基础 usage + 工具调用（无参数/结果语义转换，只搬运
-// id/name/arguments）在三种协议间等价；reasoning/多模态仍按“透传，不保证跨协议
-// 一致”处理。
+// id/name/arguments）在三种协议间等价；图片块做形状翻译（url / base64 双向），
+// 其余块类型（音频、文档等）原样透传，不保证跨协议一致。
 //
 // 重要教训：早期版本这里完全没有解析 tool_calls/function_call/tool_use，导致
 // 模型选择调用工具时，网关把响应的 content 解析成空字符串直接返回给客户端，
@@ -60,6 +64,83 @@ export function ensureToolName(name) {
 export function ensureToolNameDelta(name) {
   if (name == null) return name;
   return ensureToolName(name);
+}
+
+// ---- 未识别字段的透传策略（extra）----
+//
+// 早期实现用白名单 pick 只挑几个字段进 extra，其余静默丢弃。这是错的：客户端发的
+// 字段网关不认识，不等于上游不认识。实测被吞掉的字段里至少两个有实际后果：
+//   - prompt_cache_key：新版 OpenAI 模型据此做缓存分区，丢了就失去缓存控制权。
+//   - stream_options.include_usage：不带它 OpenAI 流式响应根本不返回 usage，于是
+//     缓存命中量、token 数全部观测不到（不是没命中，是没数据）。
+// 改成黑名单：canonical 已显式消费的字段不进 extra（否则回编码时会和显式字段
+// 打架），其余一律收下。
+//
+// 透传范围要分同协议 / 跨协议：
+//   同协议（chat 入口 -> openai-chat 上游，最常见）：全量透传。两侧说的是同一种
+//     协议，网关没有资格判断某个字段"上游不认识"。
+//   跨协议（chat 入口 -> anthropic 上游）：只放行语义可移植的字段。把 chat 的
+//     stream_options / logprobs / n 原样丢给 Anthropic，严格上游会直接 400，
+//     这种"传了反而更糟"的情况必须挡住。
+// extra_from 记录来源协议，编码侧比对目标协议决定用哪种策略。
+
+// 各入口协议里 canonical 已显式消费的字段：这些不进 extra
+const CONSUMED_KEYS = {
+  chat: ['model', 'messages', 'stream', 'max_tokens', 'max_completion_tokens', 'temperature', 'top_p', 'tools', 'tool_choice'],
+  responses: ['model', 'input', 'instructions', 'stream', 'max_output_tokens', 'temperature', 'top_p', 'tools', 'tool_choice'],
+  messages: ['model', 'messages', 'system', 'stream', 'max_tokens', 'temperature', 'top_p', 'tools', 'tool_choice'],
+};
+
+// 跨协议时允许进入目标协议的字段。只列语义确实可移植的——列表之外的在跨协议
+// 场景一律丢弃，因为目标协议大概率不认识，发过去是 400 而不是"多给点信息"。
+const CROSS_PROTOCOL_ALLOW = {
+  chat: ['response_format', 'stop', 'seed', 'n', 'reasoning', 'reasoning_effort', 'metadata', 'store', 'service_tier', 'user'],
+  responses: ['reasoning', 'reasoning_effort', 'metadata', 'store', 'include', 'truncation', 'text', 'service_tier', 'user', 'previous_response_id'],
+  messages: ['stop_sequences', 'thinking', 'metadata', 'service_tier'],
+};
+
+// 语义相同但两家命名不同的字段，跨协议时改名而不是丢弃。
+// OpenAI 的 stop（string|string[]）与 Anthropic 的 stop_sequences（string[]）等价。
+const CROSS_PROTOCOL_RENAME = {
+  messages: { stop: 'stop_sequences' },
+  chat: { stop_sequences: 'stop' },
+  responses: { stop_sequences: 'stop' },
+};
+
+function collectExtra(body, kind) {
+  const consumed = new Set(CONSUMED_KEYS[kind]);
+  const out = {};
+  for (const [k, v] of Object.entries(body || {})) {
+    if (consumed.has(k) || v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+// 把 canonical.extra 应用到目标协议请求体上。targetKind: chat | responses | messages
+function applyExtra(out, c, targetKind) {
+  const extra = c.extra;
+  if (!extra || typeof extra !== 'object') return;
+  if (c.extra_from === targetKind) {
+    Object.assign(out, extra); // 同协议：原样全量透传，保持请求体保真
+    return;
+  }
+  const allow = new Set(CROSS_PROTOCOL_ALLOW[targetKind] || []);
+  const rename = CROSS_PROTOCOL_RENAME[targetKind] || {};
+  for (const [k, v] of Object.entries(extra)) {
+    const mapped = rename[k];
+    if (mapped) {
+      out[mapped] = normalizeStopValue(mapped, v);
+      continue;
+    }
+    if (allow.has(k)) out[k] = v;
+  }
+}
+
+// stop_sequences 只接受数组，stop 允许字符串或数组：改名时顺带纠正形状
+function normalizeStopValue(targetKey, value) {
+  if (targetKey === 'stop_sequences' && typeof value === 'string') return [value];
+  return value;
 }
 
 // ---- 提示缓存断点（cache_control）的提取与还原 ----
@@ -108,7 +189,7 @@ export function chatRequestToCanonical(body) {
     if (m.role === 'system' && system == null) system = flattenContent(m.content);
     else if (m.role === 'tool') rest.push({ role: 'tool', tool_call_id: m.tool_call_id ?? null, content: flattenContent(m.content) });
     else {
-      const msg = { role: m.role, content: m.content };
+      const msg = { role: m.role, content: normalizeContent(m.content) };
       if (Array.isArray(m.tool_calls)) {
         msg.tool_calls = m.tool_calls.map((tc) => ({
           id: tc.id,
@@ -129,7 +210,8 @@ export function chatRequestToCanonical(body) {
     messages: rest,
     tools: normalizeOpenAITools(body.tools),
     tool_choice: body.tool_choice ?? null,
-    extra: pick(body, ['response_format', 'stop', 'n', 'seed', 'reasoning_effort', 'reasoning']),
+    extra: collectExtra(body, 'chat'),
+    extra_from: 'chat',
   };
 }
 
@@ -144,14 +226,14 @@ export function canonicalToChatRequest(c) {
       // 模型带了工具调用时 OpenAI 约定 content 用 null（而非 ''），部分上游会校验
       messages.push({
         role: m.role,
-        content: m.content || null,
+        content: contentToChat(m.content) || null,
         tool_calls: m.tool_calls.map((tc) => ({
           id: tc.id, type: 'function',
           function: { name: ensureToolName(tc.name), arguments: tc.arguments },
         })),
       });
     } else {
-      messages.push({ role: m.role, content: m.content });
+      messages.push({ role: m.role, content: contentToChat(m.content) });
     }
   }
   const out = {
@@ -164,7 +246,7 @@ export function canonicalToChatRequest(c) {
   if (c.top_p != null) out.top_p = c.top_p;
   if (c.tools) out.tools = canonicalToChatTools(c.tools); // 形状已对齐，只需摘掉 cache_control
   if (c.tool_choice) out.tool_choice = c.tool_choice;
-  Object.assign(out, c.extra || {});
+  applyExtra(out, c, 'chat');
   return out;
 }
 
@@ -195,7 +277,7 @@ export function responsesRequestToCanonical(body) {
         system = flattenContent(item.content);
         continue;
       }
-      messages.push({ role: item.role || 'user', content: flattenResponsesContent(item.content) });
+      messages.push({ role: item.role || 'user', content: normalizeContent(item.content) });
     }
   }
   return {
@@ -208,7 +290,8 @@ export function responsesRequestToCanonical(body) {
     messages,
     tools: responsesToolsToCanonical(body.tools),
     tool_choice: normalizeToolChoiceIn(body.tool_choice),
-    extra: pick(body, ['response_format', 'store', 'metadata', 'reasoning', 'reasoning_effort']),
+    extra: collectExtra(body, 'responses'),
+    extra_from: 'responses',
   };
 }
 
@@ -224,15 +307,12 @@ export function canonicalToResponsesRequest(c) {
         output: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
       });
     } else if (hasToolCalls) {
-      if (m.content) input.push({ role: m.role, content: String(m.content) });
+      if (m.content) input.push({ role: m.role, content: contentToResponses(m.content) });
       for (const tc of m.tool_calls) {
         input.push({ type: 'function_call', call_id: tc.id, name: ensureToolName(tc.name), arguments: tc.arguments });
       }
     } else {
-      input.push({
-        role: m.role,
-        content: typeof m.content === 'string' ? m.content : flattenContent(m.content),
-      });
+      input.push({ role: m.role, content: contentToResponses(m.content) });
     }
   }
   const out = {
@@ -247,7 +327,7 @@ export function canonicalToResponsesRequest(c) {
   const tools = canonicalToResponsesTools(c.tools);
   if (tools) out.tools = tools;
   if (c.tool_choice) out.tool_choice = c.tool_choice; // 枚举/嵌套形状两协议一致
-  Object.assign(out, c.extra || {});
+  applyExtra(out, c, 'responses');
   return out;
 }
 
@@ -256,9 +336,13 @@ export function messagesRequestToCanonical(body) {
   for (const m of body.messages || []) {
     if (m.role === 'assistant') {
       // Anthropic 把工具调用放在 assistant 的 content 数组里（与文本块并列），
-      // 这里拆出来：文本进 content，tool_use 块进 canonical 的 tool_calls
+      // 这里拆出来：tool_use 块进 canonical 的 tool_calls，其余块（文本/图片）
+      // 走 normalizeContent 保留形态
       const blocks = Array.isArray(m.content) ? m.content : [];
-      const msg = { role: 'assistant', content: flattenContent(m.content) };
+      const nonToolBlocks = Array.isArray(m.content)
+        ? m.content.filter((b) => b?.type !== 'tool_use')
+        : m.content;
+      const msg = { role: 'assistant', content: normalizeContent(nonToolBlocks) };
       const cacheControl = extractCacheControl(m.content);
       if (cacheControl) msg.cache_control = cacheControl;
       const toolCalls = blocks.filter((b) => b?.type === 'tool_use').map((b) => ({
@@ -271,33 +355,32 @@ export function messagesRequestToCanonical(body) {
     } else if (m.role === 'user' && Array.isArray(m.content)) {
       // user 消息里的 tool_result 块必须还原成独立的 role:'tool' 消息，
       // 否则 OpenAI 系上游无法把结果和它的 tool_call id 对上；穿插的
-      // 文本块保持原有顺序合并成普通 user 文本
-      let pendingText = '';
+      // 其余块（文本、图片）按原有顺序攒成一条普通 user 消息
+      let pending = [];
       let pendingCache = null;
-      const flushText = () => {
-        if (pendingText) {
-          const msg = { role: 'user', content: pendingText };
-          if (pendingCache) msg.cache_control = pendingCache;
-          messages.push(msg);
-          pendingText = '';
-          pendingCache = null;
-        }
+      const flushPending = () => {
+        if (pending.length === 0) return;
+        const msg = { role: 'user', content: normalizeContent(pending) };
+        if (pendingCache) msg.cache_control = pendingCache;
+        messages.push(msg);
+        pending = [];
+        pendingCache = null;
       };
       for (const b of m.content) {
-        if (typeof b === 'string') { pendingText += b; continue; }
+        if (typeof b === 'string') { pending.push(b); continue; }
         if (b?.type === 'tool_result') {
-          flushText();
+          flushPending();
           const msg = { role: 'tool', tool_call_id: b.tool_use_id ?? null, content: flattenContent(b.content) };
           if (b.cache_control) msg.cache_control = b.cache_control;
           messages.push(msg);
-        } else if (b && typeof b.text === 'string') {
-          pendingText += b.text; // 其余块类型（image 等）MVP 阶段忽略，行为同旧版
+        } else if (b) {
+          pending.push(b); // 图片等非文本块不再被丢弃，交给 normalizeContent 归一
           if (b.cache_control) pendingCache = b.cache_control;
         }
       }
-      flushText();
+      flushPending();
     } else {
-      const msg = { role: m.role, content: flattenContent(m.content) };
+      const msg = { role: m.role, content: normalizeContent(m.content) };
       const cacheControl = extractCacheControl(m.content);
       if (cacheControl) msg.cache_control = cacheControl;
       messages.push(msg);
@@ -314,7 +397,8 @@ export function messagesRequestToCanonical(body) {
     messages,
     tools: anthropicToolsToCanonical(body.tools),
     tool_choice: anthropicToolChoiceToCanonical(body.tool_choice),
-    extra: pick(body, ['metadata', 'stop_sequences', 'thinking']),
+    extra: collectExtra(body, 'messages'),
+    extra_from: 'messages',
   };
 }
 
@@ -330,11 +414,14 @@ export function canonicalToMessagesRequest(c) {
       messages.push({ role: 'user', content: [block] });
     } else if (hasToolCalls) {
       const content = [];
-      if (m.content) content.push({ type: 'text', text: m.content });
+      if (m.content) content.push(...contentToAnthropicBlocks(m.content));
       for (const tc of m.tool_calls) {
         content.push({ type: 'tool_use', id: tc.id, name: tc.name, input: safeParseJSON(tc.arguments) });
       }
       messages.push({ role: m.role, content: applyCacheControl(content, m.cache_control) });
+    } else if (Array.isArray(m.content)) {
+      // 多模态块数组：转成 Anthropic 的块形态，断点落在最后一个块上
+      messages.push({ role: m.role, content: applyCacheControl(contentToAnthropic(m.content), m.cache_control) });
     } else {
       messages.push({ role: m.role, content: textContentWithCache(m.content, m.cache_control) });
     }
@@ -357,7 +444,7 @@ export function canonicalToMessagesRequest(c) {
   if (tools) out.tools = tools;
   const toolChoice = canonicalToAnthropicToolChoice(c.tool_choice);
   if (toolChoice !== undefined) out.tool_choice = toolChoice;
-  Object.assign(out, c.extra || {});
+  applyExtra(out, c, 'messages');
   return out;
 }
 
@@ -727,22 +814,123 @@ function flattenContent(content) {
   return String(content);
 }
 
-function flattenResponsesContent(content) {
-  if (content == null) return '';
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((b) => (typeof b === 'string' ? b : b.text || ''))
-      .join('');
-  }
-  return String(content);
+// ---- 多模态 content 的跨协议保真 ----
+//
+// content 是块数组时不能无脑压平成字符串：image 块里没有 text 字段，压平等于
+// 把图片整块删掉，模型收不到图（不只是破坏缓存前缀，是数据丢失）。所以块数组
+// 在 canonical 里保持数组形态，各编码侧按目标协议重新表达图片块；只有纯文本
+// 数组才折叠成字符串，避免给同协议路径引入不必要的形状变化。
+//
+// 三家的图片块形状：
+//   openai-chat: { type:'image_url', image_url:{ url, detail? } }
+//                （url 可以是 https 或 data:image/png;base64,xxx）
+//   responses:   { type:'input_image', image_url: url, detail? }
+//   anthropic:   { type:'image', source:{ type:'base64', media_type, data } }
+//                或 { type:'image', source:{ type:'url', url } }
+
+function isTextBlock(b) {
+  if (typeof b === 'string') return true;
+  const t = b?.type;
+  return t === 'text' || t === 'input_text' || t === 'output_text' || (t == null && typeof b?.text === 'string');
 }
 
-function pick(obj, keys) {
-  const out = {};
-  for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
-  return out;
+function blockText(b) {
+  return typeof b === 'string' ? b : (b?.text ?? '');
 }
+
+// 把任意协议的 content 归一成 canonical：纯文本 -> 字符串，含非文本块 -> 块数组
+function normalizeContent(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return String(content);
+  if (content.every(isTextBlock)) return content.map(blockText).join('');
+  return content.map(canonicalizeBlock).filter(Boolean);
+}
+
+// 各协议的块 -> canonical 块。canonical 用 { type:'text' } 和
+// { type:'image', url } / { type:'image', media_type, data } 两种最小表示。
+function canonicalizeBlock(b) {
+  if (typeof b === 'string') return { type: 'text', text: b };
+  if (isTextBlock(b)) return { type: 'text', text: blockText(b) };
+  const t = b?.type;
+  if (t === 'image_url') {
+    const url = typeof b.image_url === 'string' ? b.image_url : b.image_url?.url;
+    return imageBlockFromUrl(url, b.image_url?.detail ?? b.detail);
+  }
+  if (t === 'input_image') {
+    return imageBlockFromUrl(typeof b.image_url === 'string' ? b.image_url : b.image_url?.url, b.detail);
+  }
+  if (t === 'image') {
+    const src = b.source || {};
+    if (src.type === 'base64' && src.data) {
+      return { type: 'image', media_type: src.media_type || 'image/png', data: src.data, detail: b.detail };
+    }
+    if (src.url) return imageBlockFromUrl(src.url, b.detail);
+    return null;
+  }
+  return b; // 未知块类型原样保留，交给上游解释
+}
+
+// data: URL 拆成 media_type + base64，普通 URL 直接留 url。
+// Anthropic 只接受 base64 或 url 两种 source，拆开才能两边都表达得出来。
+function imageBlockFromUrl(url, detail) {
+  if (!url) return null;
+  const m = /^data:([^;]+);base64,(.*)$/s.exec(url);
+  if (m) return { type: 'image', media_type: m[1], data: m[2], detail };
+  return { type: 'image', url, detail };
+}
+
+// canonical content -> openai-chat 的 content
+function contentToChat(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b.type === 'text') return { type: 'text', text: b.text };
+    if (b.type === 'image') {
+      const url = b.url || `data:${b.media_type};base64,${b.data}`;
+      const image_url = b.detail ? { url, detail: b.detail } : { url };
+      return { type: 'image_url', image_url };
+    }
+    return b;
+  });
+}
+
+// canonical content -> responses 的 content
+function contentToResponses(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b.type === 'text') return { type: 'input_text', text: b.text };
+    if (b.type === 'image') {
+      const url = b.url || `data:${b.media_type};base64,${b.data}`;
+      const out = { type: 'input_image', image_url: url };
+      if (b.detail) out.detail = b.detail;
+      return out;
+    }
+    return b;
+  });
+}
+
+// canonical content -> anthropic 的 content
+function contentToAnthropic(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b.type === 'text') return { type: 'text', text: b.text };
+    if (b.type === 'image') {
+      const source = b.data
+        ? { type: 'base64', media_type: b.media_type || 'image/png', data: b.data }
+        : { type: 'url', url: b.url };
+      return { type: 'image', source };
+    }
+    return b;
+  });
+}
+
+// 与 contentToAnthropic 相同，但保证返回块数组：assistant 带工具调用时要把
+// 文本/图片块和 tool_use 块拼进同一个数组，纯字符串 content 也得先包成文本块。
+function contentToAnthropicBlocks(content) {
+  if (Array.isArray(content)) return contentToAnthropic(content);
+  return [{ type: 'text', text: typeof content === 'string' ? content : String(content ?? '') }];
+}
+
 
 // canonical 里的 tool_calls.arguments 统一存成 JSON 字符串（OpenAI 原生就是
 // 字符串）；Anthropic 的 tool_use.input 要的是对象，这里做一次安全转换，

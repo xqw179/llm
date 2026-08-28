@@ -84,6 +84,31 @@ test.before(async () => {
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k10', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'cache-hit' },
       },
+      {
+        id: 'html-200', name: 'HTML 200 Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k11', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'html-200' },
+      },
+      {
+        id: 'key-echo', name: 'Key Echo 401 Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k12', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'key-echo-401' },
+      },
+      {
+        id: 'cjk-stream', name: 'CJK Byte-split Stream Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k13', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'stream-cjk' },
+      },
+      {
+        id: 'usage-tail', name: 'Usage Tail Frame Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k14', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'stream-usage-tail' },
+      },
+      {
+        id: 'stream-err', name: 'Mid-stream Error Fake', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k15', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'stream-error' },
+      },
     ],
     routes: {
       'failover-model': [
@@ -99,6 +124,18 @@ test.before(async () => {
       'anth-tool-model': [{ provider_id: 'anth-tool', priority: 1, enabled: true }],
       'anth-cache-model': [{ provider_id: 'anth-cache', priority: 1, enabled: true }],
       'chat-cache-model': [{ provider_id: 'chat-cache', priority: 1, enabled: true }],
+      'html-200-model': [{ provider_id: 'html-200', priority: 1, enabled: true }],
+      'key-echo-model': [{ provider_id: 'key-echo', priority: 1, enabled: true }],
+      'cjk-stream-model': [{ provider_id: 'cjk-stream', priority: 1, enabled: true }],
+      'usage-tail-model': [{ provider_id: 'usage-tail', priority: 1, enabled: true }],
+      'stream-err-model': [{ provider_id: 'stream-err', priority: 1, enabled: true }],
+      // 同一个 provider 配了两条：以前 handler 用引用相等判断"最后一个候选"，
+      // 会让第一个候选就被当成最后一个，故障转移静默失效
+      'dup-provider-model': [
+        { provider_id: 'primary', priority: 1, enabled: true },
+        { provider_id: 'secondary', priority: 2, enabled: true },
+        { provider_id: 'primary', priority: 3, enabled: true },
+      ],
     },
   };
 
@@ -962,4 +999,324 @@ test('跨协议流式 usage：anthropic 上游 -> chat 客户端，缓存命中�
   // 6(未命中) + 100(读缓存) + 20(写缓存) = 126
   assert.equal(withUsage.usage.prompt_tokens, 126);
   assert.equal(withUsage.usage.prompt_tokens_details.cached_tokens, 100);
+});
+
+// ---- 未识别字段透传（extra 黑名单策略）----
+
+test('chat -> openai-chat provider：同协议时未识别字段必须全量透传，不能静默丢弃', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'stream-model',
+      messages: [{ role: 'user', content: 'ping' }],
+      // 这两个字段以前被白名单吞掉，各有实际后果：
+      // prompt_cache_key 决定缓存分区；缺 stream_options 时 OpenAI 流式不返回 usage
+      prompt_cache_key: 'session-abc',
+      stream_options: { include_usage: true },
+      parallel_tool_calls: false,
+      presence_penalty: 0.5,
+      logprobs: false,
+      user: 'u-1',
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.chat;
+  assert.equal(sent.prompt_cache_key, 'session-abc');
+  assert.deepEqual(sent.stream_options, { include_usage: true });
+  assert.equal(sent.parallel_tool_calls, false);
+  assert.equal(sent.presence_penalty, 0.5);
+  assert.equal(sent.logprobs, false);
+  assert.equal(sent.user, 'u-1');
+});
+
+test('chat -> anthropic provider：跨协议时 OpenAI 专有字段必须挡掉（严格上游会 400）', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-model',
+      messages: [{ role: 'user', content: 'ping' }],
+      stream_options: { include_usage: true },
+      logprobs: true,
+      presence_penalty: 0.5,
+      parallel_tool_calls: false,
+      prompt_cache_key: 'session-abc',
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sent = lastReceivedRequests.messages;
+  for (const k of ['stream_options', 'logprobs', 'presence_penalty', 'parallel_tool_calls', 'prompt_cache_key']) {
+    assert.ok(!(k in sent), `${k} 不该出现在发给 anthropic 上游的请求体里`);
+  }
+});
+
+test('chat -> anthropic provider：stop 应改名成 stop_sequences 而不是被丢弃', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', messages: [{ role: 'user', content: 'ping' }], stop: 'END' }),
+  });
+  assert.equal(res.status, 200);
+  // Anthropic 的 stop_sequences 只接受数组，字符串形态要顺带纠正
+  assert.deepEqual(lastReceivedRequests.messages.stop_sequences, ['END']);
+  assert.ok(!('stop' in lastReceivedRequests.messages), 'stop 是 OpenAI 的名字，不该原样发给 anthropic');
+});
+
+test('messages -> openai-chat provider：stop_sequences 应改名成 stop', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'stream-model', max_tokens: 32,
+      messages: [{ role: 'user', content: 'ping' }],
+      stop_sequences: ['END'],
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(lastReceivedRequests.chat.stop, ['END']);
+  assert.ok(!('stop_sequences' in lastReceivedRequests.chat));
+});
+
+// ---- 多模态：图片块不能在跨协议时被压平丢弃 ----
+
+test('chat -> openai-responses provider：图片块必须转成 input_image 而不是被压平丢掉', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'resp-model',
+      input: [{ role: 'user', content: [
+        { type: 'input_text', text: '这是什么' },
+        { type: 'input_image', image_url: 'https://example.com/a.png' },
+      ] }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const blocks = lastReceivedRequests.responses.input[0].content;
+  assert.ok(Array.isArray(blocks), 'content 应保持块数组而不是被压成字符串');
+  const img = blocks.find((b) => b.type === 'input_image');
+  assert.ok(img, '图片块必须还在');
+  assert.equal(img.image_url, 'https://example.com/a.png');
+});
+
+test('chat 客户端带图片 -> anthropic provider：image_url 应转成 anthropic 的 source 形态', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'anth-model',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: '看图' },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } },
+      ] }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const blocks = lastReceivedRequests.messages.messages[0].content;
+  const img = blocks.find((b) => b.type === 'image');
+  assert.ok(img, '图片块必须还在');
+  // data: URL 要拆成 base64 source，Anthropic 不接受 data URL 形态
+  assert.deepEqual(img.source, { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' });
+});
+
+test('messages 客户端带图片 -> openai-chat provider：base64 source 应还原成 data URL', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'stream-model', max_tokens: 32,
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: '看图' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'BBBB' } },
+      ] }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const blocks = lastReceivedRequests.chat.messages.find((m) => m.role === 'user').content;
+  assert.ok(Array.isArray(blocks), 'content 应保持块数组');
+  const img = blocks.find((b) => b.type === 'image_url');
+  assert.ok(img, '图片块必须还在（旧实现会把它整块丢掉）');
+  assert.equal(img.image_url.url, 'data:image/png;base64,BBBB');
+});
+
+test('纯文本 content 数组仍折叠成字符串：不给同协议路径引入多余的形状变化', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'stream-model',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.chat.messages[0].content, 'ab');
+});
+
+// ---- 健壮性：异常路径必须走通（每条都对应一个实测复现过的缺陷）----
+
+test('并发流式 + 多字节字符：SSE 解码器状态必须每流独立，不能串话成乱码', async () => {
+  // 模块级共享 TextDecoder 时，decode(chunk,{stream:true}) 的残留字节会被
+  // 两路并发请求互相抢走，中文变成 U+FFFD。而且损坏在 JSON.parse 之前发生，
+  // 会被 parse 层的 catch 静默吞掉，日志里毫无痕迹。
+  const ask = async (text) => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers: authHeaders(),
+      // 假上游会把最后一条 user 消息按单字节切开回推
+      body: JSON.stringify({ model: 'cjk-stream-model', messages: [{ role: 'user', content: text }], stream: true }),
+    });
+    const raw = await res.text();
+    return parseSSEEvents(raw)
+      .map((e) => e.choices?.[0]?.delta?.content || '')
+      .join('');
+  };
+  const [a, b] = await Promise.all([ask('中国北京上海'), ask('日本東京大阪')]);
+  assert.equal(a, '中国北京上海', `并发流 A 内容被污染: ${JSON.stringify(a)}`);
+  assert.equal(b, '日本東京大阪', `并发流 B 内容被污染: ${JSON.stringify(b)}`);
+});
+
+test('最后一个 provider 返回非 JSON：必须回 502 而不是让请求永久挂起', async () => {
+  // 上游返回 200 + application/json 但 body 是 HTML（中转站的站点防护页）。
+  // 早期实现在 for 循环里 continue 掉最后一个候选后直接 return，res 从未写入，
+  // 连接一直吊到客户端自己超时，且请求日志里一条记录都没有。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'html-200-model', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 502);
+  const json = await res.json();
+  assert.equal(json.error.type, 'all_candidates_exhausted');
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'html-200-model');
+  assert.ok(entry, '这次失败必须留下日志，否则面板上完全看不到');
+  assert.equal(entry.final_status, 502);
+});
+
+test('模型名命中 Object.prototype 属性：必须 404 而不是抛错挂起', async () => {
+  // cfg.routes['constructor'] 会拿到 Object.prototype.constructor（一个函数），
+  // 后续 .filter 同步抛错。Express 4 不处理 async handler 的 reject，
+  // 结果是 unhandledRejection + 连接永久悬挂 —— 无鉴权即可触发。
+  for (const evil of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ model: evil, messages: [{ role: 'user', content: 'ping' }] }),
+    });
+    assert.equal(res.status, 404, `model=${evil} 应该是 404 no_provider`);
+    const json = await res.json();
+    assert.equal(json.error.type, 'no_provider');
+  }
+});
+
+test('routes 里同一个 provider 配了多条：故障转移仍要能走到下一个', async () => {
+  // primary 会 403，secondary 会成功。以前 isLast 用引用相等判断，
+  // primary 同时是第一个和最后一个候选，第一次失败就直接返回错误。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'dup-provider-model', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.match(json.choices[0].message.content, /^echo:/);
+});
+
+test('OpenAI 流式 usage 尾帧：finish 之后单独发的 usage 帧不能被当噪音丢掉', async () => {
+  // include_usage 开启时 OpenAI 会在 finish 帧之后补一帧 { choices: [], usage }。
+  // 它没有 choices[0]，早期实现判成 noop 直接 continue，于是流式路径的
+  // token 统计和缓存命中量全部丢失 —— 而这正是透传 stream_options 想拿的东西。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({
+      model: 'usage-tail-model',
+      messages: [{ role: 'user', content: 'ping' }],
+      stream: true,
+      stream_options: { include_usage: true },
+    }),
+  });
+  assert.equal(res.status, 200);
+  await res.text();
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'usage-tail-model');
+  assert.ok(entry, '应该有日志');
+  assert.equal(entry.input_tokens, 1000, '尾帧里的 prompt_tokens 必须进日志');
+  assert.equal(entry.output_tokens, 500);
+  assert.equal(entry.cache_read_tokens, 800, '尾帧里的缓存命中量必须进日志');
+});
+
+test('流中途上游明确报错：不能按成功收尾，且要给客户端合法的流终止标记', async () => {
+  // 上游发一帧内容后推一个 {"error":{...}} 帧。早期实现把它归到 noop 跳过，
+  // 然后补发 [DONE] + recordSuccess + 记 200，客户端拿到一个语法完整但内容
+  // 被截断的成功流，失败 provider 的健康度还被刷成成功。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stream-err-model', messages: [{ role: 'user', content: 'ping' }], stream: true }),
+  });
+  assert.equal(res.status, 200); // 头已发出，改不了状态码
+  const raw = await res.text();
+  // 但必须给出合法收尾，否则 OpenAI SDK 报 "Stream ended without finish_reason"
+  assert.match(raw, /data: \[DONE\]/, '异常中断也必须补 [DONE]');
+  const events = parseSSEEvents(raw);
+  assert.ok(events.some((e) => e.choices?.[0]?.finish_reason), '异常中断要补一个带 finish_reason 的 chunk');
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'stream-err-model');
+  assert.ok(entry, '应该有日志');
+  assert.notEqual(entry.final_status, 200, '上游明确报错不能记成 200 成功');
+  assert.ok(entry.error, '错误类型必须记下来');
+
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const h = health.find((x) => x.provider_id === 'stream-err' && x.model === 'stream-err-model');
+  assert.ok(h, '应该有健康记录');
+  assert.ok(h.consecutive_failures > 0, '上游流内报错必须记为失败，否则破坏故障转移判据');
+});
+
+test('日志脱敏：上游错误里回显的凭证不能原样进日志环', async () => {
+  // 不少中转站的 401 消息会把收到的 key 回显出来（invalid api key: sk-xxx）。
+  // summarizeBody 对字符串以前只截断不脱敏，这段文本会经 /api/logs 展示在面板上。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'key-echo-model', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  assert.equal(res.status, 502); // auth 失败折成 502
+
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=50`, { headers: authHeaders() })).json();
+  const entry = logs.find((x) => x.model === 'key-echo-model');
+  assert.ok(entry, '应该有日志');
+  assert.ok(entry.body_summary, '应该记了上游错误摘要');
+  assert.ok(!entry.body_summary.includes('sk-abcdef1234567890abcdef'), `日志泄漏了凭证: ${entry.body_summary}`);
+  assert.match(entry.body_summary, /\[redacted\]/);
+});
+
+test('管理 API：PUT provider 非法 type 必须拒绝（否则会写出开不起来的配置）', async () => {
+  const bad = await fetch(`${baseUrl}/api/providers/secondary`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify({ type: 'not-a-real-type' }),
+  });
+  assert.equal(bad.status, 400);
+
+  const badUrl = await fetch(`${baseUrl}/api/providers/secondary`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify({ base_url: 'file:///etc/passwd' }),
+  });
+  assert.equal(badUrl.status, 400);
+
+  const emptyUrl = await fetch(`${baseUrl}/api/providers/secondary`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify({ base_url: '' }),
+  });
+  assert.equal(emptyUrl.status, 400);
+
+  // 合法修改仍要能通过
+  const ok = await fetch(`${baseUrl}/api/providers/secondary`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify({ name: '改个名字' }),
+  });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).name, '改个名字');
+
+  // type 没被写坏
+  const listed = await (await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() })).json();
+  assert.equal(listed.find((p) => p.id === 'secondary').type, 'openai-chat');
+});
+
+test('畸形 JSON 请求体应回 400 而不是 500', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: '{"model": "x", broken',
+  });
+  assert.equal(res.status, 400);
 });
