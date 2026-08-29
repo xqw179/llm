@@ -1,0 +1,11 @@
+#!/bin/sh
+# pre-push 钩子:推送前跑全量测试,防止坏代码(如未解决的合并冲突、语法错误)
+# 进入远端。本仓库没有 CI,这是唯一的强制关卡。
+# 启用方式(仓库内已配置 core.hooksPath=scripts/hooks):
+#   git config core.hooksPath scripts/hooks
+cd "$(git rev-parse --show-toplevel)" || exit 1
+echo "[pre-push] running npm test..."
+if ! npm test; then
+  echo "[pre-push] tests FAILED, push aborted. (跳过检查: git push --no-verify)"
+  exit 1
+fi
