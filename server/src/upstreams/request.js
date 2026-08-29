@@ -98,6 +98,28 @@ export function modelsRequestPath(provider) {
   return base + (base.endsWith('/v1') ? '/models' : '/v1/models');
 }
 
+// Anthropic 的 token 精确计数端点。POST {base}/v1/messages/count_tokens,
+// 请求体与 /v1/messages 同形状(不含 stream/max_tokens)。任何失败都返回
+// ok:false,由调用方退回本地估算 —— 计数失败不该让客户端的请求报错。
+export async function countTokensUpstream(provider, body) {
+  const base = (provider.base_url || '').replace(/\/+$/, '');
+  const url = base + (base.endsWith('/v1') ? '/messages/count_tokens' : '/v1/messages/count_tokens');
+  const headers = buildAuthHeaders(provider); // 自带 Content-Type: application/json
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    if (!res.ok) return { ok: false, status: res.status };
+    const json = await res.json().catch(() => null);
+    if (typeof json?.input_tokens !== 'number') return { ok: false, status: res.status };
+    return { ok: true, input_tokens: json.input_tokens };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 用 provider 自己的 key 拉上游模型列表。返回
 // { ok:true, status, url, models:[id...] } 或 { ok:false, status, errorInfo, message }
 export async function fetchProviderModels(provider) {

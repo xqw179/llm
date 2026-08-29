@@ -7,6 +7,7 @@ import {
   canonicalToChatRequest, canonicalToResponsesRequest, canonicalToMessagesRequest,
   chatResponseToCanonical, responsesResponseToCanonical, messagesResponseToCanonical,
   canonicalToChatResponse, canonicalToResponsesResponse, canonicalToMessagesResponse,
+  usageToOpenAIShape,
 } from '../adapters/normalize.js';
 import {
   parseChatChunk, parseMessagesEvent, parseResponsesEvent,
@@ -54,6 +55,8 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
   const traceId = crypto.randomUUID();
   const attempts = [];
   const startedAt = Date.now();
+  // body 读取阶段的空闲超时(见 readJsonWithIdleTimeout / aggregateStreamToCanonical)
+  const bodyIdleMs = Number(app.cfg.gateway.body_idle_ms) || IDLE_TIMEOUT_MS;
 
   // 客户端断开时取消上游请求。不这么做的话客户端 Ctrl-C 之后上游会继续生成
   // 完整回复并全额计费，而 res.write 在已结束的响应上是静默 no-op，网关还会
@@ -92,7 +95,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (!result.ok) {
         // 客户端主动断开：不是上游故障，不记健康度、不转移、不写响应
         if (result.aborted || clientGone.signal.aborted) return;
-        health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown');
+        // 客户端自己造成的错误（上游 400：请求字段非法等）同样不计入健康度：
+        // 记了会把一个健康的 provider 推进指数冷却，把同模型的正常流量挤去
+        // 故障转移。错误本身仍照常返回给客户端。
+        if (!result.errorInfo?.clientCaused) {
+          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown');
+        }
         attempts.push({
           provider_id: provider.id,
           status: result.status ?? null,
@@ -133,6 +141,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         // 上游多给了流：读完聚合成一个完整响应再按非流式返回
         const c = await aggregateStreamToCanonical({
           providerType: provider.type, upstreamRes: result.res, clientGone,
+          idleMs: bodyIdleMs, upstreamAbort: result.abort,
         }).catch(() => null);
         result.abort?.();
         if (!c) {
@@ -157,16 +166,32 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         await forwardStream({
           app, clientKind, providerType: provider.type, providerId: provider.id, model,
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
-          clientGone, upstreamAbort: result.abort,
+          clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs,
         });
         return;
       }
 
-      const json = await result.res.json().catch(() => null);
+      // 非流式 body 读取同样要有空闲超时:res.json() 不可超时,上游发完响应头
+      // 后装死时请求会吊到 undici 默认的 5 分钟 bodyTimeout,再按候选数串行放大。
+      let bodyIdleTimedOut = false;
+      let jsonError = null;
+      let json;
+      try {
+        json = await readJsonWithIdleTimeout(result.res, bodyIdleMs, () => {
+          bodyIdleTimedOut = true;
+          result.abort?.();
+        });
+      } catch (err) {
+        if (clientGone.signal.aborted) return; // 客户端断开导致的读失败,不是上游故障
+        json = null;
+        jsonError = err;
+      }
       result.cleanup?.();
       if (!json) {
-        health.recordFailure(provider.id, model, 'invalid_json');
-        attempts.push({ provider_id: provider.id, status: result.status, kind: 'invalid_json' });
+        const kind = jsonError?.code === 'BODY_TOO_LARGE' ? 'body_too_large'
+          : bodyIdleTimedOut ? 'body_idle_timeout' : 'invalid_json';
+        health.recordFailure(provider.id, model, kind);
+        attempts.push({ provider_id: provider.id, status: result.status, kind });
         continue;
       }
       health.recordSuccess(provider.id, model);
@@ -261,13 +286,15 @@ function mapStatusForClient(upstreamStatus, errorInfo) {
 //
 // IDLE_TIMEOUT_MS 是相邻 chunk 之间的最大间隔：callProvider 的总超时在响应头
 // 到达时就失效了，body 读取阶段必须靠这个兜住"上游发一帧后永久静默"。
+// 可被配置 gateway.body_idle_ms 覆盖(测试用小值),这是兜底默认值。
 const IDLE_TIMEOUT_MS = 120000;
 
 async function forwardStream({
   app, clientKind, providerType, providerId, model, upstreamRes, req, res,
-  traceId, attempts, startedAt, clientGone, upstreamAbort,
+  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs,
 }) {
   const { health, logs } = app;
+  idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -289,7 +316,7 @@ async function forwardStream({
     idleTimer = setTimeout(() => {
       upstreamError = 'idle_timeout';
       upstreamAbort?.();
-    }, IDLE_TIMEOUT_MS);
+    }, idleMs);
   };
 
   try {
@@ -333,6 +360,7 @@ async function forwardStream({
         // OpenAI Chat 客户端期望字面量 "data: [DONE]"，不是一段 JSON body；
         // Responses/Messages 客户端则通过各自的 encode 得到收尾事件（如 message_stop）。
         if (clientKind === 'chat') {
+          writeChatUsageTail(res, ctx);
           res.write(sseDone());
         } else {
           const encoded = encode(delta, ctx);
@@ -402,11 +430,14 @@ async function forwardStream({
       return;
     }
     finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'error' });
-    health.recordFailure(providerId, model, 'stream_interrupted');
+    // idle 超时通过 abort 触发,异常会落进这个 catch:用 upstreamError 区分
+    // "空闲超时"和一般的中断,面板上才分得清"上游卡死"和"连接被掐断"。
+    const kind = upstreamError || 'stream_interrupted';
+    health.recordFailure(providerId, model, kind);
     logs.add({
       trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,
-      stream: true, error: 'stream_interrupted', text_length: textLength, cost,
+      stream: true, error: kind, text_length: textLength, cost,
       ...usageLogFields(ctx._finalUsage),
     });
   } finally {
@@ -440,7 +471,10 @@ function finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, re
       const encoded = encode({ type: 'finish', finish_reason: 'length' }, ctx);
       if (encoded) writeEncoded(res, encoded);
     }
-    if (!doneSent) res.write(sseDone());
+    if (!doneSent) {
+      writeChatUsageTail(res, ctx);
+      res.write(sseDone());
+    }
     return;
   }
   if (!finishSent && reason === 'error') {
@@ -468,42 +502,110 @@ function writeEncoded(res, encoded) {
   }
 }
 
+// chat 客户端的 usage 尾帧:OpenAI 在 include_usage 下的真实形态是 finish 帧
+// 之后一个 choices 为空、只带 usage 的 chunk。usage 已经随 finish 帧发出过的
+// (encodeAsChatChunk 会标记)不重发;只在"usage 晚于 finish 到达"时补——
+// 不补的话,开 include_usage 的客户端在整个流里都拿不到 token 数。
+function writeChatUsageTail(res, ctx) {
+  if (ctx._chatUsageSent || !ctx._finalUsage) return;
+  ctx._chatUsageSent = true;
+  res.write(sseFrame(JSON.stringify({
+    id: ctx.id,
+    object: 'chat.completion.chunk',
+    created: ctx.created,
+    model: ctx.model,
+    choices: [],
+    usage: usageToOpenAIShape(ctx._finalUsage),
+  })));
+}
+
 // ---- stream 参数错配的两种补偿 ----
+
+// 带空闲超时的非流式 JSON body 读取。res.json() 没有任何应用层超时:上游发完
+// 响应头后装死时,请求会一直吊到 undici 默认的 5 分钟 bodyTimeout。这里逐块
+// 读 body,块间空闲超过 idleMs 就调用 abort() 掐掉上游,行为与流式路径的
+// idle 超时一致。解析失败/中断都以异常抛出,由调用方按 invalid_json 等分支处理。
+// TextDecoder 每次读取一个实例,绝不共享(教训见 sse.js 顶部的注释)。
+// 体积上限与 sse.js 的 SSE 缓冲同口径:LLM 的非流式 JSON 远到不了这个量级,
+// 超限只可能是坏上游/恶意中转在灌内存。
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
+
+async function readJsonWithIdleTimeout(upstreamRes, idleMs, onIdle) {
+  const reader = upstreamRes.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let text = '';
+  let total = 0;
+  let timer = setTimeout(onIdle, idleMs);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      clearTimeout(timer);
+      total += value?.byteLength || 0;
+      if (total > MAX_JSON_BODY_BYTES) {
+        const err = new Error(`上游响应体超过 ${MAX_JSON_BODY_BYTES} 字节仍未结束，疑似异常`);
+        err.code = 'BODY_TOO_LARGE';
+        onIdle?.(); // 掐掉上游,别让它继续灌
+        throw err;
+      }
+      text += decoder.decode(value, { stream: true });
+      timer = setTimeout(onIdle, idleMs);
+    }
+    text += decoder.decode();
+  } finally {
+    clearTimeout(timer);
+  }
+  return JSON.parse(text);
+}
 
 // 上游回了 SSE 但客户端要非流式：把整条流读完，拼成一份 canonical 响应。
 // 复用流式 parser，所以三种上游协议都能走这条路。
-async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGone }) {
+// 与 forwardStream 相同的空闲超时保护:聚合是"读 body"的另一种形态,
+// 没有它的话上游发一帧后装死会让请求吊满 undici 的 5 分钟 bodyTimeout。
+async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGone, idleMs, upstreamAbort }) {
   const parse = CHUNK_PARSERS[providerType];
   const ctx = newStreamContext(null);
+  idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
   let content = '';
   let finishReason = null;
   let id = null;
   let model = null;
   const toolCalls = new Map(); // index -> { id, name, arguments }
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => upstreamAbort?.(), idleMs);
+  };
 
-  for await (const dataStr of iterateSSE(upstreamRes.body)) {
-    if (clientGone?.signal.aborted) break;
-    const delta = parse(dataStr);
-    if (!delta) continue;
-    if (delta.id && !id) id = delta.id;
-    if (delta.model && !model) model = delta.model;
+  try {
+    armIdle();
+    for await (const dataStr of iterateSSE(upstreamRes.body)) {
+      armIdle();
+      if (clientGone?.signal.aborted) break;
+      const delta = parse(dataStr);
+      if (!delta) continue;
+      if (delta.id && !id) id = delta.id;
+      if (delta.model && !model) model = delta.model;
 
-    if (delta.type === 'usage') { stashUsage(delta, ctx); continue; }
-    if (delta.type === 'text') { content += delta.text || ''; continue; }
-    if (delta.type === 'tool_call_delta') {
-      const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
-      if (delta.id) cur.id = delta.id;
-      if (delta.name != null) cur.name = delta.name;
-      cur.arguments += delta.arguments_delta || '';
-      toolCalls.set(delta.index, cur);
-      continue;
+      if (delta.type === 'usage') { stashUsage(delta, ctx); continue; }
+      if (delta.type === 'text') { content += delta.text || ''; continue; }
+      if (delta.type === 'tool_call_delta') {
+        const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
+        if (delta.id) cur.id = delta.id;
+        if (delta.name != null) cur.name = delta.name;
+        cur.arguments += delta.arguments_delta || '';
+        toolCalls.set(delta.index, cur);
+        continue;
+      }
+      if (delta.type === 'finish') {
+        finishReason = delta.finish_reason ?? finishReason;
+        if (delta.usage) stashUsage(delta, ctx);
+        continue;
+      }
+      if (delta.type === 'done') break;
     }
-    if (delta.type === 'finish') {
-      finishReason = delta.finish_reason ?? finishReason;
-      if (delta.usage) stashUsage(delta, ctx);
-      continue;
-    }
-    if (delta.type === 'done') break;
+  } finally {
+    clearTimeout(idleTimer);
   }
 
   const tc = [...toolCalls.values()]

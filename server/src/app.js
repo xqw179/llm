@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import net from 'node:net';
 import { loadConfig, saveConfig, CONFIG_PATH } from './config/loader.js';
 import { HealthStore } from './core/health.js';
 import { LogRing } from './core/logger.js';
@@ -28,11 +29,80 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH } = {}) {
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
+  // ---- providers.json 热重载 ----
+  // 网关只在启动时读一次配置;运行中手改 providers.json 既不生效,还会在下次
+  // 面板保存时被内存态静默覆盖。这里轮询 mtime(2s,跨平台比 fs.watch 稳),
+  // 检测到外部修改就重新加载;内容与当前一致(面板刚写回的)则静默跳过;
+  // 编辑到一半 JSON 不合法时保留当前配置,状态变化时提示一次。
+  // StatWatcher unref:轮询不阻止进程退出(测试环境依赖这一点),网关运行时
+  // 有监听 socket 撑着事件循环,轮询照常工作。
+  let lastSeen = null;
+  try { lastSeen = fs.statSync(configPath); } catch { /* 文件可能尚未创建 */ }
+  let lastLoadFailed = false;
+  fs.watchFile(configPath, { interval: 2000 }, () => {
+    // 不能用 curr.exists 判断文件在不在:现代 Node 的 Stats 上没有这个字段
+    if (!fs.existsSync(configPath)) { lastSeen = null; return; }
+    let stat;
+    try { stat = fs.statSync(configPath); } catch { return; }
+    if (lastSeen && stat.mtimeMs === lastSeen.mtimeMs && stat.size === lastSeen.size) return;
+    try {
+      const fresh = loadConfig(configPath);
+      lastSeen = { mtimeMs: stat.mtimeMs, size: stat.size };
+      lastLoadFailed = false;
+      if (JSON.stringify(fresh) === JSON.stringify(app.cfg)) return;
+      app.cfg = fresh;
+      app.logs.add({ type: 'config_reloaded', final_status: 200, message: 'providers.json 被外部修改，已热重载' });
+      console.log('[config] providers.json changed on disk, reloaded');
+    } catch (err) {
+      if (lastLoadFailed) return; // 仍在编辑中,提示一次就够
+      lastLoadFailed = true;
+      const msg = `providers.json 修改后加载失败，保留当前配置: ${err.message}`;
+      console.warn(`[config] ${msg}`);
+      app.logs.add({ type: 'config_reload_failed', final_status: 500, message: msg });
+    }
+  }).unref?.();
+
+  // ---- CSRF 收口 ----
+  // 跨站页面能发出的最远攻击是表单 POST(urlencoded/text)——它带不了自定义头,
+  // 也发不出 application/json。/api 的写操作(POST/PUT/PATCH)强制要求 JSON
+  // content-type 或自定义头,表单式跨站请求就到不了任何修改端点。GET/HEAD/
+  // OPTIONS 与 DELETE 不拦(浏览器表单发不出 DELETE,跨域 DELETE 又会被 CORS
+  // 预检拦下),读操作本就没有破坏面。
+  app.use('/api', (req, res, next) => {
+    if (!['POST', 'PUT', 'PATCH'].includes(req.method)) return next();
+    const ct = String(req.headers['content-type'] || '');
+    if (ct.includes('application/json') || req.headers['x-requested-with']) return next();
+    return res.status(403).json({
+      error: { type: 'csrf_rejected', message: '写操作必须携带 application/json content-type 或 X-Requested-With 头（跨站请求防护）' },
+    });
+  });
+
   app.use(express.json({ limit: '25mb' }));
+
+  // DNS rebinding 防护:攻击页面把自有域名解析到 127.0.0.1 后,浏览器发来的
+  // 请求 Host 是攻击者域名,同源策略拦不住这种请求。合法的本地访问只会用
+  // localhost / IP 字面量做 Host,带域名的 Host 只可能来自 rebinding(或写错的
+  // 客户端配置),一律 403。IP 字面量放行是为了兼容把 host 绑到 0.0.0.0 后
+  // 用局域网 IP 访问的场景。
+  function hostAllowed(hostHeader) {
+    if (!hostHeader) return true; // HTTP/1.0 等极简客户端不带 Host
+    const hostname = hostHeader.replace(/:\d+$/, '').replace(/^\[/, '').replace(/\]$/, '');
+    if (hostname === 'localhost' || hostname === cfg.gateway.host) return true;
+    return net.isIP(hostname) !== 0;
+  }
+  app.use((req, res, next) => {
+    if (!hostAllowed(req.headers.host)) {
+      return res.status(403).json({
+        error: { type: 'host_not_allowed', message: `Host "${req.headers.host}" 不是本地地址，已拒绝（DNS rebinding 防护）` },
+      });
+    }
+    next();
+  });
 
   // /api/ping 特意放在鉴权中间件之前：前端面板需要在还没填/填错本地 key 时
   // 也能判断"网关进程是否在线"，这条路由不暴露任何配置或凭据。
-  app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway' }));
+  // boot_id 供观测页检测网关重启(日志 seq 会归零重计),同样不暴露敏感信息。
+  app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway', boot_id: app.logs.bootId }));
 
   // /v1/* 是客户端真正调用的三种协议入口，需要本地鉴权
   app.use('/v1', localAuth(cfg), createV1Router(app));

@@ -5,6 +5,32 @@ import {
   messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { countTokensUpstream } from '../upstreams/request.js';
+
+// count_tokens 的本地估算兜底:按 ~4 字符/token 的经验值粗算,足够支撑
+// "这段上下文还剩多少预算"级别的判断,不追求精确。
+function estimateTokens(body) {
+  let chars = 0;
+  const addContent = (c) => {
+    if (typeof c === 'string') chars += c.length;
+    else if (Array.isArray(c)) {
+      for (const b of c) {
+        if (typeof b === 'string') chars += b.length;
+        else if (b?.text) chars += String(b.text).length;
+        else if (b?.content != null) addContent(b.content);
+        else chars += JSON.stringify(b ?? '').length;
+      }
+    } else if (c != null) chars += String(c).length;
+  };
+  if (body.system) addContent(body.system);
+  for (const m of body.messages || []) {
+    chars += 8; // 每条消息的框架开销
+    addContent(m.content);
+  }
+  if (body.tools) chars += JSON.stringify(body.tools).length;
+  if (body.tool_choice) chars += JSON.stringify(body.tool_choice).length;
+  return Math.max(1, Math.ceil(chars / 4) + (body.messages?.length || 0) + (body.tools ? 20 : 0));
+}
 
 export function createV1Router(app) {
   const router = express.Router();
@@ -44,14 +70,35 @@ export function createV1Router(app) {
     await handleCanonicalRequest({ app, clientKind: 'messages', canonical, req, res });
   }));
 
-  // 聚合展示所有 routes 里出现过的模型 ID（不代表全部可用，只是已注册）
+  // 聚合展示所有 routes 里出现过的模型 ID（不代表全部可用，只是已注册）。
+  // 形状是 OpenAI 与 Anthropic 的混合体：OpenAI 客户端读 id/object，
+  // Anthropic SDK 的 models.list 要求 data[].type === 'model' 和 display_name ——
+  // 同一份响应两边都能解析，避免按客户端协议再分叉一个端点。
   router.get('/models', (req, res) => {
     const ids = Object.keys(app.cfg.routes);
+    const now = new Date().toISOString();
     res.json({
       object: 'list',
-      data: ids.map((id) => ({ id, object: 'model' })),
+      data: ids.map((id) => ({ id, object: 'model', type: 'model', display_name: id, created_at: now })),
     });
   });
+
+  // Anthropic 专属端点（Claude Code 会调）：优先转发给该模型的
+  // anthropic-messages 上游精确计数；没有可用上游或上游失败时，退回本地
+  // 字符长度估算（按 ~4 字符/token 的经验值），保证端点永远有合理答案。
+  router.post('/messages/count_tokens', guard(async (req, res) => {
+    const body = req.body || {};
+    const providers = (app.cfg.routes[body.model] || [])
+      .filter((r) => r.enabled !== false)
+      .map((r) => app.cfg.providers.find((p) => p.id === r.provider_id))
+      .filter((p) => p && p.enabled && p.type === 'anthropic-messages');
+
+    for (const provider of providers) {
+      const out = await countTokensUpstream(provider, body);
+      if (out.ok) return res.json({ input_tokens: out.input_tokens });
+    }
+    return res.json({ input_tokens: estimateTokens(body) });
+  }));
 
   return router;
 }

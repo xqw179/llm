@@ -49,6 +49,14 @@ export function parseChatChunk(dataStr) {
   const delta = choice?.delta || {};
   const finish = choice?.finish_reason ?? null;
 
+  // 思考增量(DeepSeek 风格 reasoning_content / OpenRouter 风格 reasoning 字符串):
+  // 早期实现完全不认识这个字段,parse 后被当成空 text 丢弃。reasoning 可能是
+  // 对象形状(个别供应商),只放行字符串。
+  const reasoning = delta.reasoning_content ?? (typeof delta.reasoning === 'string' ? delta.reasoning : null);
+  if (reasoning) {
+    return { type: 'thinking', thinking: reasoning, thinking_from: 'chat', raw: json };
+  }
+
   // OpenAI 每个 chunk 的 delta.tool_calls 实际上总是单元素数组（每次只推进
   // 一个工具调用的一小步）；即使理论上可能出现多元素，这里只取第一个，
   // 多余的会被丢弃——这是已知的简化，真实 API 观察到的行为都是单元素。
@@ -118,6 +126,13 @@ export function parseMessagesEvent(dataStr) {
       if (json.delta?.type === 'input_json_delta') {
         return { type: 'tool_call_delta', index: json.index, arguments_delta: json.delta.partial_json || '', raw: json };
       }
+      // 思考块的增量与签名:signature 必须原样保留,客户端多轮回传时上游靠它验签
+      if (json.delta?.type === 'thinking_delta') {
+        return { type: 'thinking', thinking: json.delta.thinking || '', index: json.index, thinking_from: 'anthropic', raw: json };
+      }
+      if (json.delta?.type === 'signature_delta') {
+        return { type: 'thinking', thinking: '', signature: json.delta.signature || '', index: json.index, thinking_from: 'anthropic', raw: json };
+      }
       return { type: 'text', text: json.delta?.text || '', raw: json };
     case 'content_block_stop':
       // 文本块和工具块共用同一个事件类型，这里不区分——是不是真的对应一个
@@ -142,6 +157,9 @@ export function parseResponsesEvent(dataStr) {
   switch (json.type) {
     case 'response.output_text.delta':
       return { type: 'text', text: json.delta || '', raw: json };
+    // 思考摘要增量(reasoning item):output_item.added/done 的配对由编码侧重建
+    case 'response.reasoning_summary_text.delta':
+      return { type: 'thinking', thinking: json.delta || '', index: json.output_index ?? 0, thinking_from: 'responses', raw: json };
     case 'response.output_item.added':
       if (json.item?.type === 'function_call') {
         return {
@@ -158,6 +176,11 @@ export function parseResponsesEvent(dataStr) {
       return { type: 'tool_call_delta', index: json.output_index ?? 0, arguments_delta: json.delta || '', raw: json };
     case 'response.output_item.done':
       if (json.item?.type === 'function_call') {
+        return { type: 'tool_call_stop', index: json.output_index ?? 0, raw: json };
+      }
+      // reasoning item 的收尾也走 tool_call_stop:它是"通用 item done"信号,
+      // 由编码侧按 item 类型决定怎么收
+      if (json.item?.type === 'reasoning') {
         return { type: 'tool_call_stop', index: json.output_index ?? 0, raw: json };
       }
       return { type: 'noop', raw: json };
@@ -180,6 +203,20 @@ export function parseResponsesEvent(dataStr) {
 
 export function encodeAsChatChunk(delta, ctx) {
   if (delta.type === 'done') return '[DONE]';
+
+  if (delta.type === 'thinking') {
+    // 思考增量对 chat 客户端是纯展示信息(DeepSeek 风格 reasoning_content),
+    // 任何来源都兼容——包括 anthropic/responses 源。空帧(如只带签名的
+    // signature_delta)不产生输出。历史回传时网关会自动剥掉,无副作用。
+    if (!delta.thinking) return null;
+    return JSON.stringify({
+      id: ctx.id,
+      object: 'chat.completion.chunk',
+      created: ctx.created,
+      model: ctx.model,
+      choices: [{ index: 0, delta: { reasoning_content: delta.thinking }, finish_reason: null }],
+    });
+  }
 
   if (delta.type === 'tool_call_delta') {
     const toolCall = { index: delta.index };
@@ -216,7 +253,12 @@ export function encodeAsChatChunk(delta, ctx) {
     ],
   };
   const usage = resolveUsage(delta, ctx);
-  if (usage) payload.usage = usageToOpenAIShape(usage);
+  if (usage) {
+    payload.usage = usageToOpenAIShape(usage);
+    // 标记 usage 已随数据帧发出:OpenAI 系上游常把 usage 放在 finish 之后的
+    // 独立尾帧,handler 据此决定要不要在 [DONE] 前补一帧 usage,避免重发
+    ctx._chatUsageSent = true;
+  }
   return JSON.stringify(payload);
 }
 
@@ -259,15 +301,19 @@ export function encodeAsMessagesEvent(delta, ctx) {
     });
   };
 
-  // 文本块用固定的 block index 0（工具块从 1 开始分配，见 newStreamContext）
+  // 文本块的 index 不再硬编码 0:思考块(thinking)可能已按上游原始 index 占位
+  // (通常占 0),文本块按需分配自己的 index,保证任何块的 start/stop 都配对
   const ensureTextBlockOpen = () => {
     if (ctx._anthropicTextBlockOpen) return;
     ctx._anthropicTextBlockOpen = true;
+    if (ctx._anthropicTextBlockIndex == null) {
+      ctx._anthropicTextBlockIndex = ctx._anthropicThinkingBlocks.size > 0 ? ctx._anthropicNextBlockIndex++ : 0;
+    }
     out.push({
       event: 'content_block_start',
       data: JSON.stringify({
         type: 'content_block_start',
-        index: 0,
+        index: ctx._anthropicTextBlockIndex,
         content_block: { type: 'text', text: '' },
       }),
     });
@@ -276,17 +322,66 @@ export function encodeAsMessagesEvent(delta, ctx) {
   const closeTextBlock = () => {
     if (!ctx._anthropicTextBlockOpen) return;
     ctx._anthropicTextBlockOpen = false;
-    out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: 0 }) });
+    out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: ctx._anthropicTextBlockIndex }) });
   };
 
-  // 收尾前把还开着的工具块也关掉，避免留下没有 stop 的块
+  // 收尾前把还开着的工具块与思考块也关掉，避免留下没有 stop 的块
   const closeOpenToolBlocks = () => {
     for (const [srcIndex, blockIndex] of ctx._anthropicBlockMap) {
       if (ctx._anthropicClosedBlocks.has(srcIndex)) continue;
       ctx._anthropicClosedBlocks.add(srcIndex);
       out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
     }
+    for (const [, state] of ctx._anthropicThinkingBlocks) {
+      if (state.closed) continue;
+      state.closed = true;
+      out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: state.blockIndex }) });
+    }
   };
+
+  // 思考块:只在同协议(anthropic 源)转发。签名必须原样保留,客户端多轮回传时
+  // 上游靠它验签;其他来源(chat/responses)的思考没有 Anthropic 签名,转发出去
+  // 会在客户端回传历史时被上游拒收,直接丢弃。块 index 沿用上游原始编号。
+  if (delta.type === 'thinking') {
+    if (delta.thinking_from !== 'anthropic') return null;
+    ensureMessageStart();
+    const key = delta.index ?? 0;
+    let state = ctx._anthropicThinkingBlocks.get(key);
+    if (!state) {
+      ctx._anthropicNextBlockIndex = Math.max(ctx._anthropicNextBlockIndex, key + 1);
+      state = { blockIndex: key, closed: false };
+      ctx._anthropicThinkingBlocks.set(key, state);
+      out.push({
+        event: 'content_block_start',
+        data: JSON.stringify({
+          type: 'content_block_start',
+          index: state.blockIndex,
+          content_block: { type: 'thinking', thinking: '' },
+        }),
+      });
+    }
+    if (delta.thinking) {
+      out.push({
+        event: 'content_block_delta',
+        data: JSON.stringify({
+          type: 'content_block_delta',
+          index: state.blockIndex,
+          delta: { type: 'thinking_delta', thinking: delta.thinking },
+        }),
+      });
+    }
+    if (delta.signature != null) {
+      out.push({
+        event: 'content_block_delta',
+        data: JSON.stringify({
+          type: 'content_block_delta',
+          index: state.blockIndex,
+          delta: { type: 'signature_delta', signature: delta.signature },
+        }),
+      });
+    }
+    return out;
+  }
 
   if (delta.type === 'tool_call_delta') {
     ensureMessageStart();
@@ -331,6 +426,16 @@ export function encodeAsMessagesEvent(delta, ctx) {
   }
 
   if (delta.type === 'tool_call_stop') {
+    // anthropic 源的 content_block_stop 统一映射成这个 canonical:先看是不是
+    // 思考块的收尾,再走工具块
+    const thinkState = ctx._anthropicThinkingBlocks.get(delta.index);
+    if (thinkState) {
+      if (!thinkState.closed) {
+        thinkState.closed = true;
+        out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: thinkState.blockIndex }) });
+      }
+      return out;
+    }
     if (!ctx._anthropicBlockMap.has(delta.index)) return null; // 不是工具块的收尾（比如文本块），忽略
     if (ctx._anthropicClosedBlocks.has(delta.index)) return null; // 已经关过，不重复发
     ctx._anthropicClosedBlocks.add(delta.index);
@@ -346,7 +451,7 @@ export function encodeAsMessagesEvent(delta, ctx) {
       event: 'content_block_delta',
       data: JSON.stringify({
         type: 'content_block_delta',
-        index: 0,
+        index: ctx._anthropicTextBlockIndex,
         delta: { type: 'text_delta', text: delta.text },
       }),
     });
@@ -379,60 +484,251 @@ export function encodeAsMessagesEvent(delta, ctx) {
   return null;
 }
 
+// Responses 协议对事件序列同样有要求:response.created 开头,每个 output item
+// 要有配对的 output_item.added / output_item.done,文本要经 output_text.delta,
+// 最后 response.completed 必须携带完整 output 数组。openai SDK 的
+// stream.finalResponse() 与 Codex 等客户端从 completed 事件里取最终结果——
+// 早期实现只发零散的 delta 和一个不带 output 的 completed,严格客户端拿不到
+// 完整 item。这里按目标协议重建完整序列,一个 canonical delta 可能展开成
+// 多个事件,统一返回数组由 handler 的 writeEncoded 逐个写出。
 export function encodeAsResponsesEvent(delta, ctx) {
-  if (delta.type === 'tool_call_delta') {
-    const isFirstSeen = !ctx._responsesToolStarted.has(delta.index);
-    if (isFirstSeen) {
-      ctx._responsesToolStarted.set(delta.index, { id: delta.id, name: delta.name });
-      ctx._responsesArgsAccum.set(delta.index, '');
-      return {
-        event: 'response.output_item.added',
-        data: JSON.stringify({
-          type: 'response.output_item.added',
-          output_index: delta.index,
-          item: { type: 'function_call', call_id: delta.id, name: delta.name },
-        }),
-      };
-    }
-    const prev = ctx._responsesArgsAccum.get(delta.index) || '';
-    ctx._responsesArgsAccum.set(delta.index, prev + (delta.arguments_delta || ''));
-    return {
-      event: 'response.function_call_arguments.delta',
+  const out = [];
+
+  // response.created 必须先于一切 item 事件,只发一次
+  const ensureCreated = () => {
+    if (ctx._responsesCreated) return;
+    ctx._responsesCreated = true;
+    out.push({
+      event: 'response.created',
       data: JSON.stringify({
-        type: 'response.function_call_arguments.delta',
-        output_index: delta.index,
-        delta: delta.arguments_delta || '',
+        type: 'response.created',
+        response: { id: ctx.id, object: 'response', model: ctx.model, status: 'in_progress', output: [] },
       }),
-    };
-  }
-  if (delta.type === 'tool_call_stop') {
-    if (!ctx._responsesToolStarted.has(delta.index)) return null;
-    const fullArgs = ctx._responsesArgsAccum.get(delta.index) || '';
-    return {
+    });
+  };
+
+  // 文本 message item 的配对开启:第一个 text delta 前补 output_item.added。
+  // item.id 与事件里的 item_id 是官方 SDK 累加器的身份键,缺失会被
+  // ResponseStream 直接拒绝("expected a non-empty output item id")。
+  const ensureMessageItem = () => {
+    if (ctx._responsesMessageItem) return;
+    const item = { id: `msg_${ctx.id}_${ctx._responsesNextOutputIndex}`, type: 'message', role: 'assistant', status: 'in_progress', content: [] };
+    const outputIndex = ctx._responsesNextOutputIndex++;
+    ctx._responsesMessageItem = { item, outputIndex, partAdded: false };
+    ctx._responsesOutputItems.push(item);
+    out.push({
+      event: 'response.output_item.added',
+      data: JSON.stringify({ type: 'response.output_item.added', output_index: outputIndex, item }),
+    });
+  };
+
+  // 官方协议里文本增量挂在 content part(index 0)上:先有 content_part.added
+  // 创建槽位,output_text.delta 才有落点,SDK 累加器按 content_index 校验
+  const ensureContentPart = () => {
+    const state = ctx._responsesMessageItem;
+    if (!state || state.partAdded) return;
+    state.partAdded = true;
+    out.push({
+      event: 'response.content_part.added',
+      data: JSON.stringify({
+        type: 'response.content_part.added',
+        item_id: state.item.id, output_index: state.outputIndex, content_index: 0,
+        part: { type: 'output_text', text: '', annotations: [] },
+      }),
+    });
+  };
+
+  // 关闭打开中的 message item:补 output_text.done + content_part.done +
+  // output_item.done,让 completed 的 output 里是内容完整、状态 completed 的 item
+  const closeMessageItem = () => {
+    if (!ctx._responsesMessageItem) return;
+    const { item, outputIndex } = ctx._responsesMessageItem;
+    item.content = [{ type: 'output_text', text: ctx._responsesTextAccum, annotations: [] }];
+    item.status = 'completed';
+    out.push({
+      event: 'response.output_text.done',
+      data: JSON.stringify({ type: 'response.output_text.done', item_id: item.id, output_index: outputIndex, content_index: 0, text: ctx._responsesTextAccum }),
+    });
+    out.push({
+      event: 'response.content_part.done',
+      data: JSON.stringify({
+        type: 'response.content_part.done',
+        item_id: item.id, output_index: outputIndex, content_index: 0,
+        part: { type: 'output_text', text: ctx._responsesTextAccum, annotations: [] },
+      }),
+    });
+    out.push({
+      event: 'response.output_item.done',
+      data: JSON.stringify({ type: 'response.output_item.done', output_index: outputIndex, item }),
+    });
+    ctx._responsesMessageItem = null;
+  };
+
+  // 关闭还没收到显式 stop 的工具 item(收尾兜底),避免 completed 带着
+  // in_progress 的 item
+  const closeToolItem = (state) => {
+    if (state.closed) return;
+    state.closed = true;
+    state.item.status = 'completed';
+    out.push({
       event: 'response.function_call_arguments.done',
-      data: JSON.stringify({ type: 'response.function_call_arguments.done', output_index: delta.index, arguments: fullArgs }),
-    };
+      data: JSON.stringify({ type: 'response.function_call_arguments.done', item_id: state.item.id, output_index: state.outputIndex, arguments: state.item.arguments }),
+    });
+    out.push({
+      event: 'response.output_item.done',
+      data: JSON.stringify({ type: 'response.output_item.done', output_index: state.outputIndex, item: state.item }),
+    });
+  };
+
+  if (delta.type === 'tool_call_delta') {
+    ensureCreated();
+    let state = ctx._responsesToolItems.get(delta.index);
+    if (!state) {
+      const item = { id: `fc_${ctx.id}_${delta.index}`, type: 'function_call', call_id: delta.id ?? null, name: delta.name ?? null, arguments: '', status: 'in_progress' };
+      const outputIndex = ctx._responsesNextOutputIndex++;
+      state = { item, outputIndex, closed: false };
+      ctx._responsesToolItems.set(delta.index, state);
+      ctx._responsesOutputItems.push(item);
+      out.push({
+        event: 'response.output_item.added',
+        data: JSON.stringify({ type: 'response.output_item.added', output_index: outputIndex, item }),
+      });
+    } else if (delta.name != null) {
+      state.item.name = delta.name; // 首帧 name 为空被兜底过、后续帧才补上的罕见形状
+    }
+    if (delta.arguments_delta) {
+      state.item.arguments += delta.arguments_delta;
+      out.push({
+        event: 'response.function_call_arguments.delta',
+        data: JSON.stringify({ type: 'response.function_call_arguments.delta', item_id: state.item.id, output_index: state.outputIndex, delta: delta.arguments_delta }),
+      });
+    }
+    return out;
+  }
+
+  // 思考摘要 item:只在同协议(responses 源)转发。事件形态镜像真实上游:
+  // output_item.added → reasoning_summary_part.added → summary_text.delta →
+  // (收尾)summary_text.done → part.done → output_item.done
+  if (delta.type === 'thinking') {
+    if (delta.thinking_from !== 'responses') return null;
+    ensureCreated();
+    const key = delta.index ?? 0;
+    let state = ctx._responsesThinkingItems.get(key);
+    if (!state) {
+      const item = { id: `rs_${ctx.id}_${key}`, type: 'reasoning', summary: [] };
+      const outputIndex = ctx._responsesNextOutputIndex++;
+      state = { item, outputIndex, text: '', closed: false };
+      ctx._responsesThinkingItems.set(key, state);
+      ctx._responsesOutputItems.push(item);
+      out.push({
+        event: 'response.output_item.added',
+        data: JSON.stringify({ type: 'response.output_item.added', output_index: outputIndex, item }),
+      });
+      out.push({
+        event: 'response.reasoning_summary_part.added',
+        data: JSON.stringify({
+          type: 'response.reasoning_summary_part.added',
+          item_id: item.id, output_index: outputIndex, summary_index: 0,
+          part: { type: 'summary_text', text: '' },
+        }),
+      });
+    }
+    if (delta.thinking) {
+      state.text += delta.thinking;
+      out.push({
+        event: 'response.reasoning_summary_text.delta',
+        data: JSON.stringify({
+          type: 'response.reasoning_summary_text.delta',
+          item_id: state.item.id, output_index: state.outputIndex, summary_index: 0,
+          delta: delta.thinking,
+        }),
+      });
+    }
+    return out;
+  }
+
+  if (delta.type === 'tool_call_stop') {
+    // reasoning item 的收尾(tool_call_stop 承担通用 item done 信号)
+    const thinkState = ctx._responsesThinkingItems.get(delta.index);
+    if (thinkState && !thinkState.closed) {
+      thinkState.closed = true;
+      thinkState.item.summary = [{ type: 'summary_text', text: thinkState.text }];
+      out.push({
+        event: 'response.reasoning_summary_text.done',
+        data: JSON.stringify({
+          type: 'response.reasoning_summary_text.done',
+          item_id: thinkState.item.id, output_index: thinkState.outputIndex, summary_index: 0,
+          text: thinkState.text,
+        }),
+      });
+      out.push({
+        event: 'response.reasoning_summary_part.done',
+        data: JSON.stringify({
+          type: 'response.reasoning_summary_part.done',
+          item_id: thinkState.item.id, output_index: thinkState.outputIndex, summary_index: 0,
+          part: { type: 'summary_text', text: thinkState.text },
+        }),
+      });
+      out.push({
+        event: 'response.output_item.done',
+        data: JSON.stringify({ type: 'response.output_item.done', output_index: thinkState.outputIndex, item: thinkState.item }),
+      });
+      return out;
+    }
+    const state = ctx._responsesToolItems.get(delta.index);
+    if (state) closeToolItem(state);
+    return out;
   }
 
   if (delta.type === 'text') {
-    return {
+    ensureCreated();
+    ensureMessageItem();
+    ensureContentPart();
+    ctx._responsesTextAccum += delta.text || '';
+    out.push({
       event: 'response.output_text.delta',
-      data: JSON.stringify({ type: 'response.output_text.delta', delta: delta.text }),
-    };
+      data: JSON.stringify({ type: 'response.output_text.delta', item_id: ctx._responsesMessageItem.item.id, output_index: ctx._responsesMessageItem.outputIndex, content_index: 0, delta: delta.text }),
+    });
+    return out;
   }
+
   if (delta.type === 'finish') {
-    return {
+    ensureCreated();
+    closeMessageItem();
+    for (const state of ctx._responsesToolItems.values()) closeToolItem(state);
+    // 上游没发显式收尾的思考 item:统一补齐,completed 的 output 里不留半开 item
+    for (const state of ctx._responsesThinkingItems.values()) {
+      if (state.closed) continue;
+      state.closed = true;
+      state.item.summary = [{ type: 'summary_text', text: state.text }];
+      out.push({
+        event: 'response.reasoning_summary_text.done',
+        data: JSON.stringify({
+          type: 'response.reasoning_summary_text.done',
+          item_id: state.item.id, output_index: state.outputIndex, summary_index: 0,
+          text: state.text,
+        }),
+      });
+      out.push({
+        event: 'response.output_item.done',
+        data: JSON.stringify({ type: 'response.output_item.done', output_index: state.outputIndex, item: state.item }),
+      });
+    }
+    out.push({
       event: 'response.completed',
       data: JSON.stringify({
         type: 'response.completed',
         response: {
           id: ctx.id,
+          object: 'response',
           model: ctx.model,
-          usage: usageToOpenAIShape(resolveUsage(delta, ctx)),
           status: 'completed',
+          output: ctx._responsesOutputItems,
+          usage: usageToOpenAIShape(resolveUsage(delta, ctx)),
         },
       }),
-    };
+    });
+    return out;
   }
   return null;
 }
@@ -452,15 +748,31 @@ export function newStreamContext(model) {
     _anthropicMessageStarted: false,
     _anthropicTextBlockOpen: false,
     _anthropicClosedBlocks: new Set(),
-    // Responses 目标：记录每个 index 是否已发过 output_item.added，
-    // 以及累积的 arguments 字符串，用于 stop 时补发完整参数。
-    _responsesToolStarted: new Map(),
-    _responsesArgsAccum: new Map(),
+    // 思考块透传:anthropic 目标按上游原始块 index 记录(块配对 start/stop);
+    // 文本块的 index 按需分配,避开思考块占用的编号
+    _anthropicThinkingBlocks: new Map(),
+    _anthropicTextBlockIndex: null,
+    // Responses 目标:思考摘要 item,按 output_index 记录
+    _responsesThinkingItems: new Map(),
+    // Responses 目标：完整事件序列状态。_responsesToolItems 记录每个 canonical
+    // 工具 index 的 item 对象与输出槽位（arguments 直接累积在 item 上）；
+    // _responsesOutputItems 按开启顺序累积全部 item，供 response.completed
+    // 携带完整 output 数组；_responsesNextOutputIndex 保证 item 槽位唯一递增
+    // （文本 item 和工具 item 混排时不再与 canonical 的工具 index 冲突）。
+    _responsesToolItems: new Map(),
+    _responsesOutputItems: [],
+    _responsesNextOutputIndex: 0,
+    _responsesCreated: false,
+    _responsesMessageItem: null,
+    _responsesTextAccum: '',
     // 上游在流中途（Anthropic 的 message_start）先报过一次的 usage，
     // 等收尾事件到达时与之合并，见 resolveUsage。
     _pendingUsage: null,
     // 合并后的最终 usage，供请求日志读取缓存命中量。
     _finalUsage: null,
+    // chat 目标:usage 是否已随某个 chunk 发出(finish 帧带 usage 时为 true),
+    // handler 在 [DONE] 前补发 usage 尾帧时用它防止重发
+    _chatUsageSent: false,
   };
 }
 

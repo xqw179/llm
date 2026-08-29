@@ -4,6 +4,10 @@ import crypto from 'node:crypto';
 export class LogRing {
   constructor(max = 500) {
     this.max = max;
+    // 进程生命周期标识:seq 在重启后从 0 重新计数,前端拿着旧的重启后游标
+    // 会漏掉一整批新日志(直到计数器再次超过旧值)。前端用 boot_id 变化
+    // 检测重启并重置游标。
+    this.bootId = crypto.randomUUID();
     this.items = [];
     // 自增序号：湖增拉取（after_seq）用，id 是 UUID 没法比较先后
     this.seq = 0;

@@ -1,5 +1,5 @@
 import express from 'express';
-import { maskKey, PROVIDER_TYPES } from '../config/loader.js';
+import { maskKey, PROVIDER_TYPES, DEFAULT_LOCAL_API_KEY } from '../config/loader.js';
 import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
@@ -328,7 +328,12 @@ export function createAdminRouter(app) {
 
   router.get('/config/gateway', (req, res) => {
     const { local_api_key, ...rest } = app.cfg.gateway;
-    res.json({ ...rest, local_api_key: maskKey(local_api_key) });
+    // is_default 供面板挂常驻告警条;本接口在本地鉴权之后,不构成信息泄露
+    res.json({
+      ...rest,
+      local_api_key: maskKey(local_api_key),
+      local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
+    });
   });
 
   return router;

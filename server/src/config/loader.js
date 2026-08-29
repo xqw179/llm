@@ -13,12 +13,20 @@ const GATEWAY_DEFAULTS = {
   port: 17888,
   local_api_key: '',
   request_timeout_ms: 120000,
+  // body 读取阶段的空闲超时:相邻两块数据之间的最大间隔。callProvider 的总超时
+  // 只保护到响应头到达,之后的 JSON 解析/SSE 读取全靠这个兜住"上游发一帧后装死"。
+  body_idle_ms: 120000,
   cooldown_error_ms: 60000,
   cooldown_auth_ms: 300000,
   max_log_entries: 500,
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
+
+// 示例配置里的出厂默认 key:它本身是公开的(进了仓库和文档),继续用着等于
+// 没有鉴权。启动警告与面板告警都以此为准——比"只警告空 key"严格一档,
+// 因为空 key 至少还会被 index.js 的现有警告覆盖,默认值此前是无声放行的。
+export const DEFAULT_LOCAL_API_KEY = 'llgw-local-key-please-change';
 
 // configPath 可覆盖，默认才是真实的 config/providers.json。
 // 测试/隔离场景必须显式传入一个临时路径，绝不能让测试触发对真实配置文件的写入

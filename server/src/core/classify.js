@@ -17,11 +17,14 @@ export function classifyUpstream(status, contentType, bodyText) {
   }
   if (status === 404) return { kind: 'not_found', retriable: true, authFailure: false };
   if (status === 400) {
+    // clientCaused:请求本身非法,是客户端/网关编码的问题,不是上游故障。
+    // handler 据此跳过健康度记录——provider 可能好得很,把 400 记进健康度
+    // 会把一个健康 provider 推进冷却,殃及同模型的所有正常流量。
     // max_tokens 过小这类探测不兼容不能降级为“故障”，但也不该无限换 provider
     if (lower.includes('max_tokens') || lower.includes('output limit')) {
-      return { kind: 'probe_incompatible', retriable: true, authFailure: false };
+      return { kind: 'probe_incompatible', retriable: true, authFailure: false, clientCaused: true };
     }
-    return { kind: 'bad_request', retriable: false, authFailure: false };
+    return { kind: 'bad_request', retriable: false, authFailure: false, clientCaused: true };
   }
   if (status >= 400) return { kind: 'upstream_error', retriable: false, authFailure: false };
   return { kind: 'unknown', retriable: false, authFailure: false };

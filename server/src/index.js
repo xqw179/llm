@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import { ensureMgwProxy } from './core/mgw-proxy.js';
+import { DEFAULT_LOCAL_API_KEY } from './config/loader.js';
 
 // 先确保 Merge 反代(8788)就绪再监听 17888，避免网关起来后早期请求打在未就绪的 merge 路由上；
 // 拉起失败只告警不阻塞（其他 provider 不依赖它）。
@@ -21,7 +22,10 @@ app.listen(port, host, () => {
   console.log(`  OpenAI Responses: http://${host}:${port}/v1/responses`);
   console.log(`  Anthropic:        http://${host}:${port}/v1/messages`);
   console.log(`  Admin panel:      http://${host}:${port}/`);
-  if (!app.cfg.gateway.local_api_key) {
-    console.warn('[warn] gateway.local_api_key is empty: any process that can reach this port can call/modify config. Only use this on a trusted single-user machine.');
+  const localKey = app.cfg.gateway.local_api_key;
+  if (!localKey) {
+    console.warn('[warn] gateway.local_api_key is empty: any process that can reach this port can call/modify config AND read every provider API key. Only use this on a trusted single-user machine.');
+  } else if (localKey === DEFAULT_LOCAL_API_KEY) {
+    console.warn('[warn] gateway.local_api_key is still the PUBLIC default value ("llgw-local-key-please-change"): anyone who reads the README can call/modify config AND read every provider API key. Change it in config/providers.json (gateway.local_api_key), then restart the gateway.');
   }
 });

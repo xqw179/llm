@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { createApp } from '../server/src/app.js';
 import { startFakeUpstream, lastReceivedRequests } from './fake-upstream.js';
 
@@ -32,6 +33,8 @@ test.before(async () => {
       cooldown_error_ms: 200,
       cooldown_auth_ms: 500,
       max_log_entries: 100,
+      // 压小以便测试"上游装死"场景(正常上游数据间隔只有几毫秒,不受影响)
+      body_idle_ms: 800,
     },
     providers: [
       {
@@ -119,6 +122,41 @@ test.before(async () => {
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k17', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'always-stream' },
       },
+      {
+        id: 'bad-req', name: 'Always 400 (client-caused)', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k18', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': '400' },
+      },
+      {
+        id: 'stall-json', name: 'JSON headers then stall', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k19', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'stall-json' },
+      },
+      {
+        id: 'stall-stream', name: 'SSE one frame then stall', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k20', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'stall-stream' },
+      },
+      {
+        id: 'flood', name: 'Floods 8MB+ JSON body', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k21', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'flood-json' },
+      },
+      {
+        id: 'chat-reason', name: 'Chat Reasoning Stream', type: 'openai-chat',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k22', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'reasoning' },
+      },
+      {
+        id: 'anth-think', name: 'Anthropic Thinking Stream', type: 'anthropic-messages',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k23', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'thinking' },
+      },
+      {
+        id: 'resp-reason', name: 'Responses Reasoning Stream', type: 'openai-responses',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k24', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'reasoning' },
+      },
     ],
     routes: {
       'failover-model': [
@@ -141,6 +179,27 @@ test.before(async () => {
       'stream-err-model': [{ provider_id: 'stream-err', priority: 1, enabled: true }],
       'ignore-stream-model': [{ provider_id: 'ignore-stream', priority: 1, enabled: true }],
       'always-stream-model': [{ provider_id: 'always-stream', priority: 1, enabled: true }],
+      'bad-req-model': [{ provider_id: 'bad-req', priority: 1, enabled: true }],
+      'stall-json-model': [
+        { provider_id: 'stall-json', priority: 1, enabled: true },
+        { provider_id: 'secondary', priority: 2, enabled: true },
+      ],
+      'stall-aggregate-model': [
+        { provider_id: 'stall-stream', priority: 1, enabled: true },
+        { provider_id: 'secondary', priority: 2, enabled: true },
+      ],
+      'stall-stream-only-model': [{ provider_id: 'stall-stream', priority: 1, enabled: true }],
+      'flood-model': [
+        { provider_id: 'flood', priority: 1, enabled: true },
+        { provider_id: 'secondary', priority: 2, enabled: true },
+      ],
+      'chat-reason-model': [{ provider_id: 'chat-reason', priority: 1, enabled: true }],
+      'anth-think-model': [{ provider_id: 'anth-think', priority: 1, enabled: true }],
+      'resp-reason-model': [{ provider_id: 'resp-reason', priority: 1, enabled: true }],
+      // 跨协议思考:messages 客户端消费 chat 上游的 reasoning_content(应被丢弃)
+      'cross-reason-model': [{ provider_id: 'chat-reason', priority: 1, enabled: true }],
+      // 反向:chat 客户端消费 anthropic 思考(折算成 reasoning_content 展示)
+      'think-to-chat-model': [{ provider_id: 'anth-think', priority: 1, enabled: true }],
       // 同一个 provider 配了两条：以前 handler 用引用相等判断"最后一个候选"，
       // 会让第一个候选就被当成最后一个，故障转移静默失效
       'dup-provider-model': [
@@ -246,6 +305,244 @@ test('cloudflare 403 且无其他 provider：应返回明确错误而不是假�
   assert.equal(res.status, 403);
   const json = await res.json();
   assert.equal(json.error.attempts[0].kind, 'cloudflare_block');
+});
+
+test('上游 400（请求本身非法）不应计入 provider 健康度，但仍原样返回给客户端', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'bad-req-model', messages: [{ role: 'user', content: 'x' }] }),
+  });
+  assert.equal(res.status, 400);
+  const json = await res.json();
+  assert.equal(json.error.type, 'bad_request');
+
+  // provider 本身没有故障,健康快照里不应出现这条组合的失败记录
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const entry = health.find((e) => e.provider_id === 'bad-req' && e.model === 'bad-req-model');
+  assert.equal(entry, undefined, '400 是客户端造成的错误,不应把 provider 推进冷却');
+
+  // 没进冷却:紧接着的第二次请求仍然会路由到同一个 provider(而不是被跳过)
+  const res2 = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'bad-req-model', messages: [{ role: 'user', content: 'x' }] }),
+  });
+  assert.equal(res2.status, 400);
+  const health2 = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  assert.equal(health2.find((e) => e.provider_id === 'bad-req'), undefined, '反复 400 也不应累积冷却');
+});
+
+test('非流式上游装死（发完响应头后 body 停滞）：空闲超时后应故障转移而不是吊死', async () => {
+  const started = Date.now();
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stall-json-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200, '应从第二个 provider 拿到成功响应');
+  const json = await res.json();
+  assert.equal(json.choices[0].message.content, 'echo:hi');
+  assert.ok(Date.now() - started < 5000, `应在空闲超时后快速转移,实际耗时 ${Date.now() - started}ms`);
+
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const entry = health.find((e) => e.provider_id === 'stall-json');
+  assert.ok(entry, '装死的 provider 应记一次失败');
+  assert.equal(entry.last_error, 'body_idle_timeout');
+});
+
+test('聚合路径上游装死（上游回 SSE 但中途静默、客户端要 JSON）：空闲超时后应故障转移', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stall-aggregate-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.choices[0].message.content, 'echo:hi');
+
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const entry = health.find((e) => e.provider_id === 'stall-stream' && e.model === 'stall-aggregate-model');
+  assert.ok(entry, '聚合失败的 provider 应记一次失败');
+  assert.equal(entry.last_error, 'stream_aggregate_failed');
+});
+
+test('流式转发路径上游装死：idle 超时后应给客户端协议合法的收尾（finish_reason + [DONE]）', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stall-stream-only-model', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const rawText = await res.text(); // 若收尾缺失,这里会一直吊到客户端超时
+  assert.match(rawText, /data: \[DONE\]/, '即使上游装死,流也必须以 [DONE] 合法收尾');
+  const events = parseSSEEvents(rawText);
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.equal(finishChunk.choices[0].finish_reason, 'length', '中断流的 finish_reason 应标为 length(内容不完整)');
+  assert.match(rawText, /开头/, '静默前已发出的文本增量不应丢失');
+
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const entry = health.find((e) => e.provider_id === 'stall-stream' && e.model === 'stall-stream-only-model');
+  assert.equal(entry?.last_error, 'idle_timeout', '空闲超时应记为 idle_timeout 而不是笼统的 stream_interrupted');
+});
+
+test('/api/ping 应携带 boot_id 供观测页检测网关重启', async () => {
+  const res = await fetch(`${baseUrl}/api/ping`);
+  const json = await res.json();
+  assert.ok(typeof json.boot_id === 'string' && json.boot_id.length >= 10, 'boot_id 应是非空随机串');
+});
+
+// fetch 规范不允许覆盖 Host 头,验证 rebinding 防护必须用原生 http 模块
+function rawRequest(hostHeader, requestPath = '/api/ping') {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: GW_PORT, path: requestPath, method: 'GET',
+      headers: { Host: hostHeader },
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('DNS rebinding 防护：带域名 Host 的请求应 403，本地地址不受影响', async () => {
+  const evil = await rawRequest('evil.example.com');
+  assert.equal(evil.status, 403, '攻击页面 rebinding 过来的域名 Host 必须被拒');
+  assert.equal(JSON.parse(evil.body).error.type, 'host_not_allowed');
+
+  // 合法访问形态全部放行:回环 IP、localhost、局域网 IP 字面量
+  assert.equal((await rawRequest(`127.0.0.1:${GW_PORT}`)).status, 200);
+  assert.equal((await rawRequest(`localhost:${GW_PORT}`)).status, 200);
+  assert.equal((await rawRequest('192.168.1.10:17888')).status, 200, 'host 绑 0.0.0.0 时用局域网 IP 访问是合法场景');
+});
+
+test('/api/config/gateway 应标记 local_api_key 是否仍为公开默认值', async () => {
+  const res = await fetch(`${baseUrl}/api/config/gateway`, { headers: authHeaders() });
+  const json = await res.json();
+  assert.equal(json.local_api_key_is_default, false, '测试配置用的是自定义 key,不应标记为默认');
+
+  // 默认 key 的配置应被标记 true——面板常驻告警条的依据。
+  // 端口用 0(系统分配):node --test 按文件并行跑,固定端口会和
+  // sdk-compat.test.js 的网关撞车。
+  // 注意:app.listen 的返回值(server)必须赋给外层变量——把它塞进 Promise
+  // 执行器里,srv2 会是 undefined,finally 的 close 也跟着失败,泄漏的
+  // 监听 socket 会把整个测试进程吊死(真实踩过的坑)。
+  const cfg2 = {
+    gateway: { host: '127.0.0.1', port: 0, local_api_key: 'llgw-local-key-please-change' },
+    providers: [], routes: {},
+  };
+  const app2 = createApp(cfg2, { configPath: TEST_CONFIG_PATH + '.default-key' });
+  const srv2 = app2.listen(0, '127.0.0.1');
+  await new Promise((resolve) => srv2.once('listening', resolve));
+  try {
+    const res2 = await fetch(`http://127.0.0.1:${srv2.address().port}/api/config/gateway`, {
+      headers: { Authorization: 'Bearer llgw-local-key-please-change' },
+    });
+    assert.equal((await res2.json()).local_api_key_is_default, true);
+  } finally {
+    // closeAllConnections 掐掉 undici 池里的 keep-alive 连接,close() 立即完成
+    srv2.closeAllConnections?.();
+    await new Promise((r) => srv2.close(r));
+  }
+});
+
+test('OpenAI 流式 usage 尾帧：客户端也必须收到 usage(choices 为空的独立 chunk)', async () => {
+  // 日志侧的断言见上面的 usage-tail 测试;这里验证客户端侧:usage 帧晚于
+  // finish 到达时,网关要在 [DONE] 前补一帧 choices 为空的 usage,否则开了
+  // include_usage 的客户端在整个流里拿不到 token 数。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'usage-tail-model', messages: [{ role: 'user', content: 'ping' }], stream: true, stream_options: { include_usage: true } }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const usageChunk = events.find((e) => Array.isArray(e.choices) && e.choices.length === 0 && e.usage);
+  assert.ok(usageChunk, '[DONE] 前应有 choices 为空的 usage chunk');
+  assert.equal(usageChunk.usage.prompt_tokens, 1000);
+  assert.equal(usageChunk.usage.completion_tokens, 500);
+  // finish 帧本身不带 usage(该上游的形态),不应出现第二个 usage 帧
+  const usageChunks = events.filter((e) => Array.isArray(e.choices) && e.choices.length === 0 && e.usage);
+  assert.equal(usageChunks.length, 1, 'usage 只应补发一次');
+});
+
+test('上游灌 8MB+ 的 JSON 响应体:内存上限应掐断并故障转移,而不是照单全收', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'flood-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200, '应从第二个 provider 拿到成功响应');
+  const json = await res.json();
+  assert.equal(json.choices[0].message.content, 'echo:hi');
+
+  const health = await (await fetch(`${baseUrl}/api/health`, { headers: authHeaders() })).json();
+  const entry = health.find((e) => e.provider_id === 'flood');
+  assert.equal(entry?.last_error, 'body_too_large');
+});
+
+test('/api 写操作的 CSRF 收口:表单式 POST 应 403,JSON 与自定义头正常', async () => {
+  // 跨站表单只能发 urlencoded/text,带不了 JSON content-type 也带不了自定义头。
+  // 三次调用都用不存在的 provider id:health/reset 对未知 id 是无害操作,
+  // 不会清掉前面故障转移测试留在健康表里的真实记录。
+  const form = await fetch(`${baseUrl}/api/health/reset`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-local-key', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'provider_id=no-such-provider',
+  });
+  assert.equal(form.status, 403);
+  assert.equal((await form.json()).error.type, 'csrf_rejected');
+
+  // JSON 正常通行(带 model,确保 reset 精确命中不存在的 key,不误清全表)
+  const ok = await fetch(`${baseUrl}/api/health/reset`, {
+    method: 'POST', headers: authHeaders(), body: JSON.stringify({ provider_id: 'no-such-provider', model: 'x' }),
+  });
+  assert.equal(ok.status, 200);
+
+  // 非客户端库的调用方可以带 X-Requested-With 代替 JSON content-type。
+  // 用 POST /api/providers 而不是 health/reset:content-type 是 text/plain 时
+  // express.json 不会解析 body,req.body 为空对象,而 health/reset 在空 body 下
+  // 的语义是"清空整张健康表"(真实踩过的坑)。
+  const viaHeader = await fetch(`${baseUrl}/api/providers`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-local-key', 'Content-Type': 'text/plain', 'X-Requested-With': 'xmlhttprequest' },
+    body: 'not-json',
+  });
+  assert.equal(viaHeader.status, 400, '防护放行后应到达端点自身的参数校验');
+  assert.equal((await viaHeader.json()).error.type, 'invalid_provider');
+});
+
+test('providers.json 外部修改应热重载;改坏时保留当前配置', async () => {
+  const original = fs.existsSync(TEST_CONFIG_PATH)
+    ? fs.readFileSync(TEST_CONFIG_PATH, 'utf8')
+    : JSON.stringify({ gateway: app.cfg.gateway, providers: app.cfg.providers, routes: app.cfg.routes }, null, 2) + '\n';
+  try {
+    // 外部新增 provider:应在轮询间隔(2s)内出现在 /api/providers
+    const cfgObj = JSON.parse(original);
+    cfgObj.providers.push({
+      id: 'hot-added', name: 'Hot Added', type: 'openai-chat',
+      base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k99', enabled: true,
+      timeout_ms: 5000, headers: { 'x-fake-behavior': 'ok' },
+    });
+    fs.writeFileSync(TEST_CONFIG_PATH, JSON.stringify(cfgObj, null, 2) + '\n');
+    let seen = false;
+    for (let i = 0; i < 20 && !seen; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const list = await (await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() })).json();
+      seen = list.some((p) => p.id === 'hot-added');
+    }
+    assert.ok(seen, '外部新增的 provider 应在轮询间隔内生效');
+
+    // 外部改坏 JSON:保留当前内存配置,并记一条失败日志(只提示一次)
+    fs.writeFileSync(TEST_CONFIG_PATH, '{ not valid json');
+    let failedLogged = false;
+    for (let i = 0; i < 20 && !failedLogged; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const logs = await (await fetch(`${baseUrl}/api/logs?limit=20`, { headers: authHeaders() })).json();
+      failedLogged = logs.some((x) => x.type === 'config_reload_failed');
+    }
+    assert.ok(failedLogged, '加载失败应记入日志');
+    const list2 = await (await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() })).json();
+    assert.ok(list2.some((p) => p.id === 'hot-added'), '配置损坏时应保留当前内存态');
+  } finally {
+    fs.writeFileSync(TEST_CONFIG_PATH, original);
+  }
 });
 
 test('不存在的模型：404 no_provider', async () => {
@@ -1486,4 +1783,115 @@ test('错配转换 + 跨协议：messages 客户端要流式、chat 上游回 JS
   assert.ok(names.includes('content_block_start'));
   assert.ok(names.includes('content_block_stop'));
   assert.equal(names[names.length - 1], 'message_stop');
+});
+
+// ---- 思考内容流式透传 / count_tokens / models 形状 ----
+
+test('/v1/models 应同时满足 OpenAI 与 Anthropic 客户端的形状', async () => {
+  const res = await fetch(`${baseUrl}/v1/models`, { headers: authHeaders() });
+  const json = await res.json();
+  const first = json.data[0];
+  assert.equal(first.object, 'model', 'OpenAI 客户端读 object 字段');
+  assert.equal(first.type, 'model', 'Anthropic SDK 的 models.list 要求 type=model');
+  assert.ok(first.display_name, 'Anthropic SDK 读 display_name');
+});
+
+test('count_tokens:anthropic 上游应转发精确计数', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages/count_tokens`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).input_tokens, 123, '应使用上游的精确计数');
+});
+
+test('count_tokens:无 anthropic 上游时退回本地估算', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages/count_tokens`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stream-model', messages: [{ role: 'user', content: 'hello world '.repeat(20) }] }),
+  });
+  const json = await res.json();
+  assert.ok(Number.isInteger(json.input_tokens) && json.input_tokens > 20, '估算应给出合理正整数');
+});
+
+test('流式思考透传:chat 客户端应收到 reasoning_content 增量(同协议)', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'chat-reason-model', messages: [{ role: 'user', content: 'q' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const reasoning = events.map((e) => e.choices?.[0]?.delta?.reasoning_content).filter(Boolean).join('');
+  assert.equal(reasoning, '思考过程', '思考增量不能丢');
+  const content = events.map((e) => e.choices?.[0]?.delta?.content).filter(Boolean).join('');
+  assert.equal(content, '答案', '正文不能丢');
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.equal(finishChunk.choices[0].finish_reason, 'stop');
+});
+
+test('流式思考透传:messages 客户端应收到思考块(含签名,start/stop 配对)', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-think-model', messages: [{ role: 'user', content: 'q' }], max_tokens: 64, stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const thinkStart = events.find((e) => e.type === 'content_block_start' && e.content_block?.type === 'thinking');
+  assert.ok(thinkStart, '应有 thinking 类型的 content_block_start');
+  const thinkText = events
+    .filter((e) => e.type === 'content_block_delta' && e.index === thinkStart.index && e.delta?.type === 'thinking_delta')
+    .map((e) => e.delta.thinking).join('');
+  assert.equal(thinkText, '思考过程');
+  const sig = events.find((e) => e.type === 'content_block_delta' && e.delta?.type === 'signature_delta');
+  assert.equal(sig?.delta?.signature, 'sigABC', '签名必须原样透传,客户端回传历史时上游靠它验签');
+  const stops = events.filter((e) => e.type === 'content_block_stop').map((e) => e.index);
+  assert.ok(stops.includes(thinkStart.index), '思考块必须有配对的 stop');
+  const textStart = events.find((e) => e.type === 'content_block_start' && e.content_block?.type === 'text');
+  assert.notEqual(textStart?.index, thinkStart.index, '文本块与思考块的 index 不得冲突');
+  assert.ok(stops.includes(textStart.index), '文本块必须有配对的 stop');
+});
+
+test('流式思考透传:responses 客户端应收到 reasoning item 与完整 output', async () => {
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-reason-model', input: 'q', stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const completed = events.find((e) => e.type === 'response.completed');
+  assert.ok(completed, '应有 response.completed');
+  const reasoning = completed.response.output.find((o) => o.type === 'reasoning');
+  assert.ok(reasoning, 'completed.output 应含 reasoning item');
+  assert.equal(reasoning.summary?.[0]?.text, '思考过程', 'reasoning item 的摘要文本必须完整');
+  const message = completed.response.output.find((o) => o.type === 'message');
+  assert.equal(message?.content?.[0]?.text, '答案');
+});
+
+test('流式思考透传:跨协议时思考内容被丢弃,不产生空 text 增量', async () => {
+  // 旧行为:messages 客户端 + anthropic thinking 增量会被 parse 成空 text,
+  // 客户端收到一串空 text_delta;现在跨协议必须整段丢弃且正文完好
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'cross-reason-model', messages: [{ role: 'user', content: 'q' }], max_tokens: 64, stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  assert.equal(events.find((e) => e.delta?.type === 'thinking_delta'), undefined, '跨协议不应有 thinking_delta');
+  const emptyText = events.filter((e) => e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && !e.delta.text);
+  assert.equal(emptyText.length, 0, '不应有空 text 增量');
+  const text = events.filter((e) => e.delta?.type === 'text_delta').map((e) => e.delta.text).join('');
+  assert.equal(text, '答案', '正文不能丢');
+});
+
+test('流式思考透传:chat 客户端可消费 anthropic 思考(折算成 reasoning_content 展示)', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'think-to-chat-model', messages: [{ role: 'user', content: 'q' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const reasoning = events.map((e) => e.choices?.[0]?.delta?.reasoning_content).filter(Boolean).join('');
+  assert.equal(reasoning, '思考过程');
+  const content = events.map((e) => e.choices?.[0]?.delta?.content).filter(Boolean).join('');
+  assert.equal(content, '答案');
 });

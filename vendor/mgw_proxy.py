@@ -97,13 +97,30 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         print(f"{self.command} {self.path} -> {status}"
               f"{' (stream)' if is_stream else ''}", flush=True)
 
-    do_GET = _proxy
     do_POST = _proxy
     do_PUT = _proxy
     do_DELETE = _proxy
     do_PATCH = _proxy
     do_HEAD = _proxy
     do_OPTIONS = _proxy
+
+    def _ping(self):
+        # 身份哨兵:网关复用 8788 上的遗留实例前用它确认"监听者确实是本项目的
+        # mgw 反代",避免把无关进程占端口的情况静默当成反代用。旧版本实例没有
+        # 这个路径,网关会降级为带告警的复用。
+        body = b"mgw-proxy-ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.split("?", 1)[0] == "/__mgw_ping":
+            self._ping()
+        else:
+            self._proxy()
 
     def log_message(self, fmt, *args):
         pass
