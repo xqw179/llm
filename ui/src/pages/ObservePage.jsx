@@ -57,10 +57,12 @@ export default function ObservePage() {
   const [expanded, setExpanded] = useState(null);
   const [error, setError] = useState('');
   const lastSeq = useRef(0);
+  const bootIdRef = useRef(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [h, l] = await Promise.all([api.health(), api.logs(100)]);
+      const [h, ping, l] = await Promise.all([api.health(), api.ping(), api.logs(100)]);
+      if (ping?.boot_id) bootIdRef.current = ping.boot_id;
       setHealth(h);
       setItems(l);
       lastSeq.current = l.reduce((m, x) => Math.max(m, x.seq || 0), 0);
@@ -73,7 +75,19 @@ export default function ObservePage() {
   // 增量刷新：健康全量（条目很少）+ 日志只拉 seq 之后的新条目
   const poll = useCallback(async () => {
     try {
-      const [h, fresh] = await Promise.all([api.health(), api.logsSince(lastSeq.current)]);
+      const [h, ping, fresh] = await Promise.all([api.health(), api.ping(), api.logsSince(lastSeq.current)]);
+      // 网关重启后日志 seq 从 0 重新计数:继续用旧游标会漏掉一整批新日志
+      // (要等计数器重新涨过旧值)。boot_id 变了就重置游标和已渲染列表,
+      // 下一轮从 0 全量补齐;本轮回传的 fresh 是按旧游标算的,直接丢弃。
+      if (ping?.boot_id && bootIdRef.current && ping.boot_id !== bootIdRef.current) {
+        bootIdRef.current = ping.boot_id;
+        lastSeq.current = 0;
+        setItems([]);
+        setHealth(h);
+        setError('');
+        return;
+      }
+      if (ping?.boot_id) bootIdRef.current = ping.boot_id;
       setHealth(h);
       if (fresh.length > 0) {
         lastSeq.current = fresh[fresh.length - 1].seq;

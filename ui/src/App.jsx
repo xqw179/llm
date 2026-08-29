@@ -24,9 +24,18 @@ export default function App() {
   const [page, setPage] = useState(pageFromHash);
   const [pingOk, setPingOk] = useState(null);
   const [keyInput, setKeyInput] = useState(getLocalKey());
+  const [keyIsDefault, setKeyIsDefault] = useState(false);
 
   useEffect(() => {
     api.ping().then(() => setPingOk(true)).catch(() => setPingOk(false));
+  }, []);
+
+  // 本地 key 仍是公开默认值时挂常驻告警:任何能访问此端口的进程都能调用网关
+  // 并读走全部 provider 真实 key。未填面板 key(401)时静默,不干扰首次使用。
+  useEffect(() => {
+    api.gatewayConfig()
+      .then((c) => setKeyIsDefault(!!c.local_api_key_is_default))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -36,8 +45,15 @@ export default function App() {
   }, []);
 
   return (
-    <div className="app">
-      <aside className="sidebar">
+    <>
+      {keyIsDefault && (
+        <div className="warning-banner">
+          ⚠ 网关 local_api_key 仍是公开的默认值：任何能访问此端口的进程都可以调用网关并读取所有
+          provider 的真实 API key。请编辑 config/providers.json 修改 gateway.local_api_key 后重启网关。
+        </div>
+      )}
+      <div className="app">
+        <aside className="sidebar">
         <h1>Local LLM Gateway</h1>
         <nav>
           {PAGES.map((p) => (
@@ -77,6 +93,7 @@ export default function App() {
         {page === 'test' && <TestConsolePage />}
         {page === 'radar' && <FreeRadarPage />}
       </main>
-    </div>
+      </div>
+    </>
   );
 }
