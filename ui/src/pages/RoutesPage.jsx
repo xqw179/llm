@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api.js';
+import { groupProviders } from '../providerGroups.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
@@ -18,6 +19,9 @@ export default function RoutesPage() {
   const [scanning, setScanning] = useState(false);
   // 「可添加的新模型」搜索框
   const [addableFilter, setAddableFilter] = useState('');
+  // 挂载 provider 的两步选择器：{ [model]: 已选站点分组键 }。先选站点，
+  // 站点有多个可挂类型时才需要第二步选类型；只有一个可挂项时选完站点直接挂。
+  const [picker, setPicker] = useState({});
 
   const reloadHealth = useCallback(async () => {
     try { setHealth(await api.health()); } catch { /* 主配置仍可用时不阻断路由页 */ }
@@ -124,6 +128,24 @@ export default function RoutesPage() {
 
   function provider(id) {
     return providers.find((x) => x.id === id);
+  }
+
+  // 两步挂载：选站点；该站只剩一个可挂条目时直接挂上，不弹第二步。
+  function chooseSite(model, siteKey, groups) {
+    if (!siteKey) return;
+    const g = groups.find((x) => x.key === siteKey);
+    if (g && g.members.length === 1) {
+      setPicker((prev) => ({ ...prev, [model]: '' }));
+      addProviderToModel(model, g.members[0].id);
+      return;
+    }
+    setPicker((prev) => ({ ...prev, [model]: siteKey }));
+  }
+
+  function chooseProviderEntry(model, providerId) {
+    if (!providerId) return;
+    setPicker((prev) => ({ ...prev, [model]: '' }));
+    addProviderToModel(model, providerId);
   }
 
   // ---- 全站扫描（按钮触发，不自动）：并行拉每个启用 provider 的真实模型列表 ----
@@ -384,16 +406,47 @@ export default function RoutesPage() {
                 {list.length === 0 && (
                   <div style={{ color: 'var(--muted)', fontSize: 12, padding: '4px 0' }}>还没有配置任何 provider</div>
                 )}
-                {unusedProviders.length > 0 && (
-                  <select
-                    className="add-provider-select"
-                    defaultValue=""
-                    onChange={(e) => { addProviderToModel(model, e.target.value); e.target.value = ''; }}
-                  >
-                    <option value="" disabled>+ 添加 provider…</option>
-                    {unusedProviders.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.type})</option>)}
-                  </select>
-                )}
+                {(() => {
+                  // 未挂载条目按站点分组：先选站点，再选该站内未挂载的类型
+                  const groups = groupProviders(unusedProviders);
+                  if (groups.length === 0) return null;
+                  const chosenKey = picker[model] || '';
+                  const chosen = groups.find((g) => g.key === chosenKey);
+                  return (
+                    <span className="row" style={{ gap: 6, marginTop: 6 }}>
+                      <select
+                        className="add-provider-select"
+                        style={{ marginTop: 0 }}
+                        value={chosenKey}
+                        onChange={(e) => chooseSite(model, e.target.value, groups)}
+                      >
+                        <option value="">+ 选择站点…</option>
+                        {groups.map((g) => {
+                          const types = new Set(g.members.map((m) => m.type)).size;
+                          return (
+                            <option key={g.key} value={g.key}>
+                              {g.name}{types > 1 ? ` · ${types} 类型` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {chosen && chosen.members.length > 1 && (
+                        <select
+                          className="add-provider-select"
+                          style={{ marginTop: 0 }}
+                          value=""
+                          onChange={(e) => chooseProviderEntry(model, e.target.value)}
+                        >
+                          <option value="">选择类型…</option>
+                          {chosen.members.map((m) => {
+                            const dup = chosen.members.filter((x) => x.type === m.type).length > 1;
+                            return <option key={m.id} value={m.id}>{dup ? `${m.type} (${m.id})` : m.type}</option>;
+                          })}
+                        </select>
+                      )}
+                    </span>
+                  );
+                })()}
               </div>
             )}
           </div>

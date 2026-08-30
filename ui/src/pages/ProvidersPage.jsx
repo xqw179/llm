@@ -1,9 +1,12 @@
 import { useState, useEffect, useRef, Fragment } from 'react';
 import { api } from '../api.js';
+import {
+  PROVIDER_TYPES, plannedCreates, idForType, stripTypeSuffix,
+  groupProviders, missingTypes,
+} from '../providerGroups.js';
 import CopyButton from '../components/CopyButton.jsx';
 
-const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
-const EMPTY_FORM = { id: '', name: '', type: 'openai-chat', base_url: '', api_key: '', enabled: true };
+const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true };
 
 // 判断脱敏后的显示值是不是"填你的 xxx key"这类占位符，而不是真实凭据。
 // 不能只看是否包含 "..."：maskKey() 对任何长度超过 8 的字符串都会生成
@@ -33,12 +36,18 @@ function BalanceDetail({ state }) {
 export default function ProvidersPage() {
   const [providers, setProviders] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [selectedTypes, setSelectedTypes] = useState(['openai-chat']);
   const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState(null);
   const [dupForm, setDupForm] = useState({ id: '', type: '', api_key: '' });
+  // 行内「添加类型」：addTypeFor = 展开中的行 id；form.base 是剥掉类型后缀后的
+  // 站点基 id,autoId 记录最近一次自动派生的 id，用户没改过 (id === autoId) 时
+  // 切换类型就跟着重派生，改过就不再覆盖。
+  const [addTypeFor, setAddTypeFor] = useState(null);
+  const [addTypeForm, setAddTypeForm] = useState({ id: '', type: '', base: '', autoId: '' });
   const [grouped, setGrouped] = useState(() => localStorage.getItem('llgw_group_providers') === '1');
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
   const formRef = useRef(null);
@@ -92,6 +101,7 @@ export default function ProvidersPage() {
 
   function startEdit(p) {
     setDuplicatingId(null);
+    setAddTypeFor(null);
     setEditingId(p.id);
     setForm({ ...p, api_key: '' }); // api_key 留空表示不修改
     // 表单在列表下方，编辑顶部的行后要主动滚过去，不然用户找不到去哪了
@@ -101,20 +111,46 @@ export default function ProvidersPage() {
   function cancelEdit() {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setSelectedTypes(['openai-chat']);
   }
 
   async function submit(e) {
     e.preventDefault();
     setLoading(true);
     setError('');
+    setNotice('');
     try {
       if (editingId) {
         await api.updateProvider(editingId, form);
-      } else {
-        await api.createProvider(form);
+        cancelEdit();
+        await reload();
+        return;
       }
-      cancelEdit();
-      await reload();
+      // 多选类型批量创建：按勾选顺序串行建，中途失败的类型留在勾选集里供重试，
+      // 已建好的不回滚（它们是合法配置，删除反而可能破坏刚挂上的路由）。
+      const plan = plannedCreates(form.id, selectedTypes);
+      const created = [];
+      const failed = [];
+      for (const item of plan) {
+        try {
+          await api.createProvider({ ...form, id: item.id, type: item.type });
+          created.push(item);
+        } catch (err) {
+          failed.push({ ...item, message: err.message });
+        }
+      }
+      if (failed.length === 0) {
+        const done = `已创建：${created.map((c) => c.id).join('、')}`;
+        cancelEdit();
+        await reload();
+        setNotice(done); // reload 会清空提示，成功文案要在它之后再写
+      } else {
+        setSelectedTypes(failed.map((f) => f.type));
+        const okText = created.length ? `已建 ${created.map((c) => c.id).join('、')}；` : '';
+        const summary = `${okText}未建成：${failed.map((f) => `${f.id}(${f.message})`).join('；')}`;
+        await reload();
+        setError(summary);
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -143,6 +179,7 @@ export default function ProvidersPage() {
 
   function startDuplicate(p) {
     setEditingId(null);
+    setAddTypeFor(null);
     setDuplicatingId(p.id);
     setDupForm({ id: `${p.id}-copy`, type: p.type, api_key: '' });
   }
@@ -152,9 +189,53 @@ export default function ProvidersPage() {
     setDupForm({ id: '', type: '', api_key: '' });
   }
 
+  // ---- 行内「添加类型」：给当前站点补齐缺失的协议类型 ----
+  // 用 duplicate 端点克隆 base_url/api_key（服务端完成，真实 key 不过浏览器），
+  // 与「复制」的区别在于：这里 id 按站点基 id + 类型后缀自动派生、类型只能选缺失项。
+  function startAddType(p) {
+    setEditingId(null);
+    setDuplicatingId(null);
+    const missing = missingById[p.id] || [];
+    if (missing.length === 0) return;
+    const base = stripTypeSuffix(p.id);
+    const autoId = idForType(base, missing[0]);
+    setAddTypeFor(p.id);
+    setAddTypeForm({ id: autoId, type: missing[0], base, autoId });
+  }
+
+  function cancelAddType() {
+    setAddTypeFor(null);
+    setAddTypeForm({ id: '', type: '', base: '', autoId: '' });
+  }
+
+  function changeAddTypeType(nextType) {
+    setAddTypeForm((f) => {
+      if (f.id === f.autoId) {
+        const id = idForType(f.base, nextType);
+        return { ...f, type: nextType, id, autoId: id };
+      }
+      return { ...f, type: nextType };
+    });
+  }
+
+  async function submitAddType(e) {
+    e.preventDefault();
+    setError('');
+    try {
+      await api.duplicateProvider(addTypeFor, { id: addTypeForm.id.trim(), type: addTypeForm.type });
+      const done = `已添加：${addTypeForm.id.trim()}`;
+      cancelAddType();
+      await reload();
+      setNotice(done); // reload 会清空提示，成功文案要在它之后再写
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   function handleProviderAction(action, provider, event) {
     event?.currentTarget?.closest('details')?.removeAttribute('open');
     if (action === 'duplicate') startDuplicate(provider);
+    if (action === 'add-type') startAddType(provider);
     if (action === 'toggle') toggleEnabled(provider);
     if (action === 'balance') fetchBalance(provider.id);
     if (action === 'copy-key') copyProviderKey(provider.id);
@@ -179,6 +260,21 @@ export default function ProvidersPage() {
     }
   }
 
+  // 站点分组（按 base_url + 脱敏 key）与各条目的缺失类型，供行内「添加类型」用
+  const siteGroups = groupProviders(providers);
+  const missingById = {};
+  for (const g of siteGroups) {
+    const missing = missingTypes(g);
+    for (const m of g.members) missingById[m.id] = missing;
+  }
+
+  // 新增模式的创建计划与 id 冲突检测（实时预览、冲突即禁提交）
+  const planned = editingId ? [] : plannedCreates(form.id, selectedTypes);
+  const existingIds = new Set(providers.map((p) => p.id));
+  const conflicts = planned.filter((c) => existingIds.has(c.id));
+  const canSubmit = editingId ? !loading
+    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0;
+
   const displayProviders = grouped
     ? [...providers].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
     : providers;
@@ -197,7 +293,7 @@ export default function ProvidersPage() {
         <button className="btn secondary" onClick={toggleGrouped}>{grouped ? '取消类型分组' : '按类型分组'}</button>
       </div>
       <p className="providers-hint">
-        同一个中转站如果支持多种协议，用「复制」生成一个新 provider；类型只在分组标题中显示。
+        同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
       </p>
       {error && <div className="alert err">{error}</div>}
       {notice && <div className="alert ok">{notice}</div>}
@@ -237,6 +333,14 @@ export default function ProvidersPage() {
                         <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
                         <div className="provider-menu-popover">
                           <button type="button" onClick={(e) => handleProviderAction('duplicate', p, e)}>复制</button>
+                          <button
+                            type="button"
+                            disabled={(missingById[p.id] || []).length === 0}
+                            title={(missingById[p.id] || []).length === 0 ? '该站点已覆盖全部三种类型' : `补齐：${missingById[p.id].join(' / ')}`}
+                            onClick={(e) => handleProviderAction('add-type', p, e)}
+                          >
+                            添加类型
+                          </button>
                           <button type="button" onClick={(e) => handleProviderAction('copy-key', p, e)}>复制 API Key</button>
                           <button type="button" onClick={(e) => handleProviderAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
                           <button type="button" disabled={balance[p.id]?.loading} onClick={(e) => handleProviderAction('balance', p, e)}>{balance[p.id]?.loading ? '查询中…' : '查询余额'}</button>
@@ -280,6 +384,26 @@ export default function ProvidersPage() {
                     </td>
                   </tr>
                 )}
+                {addTypeFor === p.id && (
+                  <tr>
+                    <td colSpan={5} style={{ background: 'var(--panel-2)' }}>
+                      <form className="row" onSubmit={submitAddType} style={{ padding: '6px 4px' }}>
+                        <span style={{ fontSize: 12, color: 'var(--muted)' }}>为 {p.id} 添加类型 →</span>
+                        <input
+                          placeholder="新条目的 ID"
+                          value={addTypeForm.id}
+                          onChange={(e) => setAddTypeForm({ ...addTypeForm, id: e.target.value })}
+                          required
+                        />
+                        <select value={addTypeForm.type} onChange={(e) => changeAddTypeType(e.target.value)}>
+                          {(missingById[p.id] || []).map((t) => <option key={t} value={t}>{t}</option>)}
+                        </select>
+                        <button className="btn" type="submit">创建</button>
+                        <button className="btn secondary" type="button" onClick={cancelAddType}>取消</button>
+                      </form>
+                    </td>
+                  </tr>
+                )}
               </Fragment>
             ))}
             {providers.length === 0 && (
@@ -307,10 +431,37 @@ export default function ProvidersPage() {
           </div>
           {!editingId && <div className="form-grid">
             <label>类型</label>
-            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-              {PROVIDER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
+            <div className="row" style={{ gap: 14 }}>
+              {PROVIDER_TYPES.map((t) => (
+                <label key={t} className="row" style={{ gap: 4, fontSize: 13, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={selectedTypes.includes(t)}
+                    onChange={(e) => setSelectedTypes((prev) =>
+                      e.target.checked ? [...prev, t] : prev.filter((x) => x !== t)
+                    )}
+                  />
+                  {t}
+                </label>
+              ))}
+            </div>
           </div>}
+          {!editingId && form.id.trim() && (
+            <div className="form-grid">
+              <label></label>
+              {conflicts.length > 0 ? (
+                <span style={{ fontSize: 12, color: 'var(--danger)' }}>
+                  id 冲突：{conflicts.map((c) => c.id).join('、')} 已存在，换个 ID 或减少勾选
+                </span>
+              ) : planned.length > 0 ? (
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  将创建：{planned.map((c) => c.id).join('、')}
+                </span>
+              ) : (
+                <span style={{ fontSize: 12, color: 'var(--danger)' }}>至少勾选一个类型</span>
+              )}
+            </div>
+          )}
           <div className="form-grid">
             <label>Base URL</label>
             <input
@@ -333,7 +484,7 @@ export default function ProvidersPage() {
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           </div>
           <div className="row">
-            <button className="btn" type="submit" disabled={loading}>{editingId ? '保存修改' : '添加'}</button>
+            <button className="btn" type="submit" disabled={!canSubmit}>{editingId ? '保存修改' : '添加'}</button>
             {editingId && <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>}
           </div>
         </form>
