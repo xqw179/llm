@@ -334,7 +334,12 @@ export default function ProvidersPage() {
                       <CopyButton text={p.id} title="复制 ID" />
                     </span>
                   </td>
-                  <td>{p.name}</td>
+                  <td>
+                    <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      {p.name}
+                      <span className={`type-chip type-chip--${p.type}`}>{p.type}</span>
+                    </span>
+                  </td>
                   <td style={{ maxWidth: 360 }}>
                     <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.base_url}</span>
