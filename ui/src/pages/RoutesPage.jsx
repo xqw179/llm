@@ -89,10 +89,34 @@ export default function RoutesPage() {
     }
   }
 
+  // 移除路由行：不弹确认，成功后给一条可撤销的 toast（8 秒窗口）。
+  // 本地工具的误操作用撤销救，比确认框体验好；窗口要够长所以单独放宽到 8s。
   async function removeProviderFromModel(model, providerId) {
-    const next = (routes[model] || []).filter((r) => r.provider_id !== providerId);
+    const prev = [...(routes[model] || [])];
+    const removed = prev.find((r) => r.provider_id === providerId);
+    if (!removed) return;
     try {
-      await api.setRoute(model, next);
+      await api.setRoute(model, prev.filter((r) => r.provider_id !== providerId));
+      await reload();
+      toast.ok(`已从 "${model}" 移除 ${providerId}`, {
+        duration: 8000,
+        action: { label: '撤销', onClick: () => restoreRoute(model, removed) },
+      });
+    } catch (e) {
+      toast.err(e.message);
+    }
+  }
+
+  // 撤销移除：把移除的条目按原优先级插回当前列表并重新编号，而不是整体
+  // 回滚——期间用户可能又重新挂载或调整过顺序，整体回滚会覆盖这些操作。
+  // 期间模型被整个删掉也能恢复（PUT /routes/:model 会按需创建路由）。
+  async function restoreRoute(model, removed) {
+    try {
+      const current = await api.listRoutes();
+      const list = (current[model] || []).filter((r) => r.provider_id !== removed.provider_id);
+      const pos = Math.min(removed.priority - 1, list.length);
+      list.splice(pos, 0, { ...removed });
+      await api.setRoute(model, list.map((r, i) => ({ ...r, priority: i + 1 })));
       await reload();
     } catch (e) {
       toast.err(e.message);
