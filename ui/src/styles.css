@@ -210,8 +210,16 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   color: #ffb46b;
   border-bottom: 1px solid #6b4224;
 }
-e: 13px;
-  background: #4a2c1a;
-  color: #ffb46b;
-  border-bottom: 1px solid #6b4224;
+
+/* 弹窗:Providers 页新增/编辑用。遮罩点击关闭,内容卡沿用面板色。 */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(0,0,0,0.55);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 10vh 16px 16px; overflow-y: auto;
+}
+.modal-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px; width: 520px; max-width: 100%;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
 }

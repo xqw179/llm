@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Fragment } from 'react';
+import { useState, useEffect, Fragment } from 'react';
 import { api } from '../api.js';
 import {
   PROVIDER_TYPES, plannedCreates, idForType, stripTypeSuffix,
@@ -50,7 +50,8 @@ export default function ProvidersPage() {
   const [addTypeForm, setAddTypeForm] = useState({ id: '', type: '', base: '', autoId: '' });
   const [grouped, setGrouped] = useState(() => localStorage.getItem('llgw_group_providers') === '1');
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
-  const formRef = useRef(null);
+  // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
+  const [formOpen, setFormOpen] = useState(false);
 
   async function fetchBalance(id) {
     setBalance((prev) => ({ ...prev, [id]: { loading: true, data: prev[id]?.data, error: null } }));
@@ -104,15 +105,29 @@ export default function ProvidersPage() {
     setAddTypeFor(null);
     setEditingId(p.id);
     setForm({ ...p, api_key: '' }); // api_key 留空表示不修改
-    // 表单在列表下方，编辑顶部的行后要主动滚过去，不然用户找不到去哪了
-    requestAnimationFrame(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    setFormOpen(true);
   }
 
   function cancelEdit() {
     setEditingId(null);
     setForm(EMPTY_FORM);
     setSelectedTypes(['openai-chat']);
+    setFormOpen(false);
   }
+
+  function openAdd() {
+    cancelEdit();
+    setError('');
+    setFormOpen(true);
+  }
+
+  // 弹窗打开时 Esc 关闭
+  useEffect(() => {
+    if (!formOpen) return;
+    const onKey = (e) => { if (e.key === 'Escape') cancelEdit(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [formOpen]);
 
   async function submit(e) {
     e.preventDefault();
@@ -290,7 +305,10 @@ export default function ProvidersPage() {
     <div className="providers-page">
       <div className="row between">
         <h2>Providers</h2>
-        <button className="btn secondary" onClick={toggleGrouped}>{grouped ? '取消类型分组' : '按类型分组'}</button>
+        <div className="row">
+          <button className="btn secondary" onClick={toggleGrouped}>{grouped ? '取消类型分组' : '按类型分组'}</button>
+          <button className="btn" onClick={openAdd}>+ 新增 provider</button>
+        </div>
       </div>
       <p className="providers-hint">
         同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
@@ -407,14 +425,17 @@ export default function ProvidersPage() {
               </Fragment>
             ))}
             {providers.length === 0 && (
-              <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>暂无 provider，先在下方添加一个</td></tr>
+              <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>暂无 provider，点右上角「+ 新增 provider」</td></tr>
             )}
           </tbody>
         </table>
       </div>
 
-      <div className="card" ref={formRef} style={{ scrollMarginTop: 12 }}>
-        <h3 style={{ marginTop: 0 }}>{editingId ? `编辑 provider: ${editingId}` : '新增 provider'}</h3>
+      {formOpen && (
+        <div className="modal-backdrop" onClick={cancelEdit}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>{editingId ? `编辑 provider: ${editingId}` : '新增 provider'}</h3>
+            {error && <div className="alert err">{error}</div>}
         <form onSubmit={submit}>
           {!editingId && <div className="form-grid">
             <label>ID</label>
@@ -485,10 +506,12 @@ export default function ProvidersPage() {
           </div>
           <div className="row">
             <button className="btn" type="submit" disabled={!canSubmit}>{editingId ? '保存修改' : '添加'}</button>
-            {editingId && <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>}
+            <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>
           </div>
         </form>
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
