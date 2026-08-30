@@ -59,7 +59,9 @@ export default function ProvidersPage() {
   // 切换类型就跟着重派生，改过就不再覆盖。
   const [addTypeFor, setAddTypeFor] = useState(null);
   const [addTypeForm, setAddTypeForm] = useState({ id: '', type: '', base: '', autoId: '' });
-  const [grouped, setGrouped] = useState(() => localStorage.getItem('llgw_group_providers') === '1');
+  // 列表视图：none / type / site。老版本只存过 '1'（按类型），进来时迁移。
+  // 「按站点」与 Models 页两步挂载是同一套站点概念，能一眼看出哪个站缺哪种协议。
+  const [view, setView] = useState(() => (localStorage.getItem('llgw_group_providers') === '1' ? 'type' : 'none'));
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
   // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
   const [formOpen, setFormOpen] = useState(false);
@@ -296,6 +298,10 @@ export default function ProvidersPage() {
     const missing = missingTypes(g);
     for (const m of g.members) missingById[m.id] = missing;
   }
+  const siteById = {};
+  for (const g of siteGroups) {
+    for (const m of g.members) siteById[m.id] = g;
+  }
 
   // 新增模式的创建计划与 id 冲突检测（实时预览、冲突即禁提交）
   const planned = editingId ? [] : plannedCreates(form.id, selectedTypes);
@@ -306,15 +312,14 @@ export default function ProvidersPage() {
   const canSubmit = editingId ? !loading && !urlInvalid
     : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid;
 
-  const displayProviders = grouped
-    ? [...providers].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
-    : providers;
-  function toggleGrouped() {
-    setGrouped((value) => {
-      const next = !value;
-      localStorage.setItem('llgw_group_providers', next ? '1' : '0');
-      return next;
-    });
+  const displayProviders = view === 'none' ? providers
+    : view === 'type'
+      ? [...providers].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
+      : siteGroups.flatMap((g) => g.members);
+
+  function changeView(next) {
+    setView(next);
+    localStorage.setItem('llgw_group_providers', next === 'none' ? '0' : next);
   }
 
   return (
@@ -322,7 +327,11 @@ export default function ProvidersPage() {
       <div className="row between">
         <h2>Providers</h2>
         <div className="row">
-          <button className="btn secondary" onClick={toggleGrouped}>{grouped ? '取消类型分组' : '按类型分组'}</button>
+          <select value={view} onChange={(e) => changeView(e.target.value)} title="列表分组方式">
+            <option value="none">不分组</option>
+            <option value="type">按类型分组</option>
+            <option value="site">按站点分组</option>
+          </select>
           <button className="btn" onClick={openAdd}>+ 新增 provider</button>
         </div>
       </div>
@@ -338,8 +347,13 @@ export default function ProvidersPage() {
           <tbody>
             {displayProviders.map((p, index) => (
               <Fragment key={p.id}>
-                {grouped && (index === 0 || displayProviders[index - 1].type !== p.type) && (
+                {view === 'type' && (index === 0 || displayProviders[index - 1].type !== p.type) && (
                   <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={5}>{p.type}</th></tr>
+                )}
+                {view === 'site' && (index === 0 || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key) && (
+                  <tr className="provider-group-row provider-group-row--site">
+                    <th colSpan={5}>{siteById[p.id].name} · {siteById[p.id].members.length} 个条目</th>
+                  </tr>
                 )}
                 <tr>
                   <td>

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api.js';
+import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 
 // 合并原 Health / Logs 两页：上半健康表，下半增量日志流。
@@ -175,7 +176,10 @@ export default function ObservePage() {
                 <td>{e.last_error || '-'}</td>
                 <td className="cooldown-left">{cooldownLeft(e)}</td>
                 <td>{e.last_success_at ? new Date(e.last_success_at).toLocaleTimeString() : '-'}</td>
-                <td><button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button></td>
+                <td>
+                  <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
+                  <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
+                </td>
               </tr>
             ))}
             {health.length === 0 && (
@@ -214,7 +218,16 @@ export default function ObservePage() {
               <span className="meta">{new Date(log.at).toLocaleTimeString()} · {log.duration_ms}ms</span>
             </div>
             {expanded === log.seq && (
-              <pre>{JSON.stringify(log, null, 2)}</pre>
+              <div>
+                {log.model && (
+                  <div style={{ margin: '6px 0' }}>
+                    <button className="btn secondary" onClick={() => goTest(log.model)}>
+                      去测试控制台复现（{log.model}{log.provider_id ? ` → ${log.provider_id}` : ''}）
+                    </button>
+                  </div>
+                )}
+                <pre>{JSON.stringify(log, null, 2)}</pre>
+              </div>
             )}
           </div>
         ))}

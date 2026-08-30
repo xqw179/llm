@@ -12,10 +12,14 @@ export default function TestConsolePage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    // 跨页跳转（观测页/路由页「测试」按钮）带来的预选模型优先于默认第一个
+    const prefill = sessionStorage.getItem('llgw_test_prefill');
+    if (prefill) sessionStorage.removeItem('llgw_test_prefill');
     api.listRoutes().then((r) => {
       const ids = Object.keys(r);
       setModels(ids);
-      if (ids.length > 0) setModel(ids[0]);
+      if (prefill && ids.includes(prefill)) setModel(prefill);
+      else if (ids.length > 0) setModel(ids[0]);
     }).catch(() => {});
   }, []);
 

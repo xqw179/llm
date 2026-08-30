@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api.js';
 import { groupProviders } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
+import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
@@ -395,9 +396,10 @@ export default function RoutesPage() {
                 <span className={`chevron ${isOpen ? 'open' : ''}`}>▶</span>{' '}
                 <span className="model-name">{model}</span>
                 <span className="model-meta">{list.length} provider{list.length !== 1 ? 's' : ''} · {enabledCount} 启用</span>
-                <span className="route-health-summary">
-                  {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}`}><span className={`dot ${h.className}`} /> {r.provider_id}</span>; })}
-                </span>
+              <span className="route-health-summary">
+                {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}`}><span className={`dot ${h.className}`} /> {r.provider_id}</span>; })}
+              </span>
+              <button className="icon-btn" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); goTest(model); }}>测</button>
               </span>
               <button className="icon-btn danger" title="删除此模型" onClick={(e) => removeModel(model, e)}>✕</button>
             </div>

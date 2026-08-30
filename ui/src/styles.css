@@ -171,6 +171,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-group-row--openai-chat { --group-color: #45d6b0; }
 .provider-group-row--openai-responses { --group-color: #c09af2; }
 .provider-group-row--anthropic-messages { --group-color: #f0b45d; }
+.provider-group-row--site { --group-color: var(--muted); }
 
 /* 类型徽章:Providers 表行内显示协议类型,配色与分组标题一致 */
 .type-chip { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 11px; white-space: nowrap; }
