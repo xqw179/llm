@@ -229,3 +229,27 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   padding: 16px; width: 520px; max-width: 100%;
   box-shadow: 0 8px 32px rgba(0,0,0,0.4);
 }
+
+/* 全局 toast:右上角固定,ok 类自动消失,err 类常驻到手动关 */
+.toast-stack {
+  position: fixed; top: 14px; right: 14px; z-index: 200;
+  display: flex; flex-direction: column; gap: 8px; max-width: 420px;
+}
+.toast {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border-radius: 8px; font-size: 13px;
+  background: var(--panel); border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+}
+.toast.ok { border-color: rgba(53,195,122,0.4); }
+.toast.err { border-color: rgba(239,90,90,0.5); }
+.toast-msg { flex: 1; word-break: break-all; }
+.toast-action {
+  border: none; background: none; color: var(--text); cursor: pointer;
+  font-size: 13px; text-decoration: underline; padding: 2px 4px;
+}
+.toast-close {
+  border: none; background: none; color: var(--muted); cursor: pointer;
+  font-size: 12px; padding: 2px 4px;
+}
+.toast-close:hover { color: var(--text); }

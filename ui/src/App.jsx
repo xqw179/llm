@@ -6,6 +6,8 @@ import ObservePage from './pages/ObservePage.jsx';
 import TestConsolePage from './pages/TestConsolePage.jsx';
 import FreeRadarPage from './pages/FreeRadarPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
+import ToastHost from './toast.jsx';
+import { toast } from './toast.jsx';
 
 const PAGES = [
   { id: 'providers', label: 'Providers' },
@@ -52,6 +54,7 @@ export default function App() {
           provider 的真实 API key。请编辑 config/providers.json 修改 gateway.local_api_key 后重启网关。
         </div>
       )}
+      <ToastHost />
       <div className="app">
         <aside className="sidebar">
         <h1>Local LLM Gateway</h1>
@@ -81,7 +84,11 @@ export default function App() {
             />
             <CopyButton text={keyInput} title="复制本地网关 Key" />
           </div>
-          <button className="btn secondary" style={{ width: '100%' }} onClick={() => setLocalKey(keyInput)}>
+          <button
+            className="btn secondary"
+            style={{ width: '100%' }}
+            onClick={() => { setLocalKey(keyInput); toast.ok('本地网关 Key 已保存'); }}
+          >
             保存
           </button>
         </div>

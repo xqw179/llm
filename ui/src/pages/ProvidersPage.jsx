@@ -1,12 +1,23 @@
-import { useState, useEffect, Fragment } from 'react';
+import { useState, useEffect, useRef, Fragment } from 'react';
 import { api } from '../api.js';
 import {
   PROVIDER_TYPES, plannedCreates, idForType, stripTypeSuffix,
   groupProviders, missingTypes,
 } from '../providerGroups.js';
+import { toast } from '../toast.jsx';
 import CopyButton from '../components/CopyButton.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true };
+
+// 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
+function isHttpUrl(s) {
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 // 判断脱敏后的显示值是不是"填你的 xxx key"这类占位符，而不是真实凭据。
 // 不能只看是否包含 "..."：maskKey() 对任何长度超过 8 的字符串都会生成
@@ -38,8 +49,8 @@ export default function ProvidersPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedTypes, setSelectedTypes] = useState(['openai-chat']);
   const [editingId, setEditingId] = useState(null);
+  // error 只服务弹窗内的表单校验/提交失败；行级操作的成败走全局 toast
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState(null);
   const [dupForm, setDupForm] = useState({ id: '', type: '', api_key: '' });
@@ -52,6 +63,7 @@ export default function ProvidersPage() {
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
   // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
   const [formOpen, setFormOpen] = useState(false);
+  const firstFieldRef = useRef(null);
 
   async function fetchBalance(id) {
     setBalance((prev) => ({ ...prev, [id]: { loading: true, data: prev[id]?.data, error: null } }));
@@ -80,21 +92,17 @@ export default function ProvidersPage() {
         document.body.removeChild(textarea);
         if (!copied) throw new Error('复制 API Key 失败');
       }
-      setError('');
-      setNotice(`已复制 ${id} 的 API Key`);
+      toast.ok(`已复制 ${id} 的 API Key`);
     } catch (e) {
-      setNotice('');
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
   async function reload() {
     try {
       setProviders(await api.listProviders());
-      setError('');
-      setNotice('');
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -129,16 +137,24 @@ export default function ProvidersPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [formOpen]);
 
+  // 弹窗打开时把焦点放进第一个输入框（新增是 ID，编辑是名称），省一次点击
+  useEffect(() => {
+    if (!formOpen) return;
+    const t = requestAnimationFrame(() => firstFieldRef.current?.focus());
+    return () => cancelAnimationFrame(t);
+  }, [formOpen]);
+
   async function submit(e) {
     e.preventDefault();
     setLoading(true);
     setError('');
-    setNotice('');
     try {
       if (editingId) {
+        const savedId = editingId;
         await api.updateProvider(editingId, form);
         cancelEdit();
         await reload();
+        toast.ok(`已保存 ${savedId}`);
         return;
       }
       // 多选类型批量创建：按勾选顺序串行建，中途失败的类型留在勾选集里供重试，
@@ -158,7 +174,7 @@ export default function ProvidersPage() {
         const done = `已创建：${created.map((c) => c.id).join('、')}`;
         cancelEdit();
         await reload();
-        setNotice(done); // reload 会清空提示，成功文案要在它之后再写
+        toast.ok(done); // 成功提示走全局 toast，自动消失
       } else {
         setSelectedTypes(failed.map((f) => f.type));
         const okText = created.length ? `已建 ${created.map((c) => c.id).join('、')}；` : '';
@@ -179,7 +195,7 @@ export default function ProvidersPage() {
       await api.deleteProvider(id);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -188,7 +204,7 @@ export default function ProvidersPage() {
       await api.updateProvider(p.id, { enabled: !p.enabled });
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -235,15 +251,14 @@ export default function ProvidersPage() {
 
   async function submitAddType(e) {
     e.preventDefault();
-    setError('');
     try {
       await api.duplicateProvider(addTypeFor, { id: addTypeForm.id.trim(), type: addTypeForm.type });
       const done = `已添加：${addTypeForm.id.trim()}`;
       cancelAddType();
       await reload();
-      setNotice(done); // reload 会清空提示，成功文案要在它之后再写
+      toast.ok(done);
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -259,7 +274,6 @@ export default function ProvidersPage() {
 
   async function submitDuplicate(e) {
     e.preventDefault();
-    setError('');
     try {
       // base_url / api_key 由后端直接从原 provider 复制，全程不经过浏览器；
       // 前端只需要传新 id、（可选）新 type 和（可选）覆盖用的新 api_key。
@@ -271,7 +285,7 @@ export default function ProvidersPage() {
       cancelDuplicate();
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -287,8 +301,10 @@ export default function ProvidersPage() {
   const planned = editingId ? [] : plannedCreates(form.id, selectedTypes);
   const existingIds = new Set(providers.map((p) => p.id));
   const conflicts = planned.filter((c) => existingIds.has(c.id));
-  const canSubmit = editingId ? !loading
-    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0;
+  // base_url 实时校验（与后端 PUT 同规则），非法时禁提交并标红
+  const urlInvalid = form.base_url.trim() !== '' && !isHttpUrl(form.base_url.trim());
+  const canSubmit = editingId ? !loading && !urlInvalid
+    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid;
 
   const displayProviders = grouped
     ? [...providers].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
@@ -313,8 +329,6 @@ export default function ProvidersPage() {
       <p className="providers-hint">
         同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
       </p>
-      {error && <div className="alert err">{error}</div>}
-      {notice && <div className="alert ok">{notice}</div>}
 
       <div className="card providers-card">
         <table>
@@ -445,6 +459,7 @@ export default function ProvidersPage() {
           {!editingId && <div className="form-grid">
             <label>ID</label>
             <input
+              ref={firstFieldRef}
               value={form.id}
               onChange={(e) => setForm({ ...form, id: e.target.value })}
               placeholder="merge / xiaoshuiguan / zai-official"
@@ -453,7 +468,12 @@ export default function ProvidersPage() {
           </div>}
           <div className="form-grid">
             <label>名称</label>
-            <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="展示用名称" />
+            <input
+              ref={editingId ? firstFieldRef : undefined}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="展示用名称"
+            />
           </div>
           {!editingId && <div className="form-grid">
             <label>类型</label>
@@ -497,6 +517,12 @@ export default function ProvidersPage() {
               required
             />
           </div>
+          {urlInvalid && (
+            <div className="form-grid">
+              <label></label>
+              <span style={{ fontSize: 12, color: 'var(--danger)' }}>Base URL 需是合法的 http/https 地址</span>
+            </div>
+          )}
           {!editingId && <div className="form-grid">
             <label>API Key</label>
             <input

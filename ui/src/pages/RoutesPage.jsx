@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api.js';
 import { groupProviders } from '../providerGroups.js';
+import { toast } from '../toast.jsx';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
@@ -11,7 +12,6 @@ export default function RoutesPage() {
   const [routes, setRoutes] = useState({});
   const [providers, setProviders] = useState([]);
   const [newModel, setNewModel] = useState('');
-  const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(() => new Set());
   const [health, setHealth] = useState([]);
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
@@ -34,9 +34,8 @@ export default function RoutesPage() {
       const [r, p] = await Promise.all([api.listRoutes(), api.listProviders()]);
       setRoutes(r);
       setProviders(p);
-      setError('');
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -55,14 +54,14 @@ export default function RoutesPage() {
     e.preventDefault();
     const model = newModel.trim();
     if (!model) return;
-    if (routes[model]) { setError(`模型 "${model}" 已存在`); return; }
+    if (routes[model]) { toast.err(`模型 "${model}" 已存在`); return; }
     try {
       await api.setRoute(model, []);
       setNewModel('');
       setExpanded((prev) => new Set(prev).add(model));
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -73,7 +72,7 @@ export default function RoutesPage() {
       await api.deleteRoute(model);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -86,7 +85,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -96,7 +95,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -110,7 +109,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -122,7 +121,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -152,10 +151,9 @@ export default function RoutesPage() {
   function startScan() {
     const targets = providers.filter((p) => p.enabled && p.api_key);
     if (targets.length === 0) {
-      setError('没有可扫描的 provider：需要「启用」且配置了 api_key');
+      toast.err('没有可扫描的 provider：需要「启用」且配置了 api_key');
       return;
     }
-    setError('');
     setScanning(true);
     scanCache.providersKey = targets.map((p) => p.id).sort().join(',');
     scanCache.at = Date.now();
@@ -186,7 +184,6 @@ export default function RoutesPage() {
   //   没注册过的模型 -> addable（点标签创建路由并挂上全部支持站）
   async function attachMissing(model, missing) {
     if (!confirm(`把 ${missing.join(', ')} 追加进 "${model}" 的优先级末尾？`)) return;
-    setError('');
     try {
       let list = [...(routes[model] || [])];
       for (const pid of missing) {
@@ -196,18 +193,17 @@ export default function RoutesPage() {
       }
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
   async function registerModel(model, supporters) {
     if (!confirm(`创建路由 "${model}" 并挂上 ${supporters.join(', ')}？个别 id 可能是 embedding/绘图类、不能对话，建好后建议在测试控制台验证。`)) return;
-    setError('');
     try {
       await api.setRoute(model, supporters.map((pid, i) => ({ provider_id: pid, priority: i + 1, enabled: true })));
       await reload();
     } catch (e) {
-      setError(e.message);
+      toast.err(e.message);
     }
   }
 
@@ -252,7 +248,6 @@ export default function RoutesPage() {
       <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: -4 }}>
         同一个模型 ID 可配置多个 provider，按优先级依次尝试，失败自动降级到下一个。点模型名展开/收起。
       </p>
-      {error && <div className="alert err">{error}</div>}
 
       <div className="card compact">
         <div className="row between">
@@ -407,9 +402,15 @@ export default function RoutesPage() {
                   <div style={{ color: 'var(--muted)', fontSize: 12, padding: '4px 0' }}>还没有配置任何 provider</div>
                 )}
                 {(() => {
-                  // 未挂载条目按站点分组：先选站点，再选该站内未挂载的类型
+                  // 未挂载条目按站点分组：先选站点，再选该站内未挂载的类型。
+                  // 没有可挂内容时给出明确空态，不能让控件凭空消失（看起来像坏了）。
+                  if (providers.length === 0) {
+                    return <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 6 }}>还没有 provider，先去 Providers 页添加</div>;
+                  }
                   const groups = groupProviders(unusedProviders);
-                  if (groups.length === 0) return null;
+                  if (groups.length === 0) {
+                    return <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 6 }}>该模型已挂载全部站点</div>;
+                  }
                   const chosenKey = picker[model] || '';
                   const chosen = groups.find((g) => g.key === chosenKey);
                   return (
