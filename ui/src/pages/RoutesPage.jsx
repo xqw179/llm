@@ -1,13 +1,19 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api.js';
-import { groupProviders } from '../providerGroups.js';
+import { groupProviders, credentialLabelOf } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
 // Routing 页来回切换时上次的扫描结果不丢。
-const scanCache = { providersKey: '', at: 0, byId: {} };
+const scanCache = { signature: '', at: 0, byId: {} };
+
+function providerSignature(items) {
+  return items.map((item) => [
+    item.id, item.type, item.base_url, item.api_key, item.api_key_fingerprint, item.enabled ? 1 : 0,
+  ].join(':')).sort().join('|');
+}
 
 export default function RoutesPage() {
   const [routes, setRoutes] = useState({});
@@ -18,11 +24,15 @@ export default function RoutesPage() {
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
   const [scanById, setScanById] = useState(() => ({ ...scanCache.byId }));
   const [scanning, setScanning] = useState(false);
-  // 「可添加的新模型」搜索框
+  const scanRun = useRef(0);
+  // 模型列表与扫描结果各自独立筛选，避免把已注册模型隐藏后误以为未注册。
+  const [modelFilter, setModelFilter] = useState('');
   const [addableFilter, setAddableFilter] = useState('');
   // 挂载 provider 的两步选择器：{ [model]: 已选站点分组键 }。先选站点，
   // 站点有多个可挂类型时才需要第二步选类型；只有一个可挂项时选完站点直接挂。
   const [picker, setPicker] = useState({});
+  // 上游模型行内编辑：{ [`${model}::${providerId}`]: 输入框当前值 }，null 表示未在编辑。
+  const [upstreamEdit, setUpstreamEdit] = useState({});
 
   const reloadHealth = useCallback(async () => {
     try { setHealth(await api.health()); } catch { /* 主配置仍可用时不阻断路由页 */ }
@@ -35,6 +45,18 @@ export default function RoutesPage() {
       const [r, p] = await Promise.all([api.listRoutes(), api.listProviders()]);
       setRoutes(r);
       setProviders(p);
+      const signature = providerSignature(p.filter((item) => item.enabled));
+      if (scanCache.signature !== signature) {
+        const hadScan = scanCache.at > 0;
+        scanCache.signature = signature;
+        if (hadScan) {
+          scanRun.current += 1;
+          scanCache.at = 0;
+          scanCache.byId = {};
+          setScanById({});
+          setScanning(false);
+        }
+      }
     } catch (e) {
       toast.err(e.message);
     }
@@ -150,6 +172,25 @@ export default function RoutesPage() {
     }
   }
 
+  // 保存路由条目的上游模型名：空串 = 清除 upstream_model（恢复默认同网关 ID）。
+  // 后端 PUT 会按条目整体重写，这里必须显式带上其它字段，只展开原条目不够。
+  async function saveUpstreamModel(model, providerId, raw) {
+    const value = raw.trim();
+    const next = (routes[model] || []).map((r) => {
+      if (r.provider_id !== providerId) return { ...r };
+      const { upstream_model: _drop, ...rest } = r;
+      return value ? { ...rest, upstream_model: value } : rest;
+    });
+    try {
+      await api.setRoute(model, next);
+      setUpstreamEdit((prev) => ({ ...prev, [`${model}::${providerId}`]: null }));
+      await reload();
+      toast.ok(value ? `已设 ${providerId} 上游模型 → ${value}` : `已恢复 ${providerId} 使用网关模型 ID`);
+    } catch (e) {
+      toast.err(e.message);
+    }
+  }
+
   function provider(id) {
     return providers.find((x) => x.id === id);
   }
@@ -174,31 +215,35 @@ export default function RoutesPage() {
 
   // ---- 全站扫描（按钮触发，不自动）：并行拉每个启用 provider 的真实模型列表 ----
   function startScan() {
-    const targets = providers.filter((p) => p.enabled && p.api_key);
+    const targets = providers.filter((p) => p.enabled);
     if (targets.length === 0) {
-      toast.err('没有可扫描的 provider：需要「启用」且配置了 api_key');
+      toast.err('没有可扫描的 provider：请先启用至少一个 provider');
       return;
     }
+    const run = ++scanRun.current;
     setScanning(true);
-    scanCache.providersKey = targets.map((p) => p.id).sort().join(',');
+    scanCache.signature = providerSignature(targets);
     scanCache.at = Date.now();
-    scanCache.byId = {};
-    setScanById({});
+    scanCache.byId = Object.fromEntries(targets.map((p) => [p.id, { status: 'loading' }]));
+    setScanById({ ...scanCache.byId });
     let pending = targets.length;
     for (const p of targets) {
       api.providerModels(p.id)
         .then((d) => {
-          scanCache.byId[p.id] = { status: 'ok', models: d.models };
-          setScanById((prev) => ({ ...prev, [p.id]: { status: 'ok', models: d.models } }));
+          if (run !== scanRun.current) return;
+          const models = [...new Set(d.models || [])];
+          scanCache.byId[p.id] = { status: 'ok', models };
+          setScanById((prev) => ({ ...prev, [p.id]: { status: 'ok', models } }));
         })
         .catch((e) => {
+          if (run !== scanRun.current) return;
           const msg = e.body?.error?.message || e.message || '获取不到';
           scanCache.byId[p.id] = { status: 'fail', error: msg };
           setScanById((prev) => ({ ...prev, [p.id]: { status: 'fail', error: msg } }));
         })
         .finally(() => {
           pending -= 1;
-          if (pending <= 0) setScanning(false);
+          if (run === scanRun.current && pending <= 0) setScanning(false);
         });
     }
   }
@@ -232,7 +277,9 @@ export default function RoutesPage() {
     }
   }
 
-  const models = Object.keys(routes);
+  const allModels = Object.keys(routes).sort((a, b) => a.localeCompare(b));
+  const modelKeyword = modelFilter.trim().toLowerCase();
+  const models = allModels.filter((model) => !modelKeyword || model.toLowerCase().includes(modelKeyword));
   const healthMap = new Map(health.map((e) => [`${e.provider_id}::${e.model}`, e]));
   function healthInfo(model, providerId) {
     const e = healthMap.get(`${providerId}::${model}`);
@@ -240,6 +287,12 @@ export default function RoutesPage() {
     if (e.available) return { className: 'ok', label: '可用' };
     const seconds = Math.max(0, Math.ceil((e.cooldown_until - Date.now()) / 1000));
     return { className: 'cooling', label: `冷却 ${seconds}s` };
+  }
+
+  function healthSummary(model, list) {
+    const summary = { ok: 0, cooling: 0, unknown: 0 };
+    for (const route of list) summary[healthInfo(model, route.provider_id).className] += 1;
+    return summary;
   }
 
   // 扫描结果派生分类：见上面 startScan 后的注释
@@ -270,13 +323,13 @@ export default function RoutesPage() {
   return (
     <div>
       <h2>Models / Routing</h2>
-      <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: -4 }}>
+      <p className="page-hint">
         同一个模型 ID 可配置多个 provider，按优先级依次尝试，失败自动降级到下一个。点模型名展开/收起。
       </p>
 
-      <div className="card compact">
-        <div className="row between">
-          <span style={{ fontSize: 13, fontWeight: 600 }}>全站可用模型</span>
+      <div className="card compact scan-card">
+        <div className="row between scan-card-header">
+          <strong>全站可用模型</strong>
           <div className="row">
             {!scanning && scanCache.at > 0 && (
               <span className="observe-hint">上次扫描 {new Date(scanCache.at).toLocaleTimeString()}</span>
@@ -292,8 +345,7 @@ export default function RoutesPage() {
             {providers.map((p) => {
               const s = scanById[p.id];
               if (!p.enabled) return <span key={p.id} className="badge muted" title="未启用，不参与扫描">{p.id} · 未启用</span>;
-              if (!p.api_key) return <span key={p.id} className="badge muted" title="没有配置 api_key，无法探测">{p.id} · 无 key</span>;
-              if (!s) return <span key={p.id} className="badge muted">{p.id} · 待扫</span>;
+              if (!s) return <span key={p.id} className="badge muted">{p.id} · {p.api_key ? '待扫' : '匿名待扫'}</span>;
               if (s.status === 'loading') return <span key={p.id} className="badge warn">{p.id} · 拉取中…</span>;
               if (s.status === 'fail') return <span key={p.id} className="badge err" title={s.error}>{p.id} · 获取不到</span>;
               return <span key={p.id} className="badge ok" title={`${s.models.length} 个可用模型`}>{p.id} · {s.models.length} 个</span>;
@@ -303,8 +355,8 @@ export default function RoutesPage() {
 
         {/* 分类一：已注册路由 + 多站支持 + 有缺漏 -> 点标签补挂缺失的站 */}
         {patchable.length > 0 && (
-          <div style={{ marginTop: 10 }}>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 4 }}>
+          <div className="scan-section">
+            <div className="scan-section-title">
               共有模型有缺挂（已注册、但下面这些站支持却没挂上），点标签补进优先级末尾：
             </div>
             <div className="model-chips chips-scroll">
@@ -322,27 +374,27 @@ export default function RoutesPage() {
           </div>
         )}
         {covered.length > 0 && (
-          <div className="observe-hint" style={{ marginTop: 6 }}>
+          <div className="observe-hint scan-covered">
             另有 {covered.length} 个多站支持的模型已完整覆盖（{covered.slice(0, 5).join('、')}{covered.length > 5 ? ' …' : ''}）
           </div>
         )}
 
         {/* 分类二：上游有、但还没注册任何路由 -> 点标签创建并挂上全部支持站 */}
         {addable.length > 0 && (
-          <div style={{ marginTop: 10 }}>
-            <div className="row between" style={{ marginBottom: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+          <div className="scan-section">
+            <div className="row between scan-section-title">
+              <span>
                 可添加的新模型（上游有、还没注册路由，按支持的站点数排序），点标签一键创建：
               </span>
               <input
                 placeholder="搜索模型 id…"
                 value={addableFilter}
                 onChange={(e) => setAddableFilter(e.target.value)}
-                style={{ width: 170, fontSize: 12, padding: '3px 8px' }}
+                className="addable-filter"
               />
             </div>
             {kw && (
-              <div className="observe-hint" style={{ marginBottom: 4 }}>
+              <div className="observe-hint scan-match-count">
                 匹配 {visibleAddable.length} / {addable.length} 个
               </div>
             )}
@@ -365,22 +417,31 @@ export default function RoutesPage() {
         )}
 
         {!scanning && Object.keys(scanById).length === 0 && (
-          <div className="observe-hint" style={{ marginTop: 6 }}>
-            点「扫描全部站点」用各家真实 key 拉取可用模型列表（获取不到的会标注原因）
+          <div className="observe-hint scan-hint">
+            点「扫描全部站点」用各家真实 Key 拉取可用模型列表；匿名 provider 也会参与扫描。
           </div>
         )}
       </div>
 
-      <div className="card compact">
-        <form className="row" onSubmit={addModel}>
+      <div className="card compact model-toolbar">
+        <form className="row model-create-form" onSubmit={addModel}>
           <input
             placeholder="新增模型 ID，例如 glm-5.3"
             value={newModel}
             onChange={(e) => setNewModel(e.target.value)}
-            style={{ flex: 1 }}
           />
-          <button className="btn" type="submit">新增</button>
+          <button className="btn" type="submit">新增模型</button>
         </form>
+        <div className="model-filter-row">
+          <input
+            aria-label="搜索已注册模型"
+            className="model-filter"
+            placeholder="搜索模型 ID…"
+            value={modelFilter}
+            onChange={(e) => setModelFilter(e.target.value)}
+          />
+          <span className="observe-hint">显示 {models.length} / {Object.keys(routes).length} 个模型</span>
+        </div>
       </div>
 
       {models.map((model) => {
@@ -388,35 +449,77 @@ export default function RoutesPage() {
         const unusedProviders = providers.filter((p) => !list.some((r) => r.provider_id === p.id));
         const isOpen = expanded.has(model);
         const enabledCount = list.filter((r) => r.enabled).length;
+        const summary = healthSummary(model, list);
 
         return (
-          <div className="card compact" key={model}>
-            <div className="model-header" onClick={() => toggleExpanded(model)}>
-              <span>
+          <div className="card compact model-card" key={model}>
+            <div className="model-header">
+              <div
+                className="model-heading"
+                role="button"
+                tabIndex={0}
+                aria-expanded={isOpen}
+                onClick={() => toggleExpanded(model)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(model); } }}
+              >
                 <span className={`chevron ${isOpen ? 'open' : ''}`}>▶</span>{' '}
                 <span className="model-name">{model}</span>
-                <span className="model-meta">{list.length} provider{list.length !== 1 ? 's' : ''} · {enabledCount} 启用</span>
-              <span className="route-health-summary">
-                {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}`}><span className={`dot ${h.className}`} /> {r.provider_id}</span>; })}
-              </span>
-              <button className="icon-btn" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); goTest(model); }}>测</button>
-              </span>
-              <button className="icon-btn danger" title="删除此模型" onClick={(e) => removeModel(model, e)}>✕</button>
+                <span className="model-meta">{list.length} 条路由 · {enabledCount} 启用</span>
+                <span className="model-health-counts">
+                  {summary.ok > 0 && <span className="health-count ok">{summary.ok} 可用</span>}
+                  {summary.cooling > 0 && <span className="health-count cooling">{summary.cooling} 冷却</span>}
+                  {summary.unknown > 0 && <span className="health-count unknown">{summary.unknown} 未测试</span>}
+                </span>
+              </div>
+              <div className="model-actions">
+                <button className="icon-btn" type="button" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); goTest(model); }}>测</button>
+                <button className="icon-btn danger" type="button" title="删除此模型" onClick={(e) => removeModel(model, e)}>✕</button>
+              </div>
+            </div>
+            <div className="route-health-summary">
+              {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}`}><span className={`dot ${h.className}`} /> {r.provider_id}</span>; })}
             </div>
 
             {isOpen && (
-              <div style={{ marginTop: 8 }}>
+              <div className="route-details">
                 {list.map((r, i) => {
                   const p = provider(r.provider_id);
+                  const editKey = `${model}::${r.provider_id}`;
+                  const editing = upstreamEdit[editKey] != null;
                   return (
-                    <div className="provider-row" key={r.provider_id}>
-                      <span className="priority">{r.priority}</span>
+                    <div className={`provider-row${p ? '' : ' provider-row-missing'}`} key={r.provider_id}>
+                      <span className="priority">P{r.priority}</span>
                       <span className="pname">
-                        {p ? p.name : r.provider_id}
-                        {p && <span className="ptype"> · {p.type}</span>}
+                        <span className="route-provider-title">{p ? p.name : 'Provider 已删除'}</span>
+                        <span className="route-provider-id">{r.provider_id}</span>
+                        {p && <span className="ptype">{p.type} · {credentialLabelOf(p)}</span>}
                       </span>
+                      {editing ? (
+                        <input
+                          className="upstream-model-edit"
+                          autoFocus
+                          value={upstreamEdit[editKey]}
+                          placeholder={`上游模型名，留空=同 ${model}`}
+                          title="Enter 保存，Esc 取消"
+                          onChange={(e) => setUpstreamEdit((prev) => ({ ...prev, [editKey]: e.target.value }))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') { e.preventDefault(); saveUpstreamModel(model, r.provider_id, upstreamEdit[editKey]); }
+                            if (e.key === 'Escape') setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }));
+                          }}
+                          onBlur={() => setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }))}
+                        />
+                      ) : (
+                        <button
+                          className="upstream-model-chip"
+                          type="button"
+                          title={`发往该 provider 的上游模型名，点击编辑${r.upstream_model ? '' : '（当前与网关模型 ID 相同）'}`}
+                          onClick={() => setUpstreamEdit((prev) => ({ ...prev, [editKey]: r.upstream_model || '' }))}
+                        >
+                          {r.upstream_model ? <>→ <code>{r.upstream_model}</code></> : <span className="upstream-model-default">同模型 ID</span>}
+                        </button>
+                      )}
                       <span className={`badge ${r.enabled ? 'ok' : 'muted'}`}>{r.enabled ? '启用' : '禁用'}</span>
-                      {(() => { const h = healthInfo(model, r.provider_id); return <span className="route-health" title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
+                      {(() => { const h = healthInfo(model, r.provider_id); return <span className={`route-health route-health-${h.className}`} title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
                       <button className="icon-btn" title="上移" disabled={i === 0} onClick={() => move(model, i, -1)}>↑</button>
                       <button className="icon-btn" title="下移" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>↓</button>
                       <button className="icon-btn" title={r.enabled ? '禁用' : '启用'} onClick={() => toggleRouteEnabled(model, r.provider_id)}>{r.enabled ? '⏸' : '▶'}</button>
@@ -425,25 +528,24 @@ export default function RoutesPage() {
                   );
                 })}
                 {list.length === 0 && (
-                  <div style={{ color: 'var(--muted)', fontSize: 12, padding: '4px 0' }}>还没有配置任何 provider</div>
+                  <div className="empty-state-inline">还没有配置任何 provider</div>
                 )}
                 {(() => {
                   // 未挂载条目按站点分组：先选站点，再选该站内未挂载的类型。
                   // 没有可挂内容时给出明确空态，不能让控件凭空消失（看起来像坏了）。
                   if (providers.length === 0) {
-                    return <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 6 }}>还没有 provider，先去 Providers 页添加</div>;
+                    return <div className="empty-state-inline">还没有 provider，先去 Providers 页添加</div>;
                   }
                   const groups = groupProviders(unusedProviders);
                   if (groups.length === 0) {
-                    return <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 6 }}>该模型已挂载全部站点</div>;
+                    return <div className="empty-state-inline">该模型已挂载全部站点</div>;
                   }
                   const chosenKey = picker[model] || '';
                   const chosen = groups.find((g) => g.key === chosenKey);
                   return (
-                    <span className="row" style={{ gap: 6, marginTop: 6 }}>
+                    <span className="row route-picker">
                       <select
                         className="add-provider-select"
-                        style={{ marginTop: 0 }}
                         value={chosenKey}
                         onChange={(e) => chooseSite(model, e.target.value, groups)}
                       >
@@ -452,7 +554,7 @@ export default function RoutesPage() {
                           const types = new Set(g.members.map((m) => m.type)).size;
                           return (
                             <option key={g.key} value={g.key}>
-                              {g.name}{types > 1 ? ` · ${types} 类型` : ''}
+                              {g.name} · {g.credentials.length} 个凭据{types > 1 ? ` · ${types} 类型` : ''}
                             </option>
                           );
                         })}
@@ -460,14 +562,16 @@ export default function RoutesPage() {
                       {chosen && chosen.members.length > 1 && (
                         <select
                           className="add-provider-select"
-                          style={{ marginTop: 0 }}
                           value=""
                           onChange={(e) => chooseProviderEntry(model, e.target.value)}
                         >
                           <option value="">选择类型…</option>
                           {chosen.members.map((m) => {
                             const dup = chosen.members.filter((x) => x.type === m.type).length > 1;
-                            return <option key={m.id} value={m.id}>{dup ? `${m.type} (${m.id})` : m.type}</option>;
+                            const credential = credentialLabelOf(m);
+                            return <option key={m.id} value={m.id}>
+                              {dup ? `${m.type} (${credential} · ${m.id})` : `${m.type} · ${credential}`}
+                            </option>;
                           })}
                         </select>
                       )}
@@ -480,7 +584,9 @@ export default function RoutesPage() {
         );
       })}
       {models.length === 0 && (
-        <div className="card compact" style={{ color: 'var(--muted)' }}>还没有配置任何模型路由，先在上方新增一个模型 ID</div>
+        <div className="card compact empty-state">
+          {allModels.length === 0 ? '还没有配置任何模型路由，先在上方新增一个模型 ID' : `没有匹配「${modelFilter}」的模型，请调整搜索条件`}
+        </div>
       )}
     </div>
   );

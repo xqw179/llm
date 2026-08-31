@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PROVIDER_TYPES, idForType, stripTypeSuffix, plannedCreates,
-  siteKeyOf, groupProviders, missingTypes,
+  normalizeBaseUrl, siteKeyOf, credentialKeyOf, credentialLabelOf,
+  groupProviders, missingTypes,
 } from '../ui/src/providerGroups.js';
 
 test('idForType：openai-chat 用裸 id，其余带固定后缀', () => {
@@ -30,38 +31,40 @@ test('plannedCreates：按 PROVIDER_TYPES 顺序、trim 基 id、只含勾选类
   assert.deepEqual(plannedCreates('merge', []), []);
 });
 
-test('siteKeyOf：同 base_url + 同 key 同站，换 key 或换地址不同站', () => {
-  const p = (over) => ({ base_url: 'https://a.com/v1', api_key: 'sk-1', ...over });
-  assert.equal(siteKeyOf(p()), siteKeyOf(p()));
-  assert.notEqual(siteKeyOf(p({ api_key: 'sk-2' })), siteKeyOf(p()));
-  assert.notEqual(siteKeyOf(p({ base_url: 'https://b.com/v1' })), siteKeyOf(p()));
+test('normalizeBaseUrl/siteKeyOf：等价 URL 归为同一站点，不同路径仍分开', () => {
+  assert.equal(normalizeBaseUrl('HTTPS://A.COM:443/v1/'), 'https://a.com/v1');
+  assert.equal(siteKeyOf({ base_url: 'https://a.com/v1' }), siteKeyOf({ base_url: 'HTTPS://A.COM:443/v1/' }));
+  assert.notEqual(siteKeyOf({ base_url: 'https://a.com/v1' }), siteKeyOf({ base_url: 'https://a.com/v2' }));
+  assert.equal(normalizeBaseUrl(''), '');
 });
 
-test('groupProviders：按站点归组、组内按协议序、组名取第一条 name 空则回落 id', () => {
+test('credentialKeyOf/credentialLabelOf：优先指纹，匿名与旧响应可读', () => {
+  assert.equal(credentialKeyOf({ api_key: '***', api_key_fingerprint: 'abc123' }), 'abc123');
+  assert.notEqual(credentialKeyOf({ api_key: '***', api_key_fingerprint: 'short-a' }), credentialKeyOf({ api_key: '***', api_key_fingerprint: 'short-b' }));
+  assert.equal(credentialKeyOf({ api_key: '' }), 'anonymous');
+  assert.equal(credentialLabelOf({ api_key: '', api_key_fingerprint: 'anonymous' }), '匿名 Key');
+  assert.match(credentialLabelOf({ api_key: '***', api_key_fingerprint: 'abc123' }), /#abc123/);
+});
+
+test('groupProviders：同站点下按凭据嵌套，成员按协议序，保留扁平成员', () => {
   const providers = [
-    { id: 'b-anthropic', name: 'B站', type: 'anthropic-messages', base_url: 'https://b.com', api_key: 'k2' },
-    { id: 'a', name: '', type: 'openai-chat', base_url: 'https://a.com', api_key: 'k1' },
-    { id: 'a-anthropic', name: 'A站', type: 'anthropic-messages', base_url: 'https://a.com', api_key: 'k1' },
-    { id: 'a-responses', name: 'A站', type: 'openai-responses', base_url: 'https://a.com', api_key: 'k1' },
+    { id: 'a2-anthropic', name: 'A站', type: 'anthropic-messages', base_url: 'https://a.com/v1/', api_key: '***', api_key_fingerprint: 'key-2' },
+    { id: 'a1', name: 'A站', type: 'openai-chat', base_url: 'HTTPS://A.COM:443/v1', api_key: '***', api_key_fingerprint: 'key-1' },
+    { id: 'a1-anthropic', name: 'A站', type: 'anthropic-messages', base_url: 'https://a.com/v1', api_key: '***', api_key_fingerprint: 'key-1' },
+    { id: 'a1-responses', name: 'A站', type: 'openai-responses', base_url: 'https://a.com/v1', api_key: '***', api_key_fingerprint: 'key-1' },
   ];
-  const groups = groupProviders(providers);
-  assert.equal(groups.length, 2);
-  // 组序即输入首现顺序（Map 保序）：b 站在输入里先出现，所以排第一
-  const [gB, gA] = groups;
-  assert.equal(gA.name, 'a'); // 组内第一条 name 为空，回落到 id
-  assert.deepEqual(gA.members.map((m) => m.id), ['a', 'a-responses', 'a-anthropic']);
-  assert.equal(gB.name, 'B站');
-  assert.deepEqual(gB.members.map((m) => m.id), ['b-anthropic']);
+  const [group] = groupProviders(providers);
+  assert.equal(group.baseUrl, 'https://a.com/v1');
+  assert.deepEqual(group.members.map((m) => m.id), ['a1', 'a1-responses', 'a1-anthropic', 'a2-anthropic']);
+  assert.deepEqual(group.credentials.map((c) => c.key), ['key-1', 'key-2']);
+  assert.deepEqual(group.credentials[0].members.map((m) => m.id), ['a1', 'a1-responses', 'a1-anthropic']);
 });
 
-test('missingTypes：组内已有类型的差集，按 PROVIDER_TYPES 顺序', () => {
-  const g = groupProviders([
-    { id: 'a', type: 'openai-chat', base_url: 'u', api_key: 'k' },
-    { id: 'a-anthropic', type: 'anthropic-messages', base_url: 'u', api_key: 'k' },
-  ])[0];
-  assert.deepEqual(missingTypes(g), ['openai-responses']);
-  const full = groupProviders(PROVIDER_TYPES.map((t, i) => ({
-    id: `p${i}`, type: t, base_url: 'u', api_key: 'k',
-  })))[0];
-  assert.deepEqual(missingTypes(full), []);
+test('missingTypes：按凭据子组计算，不能跨 key 借用协议', () => {
+  const [group] = groupProviders([
+    { id: 'a', type: 'openai-chat', base_url: 'u', api_key: '***', api_key_fingerprint: 'key-a' },
+    { id: 'b', type: 'anthropic-messages', base_url: 'u', api_key: '***', api_key_fingerprint: 'key-b' },
+  ]);
+  assert.deepEqual(missingTypes(group.credentials[0]), ['openai-responses', 'anthropic-messages']);
+  assert.deepEqual(missingTypes(group.credentials[1]), ['openai-chat', 'openai-responses']);
 });

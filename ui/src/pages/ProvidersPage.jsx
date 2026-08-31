@@ -38,10 +38,10 @@ function formatBalance(data) {
 }
 
 function BalanceDetail({ state }) {
-  if (state.loading && !state.data) return <span style={{ fontSize: 13, color: 'var(--muted)' }}>查询中…</span>;
-  if (state.error) return <span style={{ fontSize: 13, color: 'var(--danger)' }}>{state.error}</span>;
-  if (state.data?.not_supported) return <span style={{ fontSize: 13, color: 'var(--muted)' }}>{formatBalance(state.data)}</span>;
-  return <span style={{ fontSize: 13, color: state.data?.note === 'unlimited' ? 'var(--muted)' : 'var(--text)' }}>{formatBalance(state.data)}</span>;
+  if (state.loading && !state.data) return <span className="balance-detail balance-detail-muted">查询中…</span>;
+  if (state.error) return <span className="balance-detail balance-detail-error">{state.error}</span>;
+  if (state.data?.not_supported) return <span className="balance-detail balance-detail-muted">{formatBalance(state.data)}</span>;
+  return <span className={`balance-detail ${state.data?.note === 'unlimited' ? 'balance-detail-muted' : ''}`}>{formatBalance(state.data)}</span>;
 }
 
 export default function ProvidersPage() {
@@ -63,9 +63,14 @@ export default function ProvidersPage() {
   // 「按站点」与 Models 页两步挂载是同一套站点概念，能一眼看出哪个站缺哪种协议。
   const [view, setView] = useState(() => (localStorage.getItem('llgw_group_providers') === '1' ? 'type' : 'none'));
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
+  const [providerFilter, setProviderFilter] = useState('');
+  const [providerStatus, setProviderStatus] = useState('all');
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState('');
   // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
   const [formOpen, setFormOpen] = useState(false);
   const firstFieldRef = useRef(null);
+  const reloadSeq = useRef(0);
 
   async function fetchBalance(id) {
     setBalance((prev) => ({ ...prev, [id]: { loading: true, data: prev[id]?.data, error: null } }));
@@ -101,10 +106,19 @@ export default function ProvidersPage() {
   }
 
   async function reload() {
+    const seq = ++reloadSeq.current;
+    setListLoading(true);
     try {
-      setProviders(await api.listProviders());
+      const next = await api.listProviders();
+      if (seq !== reloadSeq.current) return;
+      setProviders(next);
+      setListError('');
     } catch (e) {
+      if (seq !== reloadSeq.current) return;
+      setListError(e.message);
       toast.err(e.message);
+    } finally {
+      if (seq === reloadSeq.current) setListLoading(false);
     }
   }
 
@@ -268,7 +282,6 @@ export default function ProvidersPage() {
     event?.currentTarget?.closest('details')?.removeAttribute('open');
     if (action === 'duplicate') startDuplicate(provider);
     if (action === 'add-type') startAddType(provider);
-    if (action === 'toggle') toggleEnabled(provider);
     if (action === 'balance') fetchBalance(provider.id);
     if (action === 'copy-key') copyProviderKey(provider.id);
     if (action === 'delete') remove(provider.id);
@@ -291,16 +304,34 @@ export default function ProvidersPage() {
     }
   }
 
-  // 站点分组（按 base_url + 脱敏 key）与各条目的缺失类型，供行内「添加类型」用
-  const siteGroups = groupProviders(providers);
+  const filterText = providerFilter.trim().toLowerCase();
+  const filteredProviders = providers.filter((p) => {
+    const matchesText = !filterText || [p.id, p.name, p.base_url, p.type, p.api_key, p.api_key_fingerprint]
+      .some((value) => String(value || '').toLowerCase().includes(filterText));
+    const matchesStatus = providerStatus === 'all'
+      || (providerStatus === 'enabled' ? p.enabled : !p.enabled);
+    return matchesText && matchesStatus;
+  });
+
+  // 缺失协议基于全量配置计算，过滤只影响展示，避免搜索结果改变实际操作语义。
+  const allSiteGroups = groupProviders(providers);
   const missingById = {};
-  for (const g of siteGroups) {
-    const missing = missingTypes(g);
-    for (const m of g.members) missingById[m.id] = missing;
+  for (const g of allSiteGroups) {
+    for (const c of g.credentials) {
+      const missing = missingTypes(c);
+      for (const m of c.members) missingById[m.id] = missing;
+    }
   }
+  const siteGroups = groupProviders(filteredProviders);
   const siteById = {};
+  const credentialById = {};
   for (const g of siteGroups) {
-    for (const m of g.members) siteById[m.id] = g;
+    for (const c of g.credentials) {
+      for (const m of c.members) {
+        siteById[m.id] = g;
+        credentialById[m.id] = c;
+      }
+    }
   }
 
   // 新增模式的创建计划与 id 冲突检测（实时预览、冲突即禁提交）
@@ -312,10 +343,10 @@ export default function ProvidersPage() {
   const canSubmit = editingId ? !loading && !urlInvalid
     : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid;
 
-  const displayProviders = view === 'none' ? providers
+  const displayProviders = view === 'none' ? filteredProviders
     : view === 'type'
-      ? [...providers].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
-      : siteGroups.flatMap((g) => g.members);
+      ? [...filteredProviders].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
+      : siteGroups.flatMap((g) => g.credentials.flatMap((c) => c.members));
 
   function changeView(next) {
     setView(next);
@@ -324,9 +355,24 @@ export default function ProvidersPage() {
 
   return (
     <div className="providers-page">
-      <div className="row between">
-        <h2>Providers</h2>
-        <div className="row">
+      <div className="row between providers-heading">
+        <div>
+          <h2>Providers</h2>
+          <span className="provider-result-count">显示 {filteredProviders.length} / {providers.length}</span>
+        </div>
+        <div className="row providers-toolbar">
+          <input
+            aria-label="搜索 provider"
+            className="provider-search"
+            placeholder="搜索 ID / 名称 / 域名 / Key"
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+          />
+          <select value={providerStatus} onChange={(e) => setProviderStatus(e.target.value)} title="筛选 provider 状态">
+            <option value="all">全部状态</option>
+            <option value="enabled">仅启用</option>
+            <option value="disabled">仅禁用</option>
+          </select>
           <select value={view} onChange={(e) => changeView(e.target.value)} title="列表分组方式">
             <option value="none">不分组</option>
             <option value="type">按类型分组</option>
@@ -340,37 +386,63 @@ export default function ProvidersPage() {
       </p>
 
       <div className="card providers-card">
-        <table>
+        <table className="provider-table">
           <thead>
             <tr><th>ID</th><th>名称</th><th>Base URL</th><th>状态</th><th></th></tr>
           </thead>
           <tbody>
-            {displayProviders.map((p, index) => (
+            {listLoading && (
+              <tr><td colSpan={5} className="list-state">正在加载 provider…</td></tr>
+            )}
+            {!listLoading && listError && (
+              <tr>
+                <td colSpan={5} className="list-state list-state-error">
+                  <span>{listError}</span>
+                  <button className="btn secondary" type="button" onClick={reload}>重试</button>
+                </td>
+              </tr>
+            )}
+            {!listLoading && !listError && displayProviders.map((p, index) => (
               <Fragment key={p.id}>
                 {view === 'type' && (index === 0 || displayProviders[index - 1].type !== p.type) && (
                   <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={5}>{p.type}</th></tr>
                 )}
                 {view === 'site' && (index === 0 || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key) && (
                   <tr className="provider-group-row provider-group-row--site">
-                    <th colSpan={5}>{siteById[p.id].name} · {siteById[p.id].members.length} 个条目</th>
+                    <th colSpan={5}>
+                      <span>{siteById[p.id].name}</span>
+                      <span className="provider-group-meta">
+                        {siteById[p.id].baseUrl} · {siteById[p.id].credentials.length} 个凭据 · {siteById[p.id].members.length} 个条目
+                      </span>
+                    </th>
+                  </tr>
+                )}
+                {view === 'site' && (index === 0
+                  || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key
+                  || credentialById[displayProviders[index - 1].id].key !== credentialById[p.id].key) && (
+                  <tr className="provider-credential-row">
+                    <th colSpan={5}>
+                      <span>凭据</span>
+                      <span className="provider-group-meta">{credentialById[p.id].label} · {credentialById[p.id].members.length} 个条目</span>
+                    </th>
                   </tr>
                 )}
                 <tr>
                   <td>
-                    <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                    <span className="row provider-cell-nowrap">
                       {p.id}
                       <CopyButton text={p.id} title="复制 ID" />
                     </span>
                   </td>
                   <td>
-                    <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                    <span className="row provider-name-cell">
                       {p.name}
                       <span className={`type-chip type-chip--${p.type}`}>{p.type}</span>
                     </span>
                   </td>
-                  <td style={{ maxWidth: 360 }}>
-                    <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.base_url}</span>
+                  <td className="provider-url-cell">
+                    <span className="row provider-cell-nowrap">
+                      <span className="provider-url-text">{p.base_url}</span>
                       <CopyButton text={p.base_url} title="复制 Base URL" />
                     </span>
                   </td>
@@ -380,6 +452,7 @@ export default function ProvidersPage() {
                   <td>
                     <div className="provider-actions">
                       <button className="btn secondary" onClick={() => startEdit(p)}>编辑</button>
+                      <button className="btn secondary provider-toggle" onClick={() => toggleEnabled(p)}>{p.enabled ? '禁用' : '启用'}</button>
                       <details className="provider-menu">
                         <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
                         <div className="provider-menu-popover">
@@ -393,7 +466,6 @@ export default function ProvidersPage() {
                             添加类型
                           </button>
                           <button type="button" onClick={(e) => handleProviderAction('copy-key', p, e)}>复制 API Key</button>
-                          <button type="button" onClick={(e) => handleProviderAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
                           <button type="button" disabled={balance[p.id]?.loading} onClick={(e) => handleProviderAction('balance', p, e)}>{balance[p.id]?.loading ? '查询中…' : '查询余额'}</button>
                           <button type="button" className="danger-text" onClick={(e) => handleProviderAction('delete', p, e)}>删除</button>
                         </div>
@@ -403,16 +475,16 @@ export default function ProvidersPage() {
                 </tr>
                 {balance[p.id] && (
                   <tr>
-                    <td colSpan={5} style={{ background: 'var(--panel-2)' }}>
-                      <BalanceDetail state={balance[p.id]} />
-                    </td>
+                      <td colSpan={5} className="provider-inline-row">
+                        <BalanceDetail state={balance[p.id]} />
+                      </td>
                   </tr>
                 )}
                 {duplicatingId === p.id && (
                   <tr>
-                    <td colSpan={5} style={{ background: 'var(--panel-2)' }}>
-                      <form className="row" onSubmit={submitDuplicate} style={{ padding: '6px 4px' }}>
-                        <span style={{ fontSize: 12, color: 'var(--muted)' }}>复制自 {p.id} →</span>
+                      <td colSpan={5} className="provider-inline-row">
+                        <form className="row provider-inline-form" onSubmit={submitDuplicate}>
+                          <span className="provider-inline-label">复制自 {p.id} →</span>
                         <input
                           placeholder="新 ID，例如 merge-anthropic"
                           value={dupForm.id}
@@ -427,7 +499,7 @@ export default function ProvidersPage() {
                           placeholder="新 API Key，留空沿用原 key"
                           value={dupForm.api_key}
                           onChange={(e) => setDupForm({ ...dupForm, api_key: e.target.value })}
-                          style={{ width: 220 }}
+                          className="provider-key-input"
                         />
                         <button className="btn" type="submit">确认复制</button>
                         <button className="btn secondary" type="button" onClick={cancelDuplicate}>取消</button>
@@ -437,9 +509,9 @@ export default function ProvidersPage() {
                 )}
                 {addTypeFor === p.id && (
                   <tr>
-                    <td colSpan={5} style={{ background: 'var(--panel-2)' }}>
-                      <form className="row" onSubmit={submitAddType} style={{ padding: '6px 4px' }}>
-                        <span style={{ fontSize: 12, color: 'var(--muted)' }}>为 {p.id} 添加类型 →</span>
+                      <td colSpan={5} className="provider-inline-row">
+                        <form className="row provider-inline-form" onSubmit={submitAddType}>
+                          <span className="provider-inline-label">为 {p.id} 添加类型 →</span>
                         <input
                           placeholder="新条目的 ID"
                           value={addTypeForm.id}
@@ -457,8 +529,11 @@ export default function ProvidersPage() {
                 )}
               </Fragment>
             ))}
-            {providers.length === 0 && (
-              <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>暂无 provider，点右上角「+ 新增 provider」</td></tr>
+            {!listLoading && !listError && providers.length === 0 && (
+              <tr><td colSpan={5} className="list-state">暂无 provider，点右上角「+ 新增 provider」</td></tr>
+            )}
+            {!listLoading && !listError && providers.length > 0 && displayProviders.length === 0 && (
+              <tr><td colSpan={5} className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</td></tr>
             )}
           </tbody>
         </table>
@@ -467,7 +542,7 @@ export default function ProvidersPage() {
       {formOpen && (
         <div className="modal-backdrop" onClick={cancelEdit}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>{editingId ? `编辑 provider: ${editingId}` : '新增 provider'}</h3>
+            <h3 className="modal-title">{editingId ? `编辑 provider: ${editingId}` : '新增 provider'}</h3>
             {error && <div className="alert err">{error}</div>}
         <form onSubmit={submit}>
           {!editingId && <div className="form-grid">
@@ -491,9 +566,9 @@ export default function ProvidersPage() {
           </div>
           {!editingId && <div className="form-grid">
             <label>类型</label>
-            <div className="row" style={{ gap: 14 }}>
+            <div className="row provider-type-options">
               {PROVIDER_TYPES.map((t) => (
-                <label key={t} className="row" style={{ gap: 4, fontSize: 13, cursor: 'pointer' }}>
+                <label key={t} className="row provider-type-option">
                   <input
                     type="checkbox"
                     checked={selectedTypes.includes(t)}
@@ -510,15 +585,15 @@ export default function ProvidersPage() {
             <div className="form-grid">
               <label></label>
               {conflicts.length > 0 ? (
-                <span style={{ fontSize: 12, color: 'var(--danger)' }}>
+                <span className="form-hint form-hint-error">
                   id 冲突：{conflicts.map((c) => c.id).join('、')} 已存在，换个 ID 或减少勾选
                 </span>
               ) : planned.length > 0 ? (
-                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                <span className="form-hint form-hint-muted">
                   将创建：{planned.map((c) => c.id).join('、')}
                 </span>
               ) : (
-                <span style={{ fontSize: 12, color: 'var(--danger)' }}>至少勾选一个类型</span>
+                <span className="form-hint form-hint-error">至少勾选一个类型</span>
               )}
             </div>
           )}
@@ -534,7 +609,7 @@ export default function ProvidersPage() {
           {urlInvalid && (
             <div className="form-grid">
               <label></label>
-              <span style={{ fontSize: 12, color: 'var(--danger)' }}>Base URL 需是合法的 http/https 地址</span>
+              <span className="form-hint form-hint-error">Base URL 需是合法的 http/https 地址</span>
             </div>
           )}
           {!editingId && <div className="form-grid">

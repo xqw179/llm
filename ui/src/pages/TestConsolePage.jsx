@@ -1,59 +1,139 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 
+function uniqueRouteEntries(routes, model) {
+  const seen = new Set();
+  return [...(routes[model] || [])]
+    .slice()
+    .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999) || String(a.provider_id).localeCompare(String(b.provider_id)))
+    .filter((entry) => {
+      if (!entry?.provider_id || seen.has(entry.provider_id)) return false;
+      seen.add(entry.provider_id);
+      return true;
+    });
+}
+
+function resultText(item) {
+  if (item.status === 'success') return '成功';
+  if (item.status === 'testing') return '测试中…';
+  if (item.status === 'pending') return '待测试';
+  return '失败';
+}
+
 export default function TestConsolePage() {
-  const [models, setModels] = useState([]);
+  const [routes, setRoutes] = useState({});
+  const [providers, setProviders] = useState([]);
   const [model, setModel] = useState('');
   const [kind, setKind] = useState('chat');
   const [prompt, setPrompt] = useState('Reply with exactly OK');
   const [maxTokens, setMaxTokens] = useState(512);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [batchResults, setBatchResults] = useState(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
-  useEffect(() => {
-    // 跨页跳转（观测页/路由页「测试」按钮）带来的预选模型优先于默认第一个
-    const prefill = sessionStorage.getItem('llgw_test_prefill');
-    if (prefill) sessionStorage.removeItem('llgw_test_prefill');
-    api.listRoutes().then((r) => {
-      const ids = Object.keys(r);
-      setModels(ids);
+  async function load() {
+    setLoadError('');
+    try {
+      const [nextRoutes, nextProviders] = await Promise.all([api.listRoutes(), api.listProviders()]);
+      const prefill = sessionStorage.getItem('llgw_test_prefill');
+      if (prefill) sessionStorage.removeItem('llgw_test_prefill');
+      setRoutes(nextRoutes);
+      setProviders(nextProviders);
+      const ids = Object.keys(nextRoutes).sort((a, b) => a.localeCompare(b));
       if (prefill && ids.includes(prefill)) setModel(prefill);
-      else if (ids.length > 0) setModel(ids[0]);
-    }).catch(() => {});
-  }, []);
+      else setModel((current) => current && ids.includes(current) ? current : ids[0] || '');
+    } catch (e) {
+      setLoadError(e.message);
+    }
+  }
+
+  useEffect(() => { load(); }, []);
+
+  const providerMap = new Map(providers.map((provider) => [provider.id, provider]));
+  const targets = uniqueRouteEntries(routes, model);
+  const busy = loading || batchRunning;
+  const completed = batchResults?.filter((item) => item.status === 'success' || item.status === 'failed').length || 0;
 
   async function run() {
+    if (!model || batchRunning) return;
     setLoading(true);
-    setError('');
     setResult(null);
+    setBatchResults(null);
     try {
       const res = await api.test({ model, kind, prompt, max_tokens: Number(maxTokens) });
       setResult({ ok: true, body: res });
     } catch (e) {
-      setResult({ ok: false, status: e.status, body: e.body });
+      setResult({ ok: false, status: e.status, body: e.body || { error: e.message } });
     } finally {
       setLoading(false);
     }
   }
 
+  async function runAllProviders() {
+    if (!model || targets.length === 0 || loading || batchRunning) return;
+    if (!confirm(`将按优先级逐个测试模型「${model}」的 ${targets.length} 个 provider。每个 provider 都会真实请求上游，可能产生费用，继续吗？`)) return;
+
+    setResult(null);
+    setBatchRunning(true);
+    setBatchResults(targets.map((entry) => ({
+      providerId: entry.provider_id,
+      priority: entry.priority,
+      upstreamModel: entry.upstream_model || '',
+      status: 'pending',
+      body: null,
+      error: '',
+    })));
+
+    for (const entry of targets) {
+      setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
+        ? { ...item, status: 'testing', error: '' }
+        : item));
+      try {
+        const body = await api.test({
+          model,
+          kind,
+          prompt,
+          max_tokens: Number(maxTokens),
+          provider_id: entry.provider_id,
+        });
+        setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
+          ? { ...item, status: 'success', body }
+          : item));
+      } catch (e) {
+        setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
+          ? { ...item, status: 'failed', body: e.body || null, error: e.message }
+          : item));
+      }
+    }
+    setBatchRunning(false);
+  }
+
   return (
-    <div>
+    <div className="test-console-page">
       <h2>测试控制台</h2>
-      <p style={{ color: 'var(--muted)', fontSize: 13 }}>
-        对某个模型按三种客户端协议各发一次非流式探测请求，用于验证 provider 配置和路由是否生效。
+      <p className="page-hint">
+        单次测试按模型路由优先级请求；批量测试会绕过故障转移，逐个验证该模型的每个 provider。
       </p>
-      <div className="card">
+
+      <div className="card test-form-card">
+        {loadError && (
+          <div className="alert err test-load-error">
+            <span>{loadError}</span>
+            <button className="btn secondary" type="button" onClick={load}>重试加载</button>
+          </div>
+        )}
         <div className="form-grid">
           <label>模型</label>
-          <select value={model} onChange={(e) => setModel(e.target.value)}>
-            {models.length === 0 && <option value="">（先去 Routing 页配置模型）</option>}
-            {models.map((m) => <option key={m} value={m}>{m}</option>)}
+          <select disabled={busy} value={model} onChange={(e) => { setModel(e.target.value); setResult(null); setBatchResults(null); }}>
+            {Object.keys(routes).length === 0 && <option value="">（先去 Routing 页配置模型）</option>}
+            {Object.keys(routes).sort((a, b) => a.localeCompare(b)).map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </div>
         <div className="form-grid">
           <label>入口协议</label>
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <select disabled={busy} value={kind} onChange={(e) => { setKind(e.target.value); setResult(null); setBatchResults(null); }}>
             <option value="chat">OpenAI Chat (/v1/chat/completions)</option>
             <option value="responses">OpenAI Responses (/v1/responses)</option>
             <option value="messages">Anthropic Messages (/v1/messages)</option>
@@ -61,28 +141,70 @@ export default function TestConsolePage() {
         </div>
         <div className="form-grid">
           <label>Prompt</label>
-          <input value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ width: '100%' }} />
+          <input className="test-prompt" disabled={busy} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </div>
         <div className="form-grid">
           <label>max_tokens</label>
-          <span className="row">
-            <input type="number" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} style={{ width: 100 }} />
-            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-              默认 512：推理模型（如 gpt-5.6-luna）在过小 max_tokens 下会因输出被截断而报 400，并非配置错误
-            </span>
+          <span className="row test-token-field">
+            <input type="number" disabled={busy} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
+            <span className="observe-hint">默认 512；推理模型在过小值下可能因输出截断报 400。</span>
           </span>
         </div>
-        <button className="btn" onClick={run} disabled={loading || !model}>
-          {loading ? '请求中…' : '发送测试请求'}
-        </button>
+        <div className="row test-actions">
+          <button className="btn" onClick={run} disabled={loading || batchRunning || !model}>
+            {loading ? '请求中…' : '发送测试请求'}
+          </button>
+          <button className="btn secondary" onClick={runAllProviders} disabled={loading || batchRunning || targets.length === 0}>
+            {batchRunning ? `批量测试中（${completed}/${targets.length}）` : `测试全部 providers（${targets.length}）`}
+          </button>
+        </div>
+        <div className="test-scope-hint">
+          当前模型路由：{targets.length ? targets.map((entry) => entry.provider_id).join(' → ') : '暂无 provider'}
+        </div>
       </div>
 
       {result && (
-        <div className="card">
+        <div className="card test-result-card">
           <div className={`alert ${result.ok ? 'ok' : 'err'}`}>
             {result.ok ? '请求成功' : `请求失败${result.status ? ` (HTTP ${result.status})` : ''}`}
           </div>
           <pre>{JSON.stringify(result.body, null, 2)}</pre>
+        </div>
+      )}
+
+      {batchResults && (
+        <div className="card batch-test-card">
+          <div className="row between batch-test-header">
+            <strong>Provider 测试结果</strong>
+            <span className="observe-hint">{batchRunning ? `已完成 ${completed} / ${targets.length}` : `完成 ${completed} / ${targets.length}`}</span>
+          </div>
+          <div className="batch-result-list">
+            {batchResults.map((item) => {
+              const provider = providerMap.get(item.providerId);
+              return (
+                <div className={`batch-result batch-result-${item.status}`} key={item.providerId}>
+                  <div className="batch-result-head">
+                    <span className="batch-result-name">P{item.priority ?? '-'} {provider?.name || item.providerId}</span>
+                    <span className="batch-result-id">{item.providerId}</span>
+                    {provider?.type && <span className="type-chip">{provider.type}</span>}
+                    {item.upstreamModel && item.upstreamModel !== model && (
+                      <span className="upstream-model-chip" title={`发往上游的模型名（与网关 ID 不同）`}>→ {item.upstreamModel}</span>
+                    )}
+                    <span className={`badge ${item.status === 'success' ? 'ok' : item.status === 'failed' ? 'err' : item.status === 'testing' ? 'warn' : 'muted'}`}>
+                      {resultText(item)}
+                    </span>
+                  </div>
+                  {item.status === 'failed' && <div className="batch-result-error">{item.error || '请求失败'}</div>}
+                  {item.body && (
+                    <details className="batch-result-details">
+                      <summary>查看响应</summary>
+                      <pre>{JSON.stringify(item.body, null, 2)}</pre>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
