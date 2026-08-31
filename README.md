@@ -95,6 +95,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop.ps1
 }
 ```
 
+#### upstream_model：让不同 provider 用不同的上游模型名
+
+路由的 key 是对客户端暴露的统一模型 ID。默认情况下发往任何 provider 的请求
+都用这个 ID。当某家上游只认另一个名字时（例如中转站要求 `zai/glm-5.3-flash`），
+给该条路由加可选的 `upstream_model`：
+
+```json
+"routes": {
+  "glm-5.3-flash": [
+    { "provider_id": "merge", "priority": 1, "enabled": true },
+    { "provider_id": "zai", "priority": 2, "enabled": true,
+      "upstream_model": "zai/glm-5.3-flash" }
+  ]
+}
+```
+
+- 缺省或留空 = 上游收到网关模型 ID，旧配置零迁移；
+- 故障转移时每个 provider 各自拿到自己路由条目里的模型名；
+- 健康度/冷却按统一模型 ID 共享统计；
+- `/v1/models` 只列统一 ID，客户端感知不到上游真名；响应里的 `model`
+  字段同样回显统一 ID。
+
 也可以完全通过面板的 Providers / Routing 页面增删改，改动会立即写回这个
 文件（`PUT/POST/DELETE` 后同步落盘）。运行中直接手工编辑这个文件同样生效：
 网关每 2 秒检查一次文件改动并热重载（编辑到一半 JSON 不合法时保留当前

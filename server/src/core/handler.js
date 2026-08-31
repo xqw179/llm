@@ -40,10 +40,28 @@ const CLIENT_ENCODERS = {
 };
 
 // clientKind: 'chat' | 'responses' | 'messages' —— 决定客户端期望的返回协议
-export async function handleCanonicalRequest({ app, clientKind, canonical, req, res }) {
+// providerId 仅供管理面板的定向测试使用；正常请求不传，仍按路由优先级故障转移。
+export async function handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId }) {
   const { cfg, health, logs } = app;
   const model = canonical.model;
-  const candidates = pickCandidates(cfg, health, model);
+  let candidates;
+  if (providerId) {
+    // 定向测试：面板已校验 provider 属于该路由，这里从同一条路由里取出
+    // upstream_model（route 条目被并发改掉时取不到，回退网关 ID）。
+    const provider = cfg.providers.find((p) => p.id === providerId);
+    if (!provider) {
+      res.status(404).json({
+        error: { type: 'no_provider', message: `没有为模型 "${model}" 配置任何 provider（检查 config/providers.json 的 routes）` },
+      });
+      return;
+    }
+    const route = Object.hasOwn(cfg.routes, model)
+      ? (cfg.routes[model] || []).find((r) => r.provider_id === providerId)
+      : null;
+    candidates = [{ provider, upstreamModel: route?.upstream_model || model }];
+  } else {
+    candidates = pickCandidates(cfg, health, model);
+  }
 
   if (candidates.length === 0) {
     res.status(404).json({
@@ -73,7 +91,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
   try {
     for (let i = 0; i < candidates.length; i++) {
-      const provider = candidates[i];
+      const { provider, upstreamModel } = candidates[i];
       const isLast = i === candidates.length - 1;
       const attemptStart = Date.now();
 
@@ -82,10 +100,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       let result;
       try {
         // 请求编码放进 try：provider.type 非法时 REQUEST_ENCODERS[type] 是
-        // undefined，同步抛错会逃出 async 路由变成 unhandledRejection
+        // undefined，同步抛错会逃出 async 路由变成 unhandledRejection。
+        // 编码必须在每个候选内部做：同一个网关模型的不同路由可能配了不同的
+        // upstream_model，故障转移时第二个候选要带着自己的上游模型名发请求。
         const encode = REQUEST_ENCODERS[provider.type];
         if (!encode) throw new Error(`未知 provider type: ${provider.type}`);
-        const upstreamBody = encode(canonical);
+        const upstreamBody = encode(upstreamModel === model ? canonical : { ...canonical, model: upstreamModel });
         result = await callProvider(provider, upstreamBody, { signal: clientGone.signal });
       } catch (err) {
         if (clientGone.signal.aborted) return; // 是客户端主动断开，不是上游故障
@@ -151,8 +171,10 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         }
         if (clientGone.signal.aborted) return;
         health.recordSuccess(provider.id, model);
+        c.model = model; // 回显网关 ID，与非流式路径一致
         logs.add({
           trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt,
           stream_mismatch: 'upstream_stream_client_json',
           ...usageLogFields(c.usage),
@@ -164,7 +186,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
       if (result.isStream) {
         await forwardStream({
-          app, clientKind, providerType: provider.type, providerId: provider.id, model,
+          app, clientKind, providerType: provider.type, providerId: provider.id, model, upstreamModel,
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
           clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs,
         });
@@ -196,6 +218,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       }
       health.recordSuccess(provider.id, model);
       const c = RESPONSE_DECODERS[provider.type](json);
+      // 上游响应里的 model 是它自己的真名（配了 upstream_model 时和客户端请求的
+      // ID 不同），客户端只认识网关统一 ID，回显网关 ID 保持流式/非流式一致。
+      c.model = model;
       // 上游响应里的 usage.cost 是该次调用的实际成本（USD），merge 等中转会返回。
       // 记进日志用于累计统计——不依赖 mgmt_ management key 就能算出花了多少。
       const cost = typeof json?.usage?.cost === 'number' ? json.usage.cost : null;
@@ -205,6 +230,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         writeSyntheticStream({ clientKind, model, canonicalResponse: c, res });
         logs.add({
           trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt, cost,
           stream: true, stream_mismatch: 'upstream_json_client_stream',
           text_length: (c.content || '').length,
@@ -218,6 +244,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         client_kind: clientKind,
         model,
         provider_id: provider.id,
+        upstream_model: upstreamModel,
         attempts,
         final_status: 200,
         duration_ms: Date.now() - startedAt,
@@ -290,7 +317,7 @@ function mapStatusForClient(upstreamStatus, errorInfo) {
 const IDLE_TIMEOUT_MS = 120000;
 
 async function forwardStream({
-  app, clientKind, providerType, providerId, model, upstreamRes, req, res,
+  app, clientKind, providerType, providerId, model, upstreamModel, upstreamRes, req, res,
   traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs,
 }) {
   const { health, logs } = app;
@@ -301,7 +328,9 @@ async function forwardStream({
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
+  // 客户端只认识网关统一 ID，流式上下文的 model 必须用它，不能被上游真名带偏
   const ctx = newStreamContext(model);
+
   const parse = CHUNK_PARSERS[providerType];
   const encode = CLIENT_ENCODERS[clientKind];
   let textLength = 0;
@@ -413,6 +442,7 @@ async function forwardStream({
     health.recordSuccess(providerId, model);
     logs.add({
       trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+      upstream_model: upstreamModel,
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
       stream: true, text_length: textLength, cost,
       ...usageLogFields(ctx._finalUsage),
@@ -630,7 +660,8 @@ function writeSyntheticStream({ clientKind, model, canonicalResponse: c, res }) 
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  const ctx = newStreamContext(c.model || model);
+  // c.model 此时已被调用方统一改回网关 ID；这里显式用 model，防御未来调用点变动
+  const ctx = newStreamContext(model);
   const encode = CLIENT_ENCODERS[clientKind];
 
   if (c.content) {

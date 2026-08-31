@@ -255,6 +255,31 @@ test('chat: 首选 provider 403 应自动故障转移到第二个并成功', asy
   assert.equal(json.choices[0].message.content, 'echo:hi');
 });
 
+test('管理测试可指定单个 provider，不应自动故障转移', async () => {
+  const primary = await fetch(`${baseUrl}/api/test`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'failover-model', provider_id: 'primary', prompt: 'targeted' }),
+  });
+  assert.equal(primary.status, 502);
+  const primaryBody = await primary.json();
+  assert.deepEqual(primaryBody.error.attempts.map((a) => a.provider_id), ['primary']);
+  assert.equal(lastReceivedRequests.chat?.model, 'failover-model');
+
+  const secondary = await fetch(`${baseUrl}/api/test`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'failover-model', provider_id: 'secondary', prompt: 'targeted' }),
+  });
+  assert.equal(secondary.status, 200);
+  assert.equal((await secondary.json()).choices[0].message.content, 'echo:targeted');
+
+  const invalid = await fetch(`${baseUrl}/api/test`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'failover-model', provider_id: 'anth', prompt: 'targeted' }),
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.type, 'invalid_provider');
+});
+
 test('responses: 非流式请求应返回 output_text', async () => {
   const res = await fetch(`${baseUrl}/v1/responses`, {
     method: 'POST', headers: authHeaders(),
@@ -575,13 +600,24 @@ test('messages 流式：应收到 content_block_delta 和 message_stop', async (
   assert.match(text, /message_stop/);
 });
 
-test('管理 API：providers 列表应对 api_key 做脱敏', async () => {
+test('管理 API：providers 列表应对 api_key 做脱敏并返回不泄密的凭据指纹', async () => {
   const res = await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() });
   const list = await res.json();
   for (const p of list) {
     assert.notEqual(p.api_key, 'k1');
     assert.notEqual(p.api_key, 'k2');
+    assert.ok(
+      p.api_key_fingerprint === 'anonymous' || /^[0-9a-f]{12}$/.test(p.api_key_fingerprint),
+      'api_key_fingerprint 应为匿名标识或 12 位十六进制指纹',
+    );
   }
+  const serialized = JSON.stringify(list);
+  assert.ok(!serialized.includes('"api_key":"k1"'));
+  assert.ok(!serialized.includes('"api_key":"k2"'));
+  const primary = list.find((p) => p.id === 'primary');
+  const secondary = list.find((p) => p.id === 'secondary');
+  assert.notEqual(primary.api_key_fingerprint, secondary.api_key_fingerprint);
+  assert.equal(primary.api_key_fingerprint, (await (await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() })).json()).find((p) => p.id === 'primary').api_key_fingerprint);
 });
 
 test('管理 API：provider key 仅按需接口返回完整值，列表仍保持脱敏', async () => {
@@ -1894,4 +1930,99 @@ test('流式思考透传:chat 客户端可消费 anthropic 思考(折算成 reas
   assert.equal(reasoning, '思考过程');
   const content = events.map((e) => e.choices?.[0]?.delta?.content).filter(Boolean).join('');
   assert.equal(content, '答案');
+});
+
+// ---- 路由级 upstream_model：同一条路由的不同 provider 可以用不同的上游模型名。
+// 请求编码必须发生在每个候选内部（故障转移时第二个候选带自己的模型名），
+// 响应的 model 字段始终回显网关统一 ID ----
+
+test('upstream_model: 配了映射的 provider 收到上游模型名,响应回显网关 ID', async () => {
+  const put = await fetch(`${baseUrl}/api/routes/um-mapped-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([{ provider_id: 'secondary', priority: 1, enabled: true, upstream_model: 'zai/glm-5.3-flash' }]),
+  });
+  assert.equal(put.status, 200);
+
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'um-mapped-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.chat?.model, 'zai/glm-5.3-flash', '上游必须收到 upstream_model');
+  const json = await res.json();
+  assert.equal(json.model, 'um-mapped-model', '响应的 model 必须回显网关统一 ID');
+
+  await fetch(`${baseUrl}/api/routes/um-mapped-model`, { method: 'DELETE', headers: authHeaders() });
+});
+
+test('upstream_model: 旧路由缺省时上游收到网关模型 ID(零迁移)', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'stream-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.chat?.model, 'stream-model');
+});
+
+test('upstream_model: 故障转移时每个候选拿到各自的上游模型名', async () => {
+  const put = await fetch(`${baseUrl}/api/routes/um-failover-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([
+      { provider_id: 'primary', priority: 1, enabled: true, upstream_model: 'up-name-primary' },
+      { provider_id: 'secondary', priority: 2, enabled: true, upstream_model: 'up-name-secondary' },
+    ]),
+  });
+  assert.equal(put.status, 200);
+
+  // primary 固定 403 触发故障转移，secondary 成功
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'um-failover-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  // fake 上游只记录最后一次请求体：secondary 成功后的 body 应该是它自己的模型名
+  assert.equal(lastReceivedRequests.chat?.model, 'up-name-secondary', '第二个候选必须带自己的 upstream_model');
+  const json = await res.json();
+  assert.equal(json.model, 'um-failover-model', '客户端视角仍是网关统一 ID');
+
+  await fetch(`${baseUrl}/api/routes/um-failover-model`, { method: 'DELETE', headers: authHeaders() });
+});
+
+test('upstream_model: 管理面板定向测试同样走 upstream_model 映射', async () => {
+  const put = await fetch(`${baseUrl}/api/routes/um-targeted-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([{ provider_id: 'secondary', priority: 1, enabled: true, upstream_model: 'up-name-targeted' }]),
+  });
+  assert.equal(put.status, 200);
+
+  const res = await fetch(`${baseUrl}/api/test`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'um-targeted-model', provider_id: 'secondary', prompt: 'targeted' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.chat?.model, 'up-name-targeted');
+
+  await fetch(`${baseUrl}/api/routes/um-targeted-model`, { method: 'DELETE', headers: authHeaders() });
+});
+
+test('upstream_model: PUT round-trip —— 空串清除、trim 落盘、非法类型 400', async () => {
+  const put = await fetch(`${baseUrl}/api/routes/um-roundtrip-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([
+      { provider_id: 'secondary', priority: 1, enabled: true, upstream_model: '  spaced/name  ' },
+      { provider_id: 'anth', priority: 2, enabled: true, upstream_model: '' },
+    ]),
+  });
+  assert.equal(put.status, 200);
+  const saved = await put.json();
+  assert.equal(saved[0].upstream_model, 'spaced/name', 'trim 后落盘');
+  assert.ok(!('upstream_model' in saved[1]), '空串 = 清除,不写字段');
+
+  const put2 = await fetch(`${baseUrl}/api/routes/um-roundtrip-model`, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify([{ provider_id: 'secondary', priority: 1, enabled: true, upstream_model: 123 }]),
+  });
+  assert.equal(put2.status, 400, '非字符串的 upstream_model 必须 400');
+
+  await fetch(`${baseUrl}/api/routes/um-roundtrip-model`, { method: 'DELETE', headers: authHeaders() });
 });

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { maskKey, PROVIDER_TYPES, DEFAULT_LOCAL_API_KEY } from '../config/loader.js';
 import {
@@ -6,6 +7,10 @@ import {
 import { handleCanonicalRequest } from '../core/handler.js';
 import { fetchProviderModels, callProvider } from '../upstreams/request.js';
 import { fetchProviderBalance } from '../upstreams/balance.js';
+
+// 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
+// 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
+const API_KEY_FINGERPRINT_SECRET = crypto.randomBytes(32);
 
 export function createAdminRouter(app) {
   const router = express.Router();
@@ -41,6 +46,8 @@ export function createAdminRouter(app) {
     const patch = { ...(req.body || {}) };
     // api_key 为空字符串表示“不修改”，避免前端回显掩码后误写回
     if (patch.api_key === '') delete patch.api_key;
+    // 列表响应里的指纹是服务端派生元数据，不能接受客户端回传后落盘。
+    delete patch.api_key_fingerprint;
 
     // PUT 必须和 POST 一样校验。这里以前零校验且直接落盘：type 写成任意值会被
     // 持久化，而 loadConfig 启动时对 type 强校验并抛错 —— 一次面板误操作就能
@@ -267,12 +274,21 @@ export function createAdminRouter(app) {
       if (!r.provider_id || !app.cfg.providers.some((p) => p.id === r.provider_id)) {
         return res.status(400).json({ error: { type: 'unknown_provider', message: `未知 provider_id: ${r.provider_id}` } });
       }
+      if (r.upstream_model != null && typeof r.upstream_model !== 'string') {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'upstream_model 必须是字符串（缺省或空串表示与网关模型同 ID）' } });
+      }
     }
-    app.cfg.routes[model] = list.map((r, i) => ({
-      provider_id: r.provider_id,
-      priority: r.priority ?? i + 1,
-      enabled: r.enabled !== false,
-    }));
+    app.cfg.routes[model] = list.map((r, i) => {
+      const entry = {
+        provider_id: r.provider_id,
+        priority: r.priority ?? i + 1,
+        enabled: r.enabled !== false,
+      };
+      // 缺省/空串即"上游用网关同一个模型 ID"，不写字段，旧配置零迁移
+      const upstream = r.upstream_model?.trim();
+      if (upstream) entry.upstream_model = upstream;
+      return entry;
+    });
     app.saveConfig();
     res.json(app.cfg.routes[model]);
   });
@@ -312,8 +328,17 @@ export function createAdminRouter(app) {
 
   // ---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----
   router.post('/test', async (req, res) => {
-    const { model, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
+    const { model, provider_id, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
     if (!model) return res.status(400).json({ error: { type: 'invalid_body', message: '需要 model' } });
+    if (provider_id) {
+      const route = Object.hasOwn(app.cfg.routes, model) ? app.cfg.routes[model] : null;
+      if (!Array.isArray(route) || !route.some((entry) => entry?.provider_id === provider_id)) {
+        return res.status(400).json({ error: { type: 'invalid_provider', message: `provider "${provider_id}" 不属于模型 "${model}" 的路由` } });
+      }
+      if (!app.cfg.providers.some((provider) => provider.id === provider_id)) {
+        return res.status(400).json({ error: { type: 'unknown_provider', message: `未知 provider: ${provider_id}` } });
+      }
+    }
 
     let canonical;
     if (kind === 'responses') {
@@ -323,7 +348,7 @@ export function createAdminRouter(app) {
     } else {
       canonical = chatRequestToCanonical({ model, messages: [{ role: 'user', content: prompt }], max_tokens, stream: false });
     }
-    await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res });
+    await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res, providerId: provider_id });
   });
 
   router.get('/config/gateway', (req, res) => {
@@ -376,5 +401,17 @@ function validateProviderPatch(patch) {
 }
 
 function maskProvider(p) {
-  return { ...p, api_key: maskKey(p.api_key) };
+  return {
+    ...p,
+    api_key: maskKey(p.api_key),
+    api_key_fingerprint: apiKeyFingerprint(p.api_key),
+  };
+}
+
+function apiKeyFingerprint(key) {
+  if (!key) return 'anonymous';
+  return crypto.createHmac('sha256', API_KEY_FINGERPRINT_SECRET)
+    .update(String(key), 'utf8')
+    .digest('hex')
+    .slice(0, 12);
 }

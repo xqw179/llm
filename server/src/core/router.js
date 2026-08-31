@@ -1,4 +1,6 @@
-// 同模型多 provider 的选择：priority 升序，跳过禁用和冷却中的
+// 同模型多 provider 的选择：priority 升序，跳过禁用和冷却中的。
+// 返回 { provider, upstreamModel }：upstream_model 缺省时上游拿到的就是网关模型 ID，
+// 配了则把统一 ID 翻译成该 provider 认识的上游真名（每条路由可以不同）。
 export function pickCandidates(cfg, health, model, now = Date.now()) {
   // 必须用 hasOwn 取 routes：model 直接来自客户端请求体，写成 "constructor"
   // 或 "toString" 时 cfg.routes[model] 会命中 Object.prototype 上的函数，
@@ -30,7 +32,9 @@ export function pickCandidates(cfg, health, model, now = Date.now()) {
   }
 
   const available = unique.filter((x) => health.isAvailable(x.provider.id, model, now));
-  if (available.length > 0) return available.map((x) => x.provider);
+  if (available.length > 0) {
+    return available.map((x) => ({ provider: x.provider, upstreamModel: x.route.upstream_model || model }));
+  }
 
   // 全部冷却中：宁可再试一次也强过直接失败，但只放行"最快能恢复"的那一个。
   // 早期实现退化为全量重试，上游整站故障时客户端要串行等 N × timeout
@@ -38,7 +42,9 @@ export function pickCandidates(cfg, health, model, now = Date.now()) {
   const soonest = unique
     .slice()
     .sort((a, b) => health.cooldownUntil(a.provider.id, model) - health.cooldownUntil(b.provider.id, model))[0];
-  return soonest ? [soonest.provider] : [];
+  return soonest
+    ? [{ provider: soonest.provider, upstreamModel: soonest.route.upstream_model || model }]
+    : [];
 }
 
 // 按 provider 类型拼接上游请求 URL
