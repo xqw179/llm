@@ -1,220 +1,304 @@
-# Local LLM Gateway
+# CLI Proxy API
 
-本机统一 LLM 网关：把多个中转/官方 provider 集中管理在一个本地地址上，
-客户端（ZCode、Codex、Claude Code、任意 OpenAI/Anthropic SDK）始终连同一个
-`http://127.0.0.1:17888`，模型 ID 保持你原来写的样子，网关只负责在多个上游
-之间按**优先级 + 健康状态**选路和故障转移，并在三种主流协议之间做转换：
+English | [中文](README_CN.md) | [日本語](README_JA.md)
 
-- OpenAI Chat Completions：`POST /v1/chat/completions`
-- OpenAI Responses：`POST /v1/responses`
-- Anthropic Messages：`POST /v1/messages`
+If you want to use CLIProxyAPI on your desktop, we recommend our [EasyCLIProxyAPI](https://github.com/router-for-me/EasyCLIProxyAPI) desktop client. It provides a graphical configuration UI, automatic updates, system tray integration, and one-click start/stop for the CLIProxyAPI service.
 
-配套 React 前端面板管理 provider、模型路由、健康状态、请求日志，并提供
-一个手动测试控制台。
+CLIProxyAPI is a proxy server that provides OpenAI/Gemini/Claude/Codex/Grok compatible API interfaces for CLI.
 
-与 `D:\workspace\mgw_proxy.py`（单一 Merge Gateway 反代）完全独立，互不影响。
+You can access the following providers locally and with multiple CLI accounts through any OpenAI (including Responses), Gemini (including Interactions), or Claude-compatible client or SDK.
 
-## 核心设计
+<table>
+<tbody>
+    <tr>
+        <th align="center" width="100">Provider</th>
+        <th align="center">Description</th>
+    </tr>
+    <tr>
+        <td align="center"><a href="https://www.kimi.com/code/?aff=cliproxyapi"><img src="./assets/logo/kimi.svg" alt="Kimi" width="28" height="28" /></a></td>
+        <td>Kimi series models (Kimi K3, Kimi K2.7 Code, etc.). <a href="https://platform.kimi.ai/docs/guide/kimi-k3-quickstart">Kimi K3</a> is Moonshot AI’s most capable model and the world’s first open 3T-class model. With 2.8 trillion parameters, native vision, and a 1-million-token context window, K3 is built for long-horizon coding, knowledge work, and reasoning. CLIProxyAPI supports Kimi through OAuth or compatible API interfaces. Try the <a href="https://www.kimi.com/code/?aff=cliproxyapi">Kimi Code subscription</a>, or get an API key from the <a href="https://platform.kimi.ai?track_id=track-8a28e4b291d84f62af2fccc3e7a21cb3&aff=cliproxyapi">Kimi Open Platform</a>. Thanks to Kimi for supporting CLIProxyAPI and the open-source community!</td>
+    </tr>
+    <tr>
+        <td align="center"><a href="https://platform.openai.com/docs/guide/gpt-5.6"><img src="./assets/logo/openai.svg" alt="OpenAI" width="28" height="28" /></a></td>
+        <td>OpenAI GPT series models (GPT 5.6, GPT 5.5, etc.). GPT-5.6 sets a new quality and efficiency baseline for complex production workflows. GPT-5.6 is especially token-efficient and improves frontend aesthetics, including layout, visual hierarchy, and design judgment.</td>
+    </tr>
+    <tr>
+        <td align="center"><a href="https://www.anthropic.com/claude/fable"><img src="./assets/logo/claude.svg" alt="Anthropic" width="28" height="28" /></a></td>
+        <td>Anthropic Claude series models (Claude Fable, Claude Opus, Claude Sonnet, etc.). Claude Fable 5 is Anthropic's most capable widely released model, built for the most demanding reasoning and long-horizon agentic work.</td>
+    </tr>
+    <tr>
+        <td align="center"><a href="https://antigravity.google/"><img src="./assets/logo/antigravity.svg" alt="Antigravity" width="28" height="28" /></a></td>
+        <td>Google Gemini series models (Gemini 3.5 Flash, Gemini 3.1 Pro, etc.). Gemini 3.5 Flash provides sustained frontier-level intelligence optimized for real-world tasks at a higher speed and lower cost. Designed for the agentic era, it excels at sub-agent deployment, multi-step workflows, and long-horizon tasks at scale. This model is particularly effective for rapid agentic loops involving complex coding cycles and iterations.</td>
+    </tr>
+    <tr>
+        <td align="center"><a href="https://x.ai/grok"><img src="./assets/logo/xai.svg" alt="xAI" width="28" height="28" /></a></td>
+        <td>xAI Grok series models (Grok 4.5, Grok Composer 2.5 Fast, etc.). Grok 4.5 is SpaceXAI's frontier model built for coding, agentic tasks, and knowledge work. It was trained in SpaceXAI's data centers in Memphis with new datasets spanning science, engineering, and math.</td>
+    </tr>
+</tbody>
+</table>
 
-- **模型 ID 不重命名**：客户端发什么模型名，网关就用什么名字去匹配路由表；
-  不做 `fast-chat -> gpt-5.6-luna` 这类别名映射。
-- **同模型多 provider**：在 `config/providers.json` 的 `routes` 里，一个模型
-  ID 可以对应多个 provider，按 `priority` 从小到大依次尝试。
-- **健康状态 + 冷却**：某个 (provider, model) 组合连续失败会进入冷却期（指数
-  退避，鉴权失败冷却更久），冷却期内该组合被跳过，但不会被永久禁用。
-- **协议互转**：内部有一层 canonical 请求/响应格式，三种协议互相转换都经过
-  它。这保证了"用 Anthropic Messages 协议调用一个只支持 OpenAI Chat 的
-  provider"这种跨协议场景也能工作。
-- **本地网关自身的鉴权**（`gateway.local_api_key`）与每个上游 provider 的
-  `api_key` 是两套完全独立的凭证，不会混用。
 
-## 快速开始
+## Sponsor
 
-```powershell
-Set-Location D:\workspace\local-llm-gateway
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
-```
+[![https://www.packyapi.com/register?aff=cliproxyapi](./assets/packycode-en.png)](https://www.packyapi.com/register?aff=cliproxyapi)
 
-首次运行会自动：装后端依赖 → 装前端依赖 → 构建前端 → 从
-`config/providers.example.json` 生成 `config/providers.json`。
+Thanks to PackyCode for sponsoring this project!
 
-打开面板：<http://127.0.0.1:17888/>，先在左下角填入
-`config/providers.json` 里的 `gateway.local_api_key`（建议改成你自己的随机
-字符串），再去 Providers 页添加真实的 provider。
+PackyCode is a reliable and efficient API relay service provider, offering relay services for Claude Code, Codex, Gemini, and more.
 
-### 开机自启（无窗口）
+PackyCode provides special discounts for our software users: register using <a href="https://www.packyapi.com/register?aff=cliproxyapi">this link</a> and enter the "cliproxyapi" promo code during recharge to get 10% off.
 
-```text
-双击 scripts\start.vbs
-```
+---
 
-或把 `start.vbs` 放进：
+<table>
+<tbody>
+<tr>
+<td width="180"><a href="https://www.aicodemirror.ai/register?invitecode=TJNAIF"><img src="./assets/aicodemirror.png" alt="AICodeMirror" width="150"></a></td>
+<td>Thanks to AICodeMirror for sponsoring this project! AICodeMirror provides official high-stability relay services for Claude Code / Codex / Gemini, with enterprise-grade concurrency, fast invoicing, and 24/7 dedicated technical support. Claude Code / Codex / Gemini official channels at 38% / 2% / 9% of original price, with extra discounts on top-ups! AICodeMirror offers special benefits for CLIProxyAPI users: register via <a href="https://www.aicodemirror.ai/register?invitecode=TJNAIF">this link</a> to enjoy 20% off your first top-up, and enterprise customers can get up to 25% off!</td>
+</tr>
+<tr>
+<td width="180"><a href="https://apikey.fun/register?aff=CLIProxyAPI"><img src="./assets/apikey.png" alt="APIKEY.FUN" width="150"></a></td>
+<td>Thanks to APIKEY.FUN for sponsoring this project! APIKEY.FUN is a professional enterprise-grade AI relay platform dedicated to providing stable, efficient, and low-cost AI model API access for enterprises and individual developers. The platform supports popular mainstream models such as Claude, OpenAI, and Gemini, with prices as low as 7% of the official price. Register through this project's <a href="https://apikey.fun/register?aff=CLIProxyAPI">exclusive link</a> to enjoy a special <b>permanent 5% top-up discount</b>.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://runapi.host/register?aff=FivD"><img src="./assets/runapi.png" alt="RunAPI" width="150"></a></td>
+<td>RunAPI is an efficient and stable API platform—an alternative to OpenRouter. A single API Key gives you access to 150+ leading models, including OpenAI, Claude, Gemini, DeepSeek, Grok, and more, at prices as low as 10% of the original (up to 90% off), with exceptional stability. It's seamlessly compatible with tools like Claude Code, OpenClaw, and others. RunAPI offers an exclusive perk for CPA users: <a href="https://runapi.host/register?aff=FivD">register</a> and contact an administrator to claim ¥7 in free credit.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://t.me/CyberWlD/218"><img src="./assets/cyberpay.jpg" alt="CyberPay" width="150"></a></td>
+<td>CyberPay was founded in 2021. We are committed to providing stable, efficient, and secure payment settlement solutions for AI industry merchants. Working with us helps your website platform solve Alipay and WeChat payment collection needs. We support business cooperation for selling GPT, Gemini, Claude, and Codex accounts, relay platforms, and other related services, helping merchants address payment collection challenges. <a href="https://t.me/CyberWlD/218">Contact us</a> to start your path to growth.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://console.apito.ai/agent/register/pJq9T52Fpugrhpgo"><img src="./assets/claudeapi.png" alt="ClaudeAPI" width="150"></a></td>
+<td>Thanks to <a href="https://console.apito.ai/agent/register/pJq9T52Fpugrhpgo">Claude API</a> for sponsoring this project! Claude API is an official-channel API provider focused on Claude models. Built on Anthropic official keys and AWS Bedrock official channels, it provides a stable integration experience for Claude Code and Agent applications, supports the full Claude model family, and preserves official capabilities such as Tool Use and long context. The service is not reverse-engineered and does not downgrade model capabilities, making it suitable for heavy Claude Code users, Agent engineers, and enterprise technical teams. Register through the <a href="https://console.apito.ai/agent/register/pJq9T52Fpugrhpgo">Exclusive link</a> and contact customer support to claim free test credits. Invoicing and team onboarding are also supported.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://code0.ai/agent/register/slxVMR3uVBoRgNBf"><img src="./assets/code0.png" alt="code0" width="150"></a></td>
+<td>Thanks to <a href="https://code0.ai/agent/register/slxVMR3uVBoRgNBf">Code0</a> for sponsoring this project! code0.ai is an AI coding workspace for developers and technical teams, bringing together mainstream Agent coding capabilities such as Claude Code and Codex. It supports common development scenarios including code generation, project understanding, debugging, code review, and documentation. It is suitable for independent developers, Agent engineers, open-source maintainers, and enterprise R&D teams, with invoicing and team onboarding supported. Register through the <a href="https://code0.ai/agent/register/slxVMR3uVBoRgNBf">Exclusive link</a> and contact customer support to claim free test credits and experience a more efficient AI coding workflow.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://api.fenno.ai/s/Cvf0"><img src="./assets/fennoai.png" alt="FennoAI" width="150"></a></td>
+<td>FennoAI is a stable and efficient API relay service provider, currently focused on Codex relay services. It is compatible with OpenAI and Anthropic protocols and can flexibly integrate with mainstream coding tools such as Codex, Claude Code, and OpenCode. It can reliably support enterprise-grade demand of hundreds of billions of tokens per day, with B2B settlement and invoicing available for both domestic and overseas entities. FennoAI offers an exclusive benefit for CLIProxyAPI users: purchase a subscription through the <a href="https://api.fenno.ai/s/Cvf0">exclusive link</a> and receive $50 worth of Coding Plan credits for just $1.99. Referral rewards are also available: earn up to 20% commission when invited friends make a purchase. The more friends you invite, the greater the rewards.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://s.qiniu.com/7zUJri"><img src="./assets/qiniucloud.png" alt="Qiniu Cloud AI" width="150"></a></td>
+<td>Thanks to <a href="https://s.qiniu.com/7zUJri">Qiniu Cloud AI</a> for sponsoring this project! Qiniu Cloud AI is an enterprise-grade large-model MaaS platform under Qiniu Cloud (02567.HK). It provides one-stop access to 150+ mainstream global models, is compatible with protocols from major global model providers, and covers full-modal processing capabilities for text, image, audio, video, and files. It serves more than 1.69 million enterprise and developer users. Exclusive benefits: enterprise users can claim 12 million free tokens, and invite friends to earn up to tens of billions of tokens.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://cubence.com/signup?code=CLIPROXYAPI&source=cpa"><img src="./assets/cubence.png" alt="Cubence" width="150"></a></td>
+<td>Thanks to Cubence for sponsoring this project! Cubence is a reliable and efficient API relay service provider, offering relay services for Claude Code, Codex, Gemini, and more. Cubence provides special discounts for our software users: register using <a href="https://cubence.com/signup?code=CLIPROXYAPI&source=cpa">this link</a> and enter the "CLIPROXYAPI" promo code during recharge to get 10% off.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://www.fastaitoken.com/"><img src="./assets/fastaitoken.png" alt="FastAIToken" width="150"></a></td>
+<td>Thanks to <a href="https://www.fastaitoken.com/">FastAIToken</a> for sponsoring this project! FastAIToken is an AI API aggregation platform built for developers, focused on speed and stability. It supports leading AI models including OpenAI, Claude, Gemini, and more. With a 1:1 recharge ratio (¥1 = $1 in API credits), developers can access the world's top AI models at lower cost and with greater convenience. <a href="https://t.me/+stwq0MLi0PtkZTZl">Telegram Support Group</a><br/>The platform offers multiple channels to suit different needs: an ultra-low-cost 0.02× OpenAI promotional tier (limited time), OpenAI channels starting from 0.25×, 0.7× Claude with 95% fixed cache, and 1.2× Claude Max channels. It also provides a public status page displaying real-time availability, latency, and operational status for every channel, ensuring transparent and reliable service. In addition, FastAIToken offers 24/7 human technical support (no bots) for rapid response to developers' needs. For enterprise customers, dedicated SLA-backed channel pools are available with guaranteed stability, contract support, invoicing, and dedicated maintenance.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://api.lmuai.ai/register?promo=CLIPROXYAPI-%E4%BC%98%E6%83%A0%E7%A0%81"><img src="./assets/lmuai.png" alt="LMU" width="150"></a></td>
+<td>Thanks to <a href="https://api.lmuai.ai/register?promo=CLIPROXYAPI-%E4%BC%98%E6%83%A0%E7%A0%81">LMU (灵眸 AI)</a> for sponsoring this project! LMU is an Anthropic- and OpenAI-compatible relay for Claude Code, Codex, and other coding agents, covering both domestic models (DeepSeek, GLM, Qwen, and more) and major overseas providers. Point <code>ANTHROPIC_BASE_URL</code> at the LMU endpoint and connect over the standard <code>/v1/messages</code> API with no code changes. Real-world Prompt Cache hit rates run above 90% in Claude Code sessions, cutting long-session costs. Unused recharge balance is refundable on request. Enterprise plans include grouped, team-managed API keys with configurable IP/quota limits, rate windows, and expiry, plus traffic monitoring and invoicing. Register through the <a href="https://api.lmuai.ai/register?promo=CLIPROXYAPI-%E4%BC%98%E6%83%A0%E7%A0%81">LMU CLIProxyAPI exclusive link</a> to claim free test credits.</td>
+</tr>
+<tr>
+<td width="180"><a href="https://www.infistar.cc/register?aff=FQKC6J6R&ref_source=link"><img src="./assets/infistar.png" alt="Infistar.ai" width="150"></a></td>
+<td>Worried about diluted or downgraded models, or opaque pricing? Infistar.ai, a globally leading model aggregation service, verifies every model it offers through real API calls. Its supply comes from official APIs and official account pools, with load balancing across more than 10,000 supply routes to ensure low latency and stability during peak periods. It covers leading models worldwide, including ChatGPT, Claude, Gemini, Grok, GLM, DeepSeek, Kimi, Qwen, and MiniMax, with full-modal capabilities spanning text, video, images, embeddings, reranking, and more. Pricing and usage are transparent, clear, and easy to inspect, with models available from as little as 10% of official prices. CLIProxyAPI users can register and try the service through the exclusive entry. Invitation link: <a href="https://www.infistar.cc/register?aff=FQKC6J6R&ref_source=link">https://www.infistar.cc/register?aff=FQKC6J6R&ref_source=link</a></td>
+</tr>
+<tr>
+<td width="180"><a href="https://bestproxy.com/?keyword=ayh7otlb"><img src="./assets/bestproxy.png" alt="Bestproxy" width="150"></a></td>
+<td>Bestproxy provides high-purity residential IPs with dedicated one-IP-per-account support. 🟡Residential Proxy - &#36;0.5/GB；🟡Static Residential Proxy - Starting at &#36;3/IP；🟡Unlimited Residential Proxy - Starting at &#36;67/Day.  ✅<a href="https://bestproxy.com/?keyword=ayh7otlb">Get Free Trial.</a></td>
+</tr>
+<tr>
+<td width="180"><a href="https://go.apimart.ai/gh-cliproxyapi"><img src="./assets/apimart-en.png" alt="APIMart" width="150"></a></td>
+<td>Thanks to APIMart for sponsoring this project! APIMart is a low-cost API platform for AI image &amp; video generation — GPT-Image-2 from &#36;0.006/image, 160+ images per dollar. One async API covers both image and video: submit a task, get an ID, fetch results via polling or callback. Batch tens of thousands of images without timeouts, switch models without changing code. Pay-as-you-go with no monthly fee — <a href="https://go.apimart.ai/gh-cliproxyapi">sign up here</a> to get started.</td>
+</tr>
+</tbody>
+</table>
 
-```text
-%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
-```
+## Overview
 
-日志会写到 `logs/gateway.out.log`。停止：
+- OpenAI/Gemini/Claude/Grok compatible API endpoints for CLI models
+- OpenAI Codex support (GPT models) via OAuth login
+- Claude Code support via OAuth login
+- Grok Build support via OAuth login
+- Streaming, non-streaming, and WebSocket responses where supported
+- Function calling/tools support
+- Multimodal input support (text and images)
+- Multiple accounts with round-robin load balancing (Gemini, OpenAI, Claude, Grok)
+- Simple CLI authentication flows (Gemini, OpenAI, Claude, Grok)
+- Generative Language API Key support
+- AI Studio Build multi-account load balancing
+- Claude Code multi-account load balancing
+- OpenAI Codex multi-account load balancing
+- Grok Build multi-account load balancing
+- OpenAI-compatible upstream providers via config (e.g., OpenRouter)
+- Reusable Go SDK for embedding the proxy (see `docs/sdk-usage.md`)
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop.ps1
-```
+## Getting Started
 
-## 配置格式（`config/providers.json`）
+CLIProxyAPI Guides: [https://help.router-for.me/](https://help.router-for.me/)
 
-```jsonc
-{
-  "gateway": {
-    "host": "127.0.0.1",
-    "port": 17888,
-    "local_api_key": "换成你自己的随机字符串",
-    "request_timeout_ms": 120000,
-    "body_idle_ms": 120000,       // body 读取阶段的空闲超时（相邻数据块最大间隔）
-    "cooldown_error_ms": 60000,   // 一般错误的初始冷却时长
-    "cooldown_auth_ms": 300000,   // 鉴权失败的初始冷却时长（更保守）
-    "max_log_entries": 500
-  },
-  "providers": [
-    {
-      "id": "merge",                 // 全局唯一，用来在 routes 里引用
-      "name": "Merge Gateway",
-      "type": "openai-chat",         // openai-chat | openai-responses | anthropic-messages
-      "base_url": "https://api-gateway.merge.dev/v1",
-      "api_key": "mg_xxx",
-      "enabled": true,
-      "timeout_ms": 120000,
-      "headers": {}                  // 额外/覆盖 header，例如自定义 User-Agent
-    }
-  ],
-  "routes": {
-    "glm-5.3": [
-      { "provider_id": "merge", "priority": 1, "enabled": true },
-      { "provider_id": "pie",   "priority": 2, "enabled": true }
-    ]
-  }
-}
-```
+## Management API
 
-#### upstream_model：让不同 provider 用不同的上游模型名
+see [MANAGEMENT_API.md](https://help.router-for.me/management/api)
 
-路由的 key 是对客户端暴露的统一模型 ID。默认情况下发往任何 provider 的请求
-都用这个 ID。当某家上游只认另一个名字时（例如中转站要求 `zai/glm-5.3-flash`），
-给该条路由加可选的 `upstream_model`：
+## Usage Statistics
 
-```json
-"routes": {
-  "glm-5.3-flash": [
-    { "provider_id": "merge", "priority": 1, "enabled": true },
-    { "provider_id": "zai", "priority": 2, "enabled": true,
-      "upstream_model": "zai/glm-5.3-flash" }
-  ]
-}
-```
+Since v6.10.0, CLIProxyAPI and [CPAMC](https://github.com/router-for-me/Cli-Proxy-API-Management-Center) no longer ship built-in usage statistics. If you need usage statistics, use:
 
-- 缺省或留空 = 上游收到网关模型 ID，旧配置零迁移；
-- 故障转移时每个 provider 各自拿到自己路由条目里的模型名；
-- 健康度/冷却按统一模型 ID 共享统计；
-- `/v1/models` 只列统一 ID，客户端感知不到上游真名；响应里的 `model`
-  字段同样回显统一 ID。
+### [CPA Usage Keeper](https://github.com/Willxup/cpa-usage-keeper)
 
-也可以完全通过面板的 Providers / Routing 页面增删改，改动会立即写回这个
-文件（`PUT/POST/DELETE` 后同步落盘）。运行中直接手工编辑这个文件同样生效：
-网关每 2 秒检查一次文件改动并热重载（编辑到一半 JSON 不合法时保留当前
-配置，恢复合法后自动重载，两次都会在日志里留下记录）。
+Standalone persistence and visualization service for CLIProxyAPI, with periodic data sync, SQLite storage, aggregate APIs, and a built-in dashboard for usage and statistics.
 
-## 接入 ZCode / Codex / Claude Code / OpenAI SDK
+### [CPA-Manager-Plus](https://github.com/seakee/CPA-Manager-Plus)
 
-统一把对应工具的 base URL 指向本网关，API Key 填 `gateway.local_api_key`：
+Full CLIProxyAPI management center with request-level monitoring and cost estimates. CPA-Manager tracks collected requests by account, model, channel, latency, status, and token usage; estimates cost with editable model prices and one-click LiteLLM price sync; persists events in SQLite; and provides Codex account-pool operations with batch inspection, quota detection, unhealthy account discovery, cleanup suggestions, and one-click execution for day-to-day multi-account maintenance.
 
-| 工具 | 配置项 | 值 |
-|---|---|---|
-| OpenAI SDK / 任意 openai-compatible 客户端 | `base_url` | `http://127.0.0.1:17888/v1` |
-| Anthropic SDK / Claude Code | `ANTHROPIC_BASE_URL` | `http://127.0.0.1:17888` |
-| Codex CLI（`wire_api = "responses"`） | `base_url` | `http://127.0.0.1:17888/v1` |
-| ZCode 自定义 provider | `kind` | 按你原来的 provider 类型（openai-compatible 或 anthropic）不变，只改 baseURL |
+## SDK Docs
 
-模型名继续填你在 `routes` 里注册的原始模型 ID。
+- Usage: [docs/sdk-usage.md](docs/sdk-usage.md)
+- Advanced (executors & translators): [docs/sdk-advanced.md](docs/sdk-advanced.md)
+- Access: [docs/sdk-access.md](docs/sdk-access.md)
+- Watcher: [docs/sdk-watcher.md](docs/sdk-watcher.md)
+- Custom Provider Example: `examples/custom-provider`
 
-## 能力边界（重要，MVP 阶段的真实限制）
+## Contributing
 
-1. **只保证纯文本对话可靠**：三协议互转对 `messages/system/max_tokens/
-   temperature/stream` 做了严谨适配，并有自动化测试覆盖（非流式 + 流式 +
-   跨协议 + 故障转移 + 思考参数透传 + 多轮工具调用 + 客户端错误不影响
-   健康度 + 上游装死超时 + 思考透传 + count_tokens，共 95 个用例，见
-   `tests/gateway.test.js`；
-   另有 3 个用例以官方 openai SDK 作为真实客户端做流式解析回归，见
-   `tests/sdk-compat.test.js`）。`GET /v1/models` 同时兼容 OpenAI 与
-   Anthropic 两种客户端形状；`POST /v1/messages/count_tokens` 优先转发
-   anthropic-messages 上游精确计数，无可用上游时退回本地估算。
-2. **tools / 思考(reasoning/thinking) / 多模态是"透传，不保证跨协议一致"**：
-   - 思考控制参数（OpenAI 的 `reasoning` / `reasoning_effort`，Anthropic 的
-     `thinking`）已加入透传白名单：客户端协议和上游 provider 类型**一致**
-     时（例如都是 openai-chat，或都是 anthropic-messages），这些字段会原样
-     转发到上游，已有自动化测试覆盖。但**跨协议路由时不转换字段名**——比如
-     从 `/v1/messages` 发的 `thinking` 字段路由到一个 `openai-chat`
-     provider，会被原样塞进 OpenAI 请求体，上游通常会直接忽略这个不认识的
-     字段（不报错，但思考模式不会生效）。
-   - 流式思考内容增量已支持**同协议透传**：chat 客户端收到 DeepSeek 风格的
-     `reasoning_content`（任何上游来源都会折算成这个形状，纯展示用）；
-     messages 客户端收到完整 thinking 块（含签名，仅 anthropic-messages
-     上游——签名原样保留，客户端多轮回传时上游才能验签）；responses 客户端
-     收到 reasoning item。**跨协议路由时思考内容整段丢弃**（其他来源的思考
-     没有 Anthropic 签名，转发出去会在回传历史时被上游拒收），且不会像旧
-     版本那样变成空 text 增量。非流式响应的思考块仍不转发。
-   - **tools 已支持跨协议语义转换**：工具定义（Anthropic 的 `input_schema`
-     ↔ OpenAI 的 `parameters`）、多轮工具历史（Anthropic 的 `tool_use` /
-     `tool_result` 块 ↔ OpenAI 的 `tool_calls` / `role:"tool"` 消息）、
-     Responses 协议的 `function_call` / `function_call_output` item、以及
-     流式的增量参数拼接，请求与响应两个方向都做了完整转换并有测试覆盖。
-     前提是模型本身支持 function calling。
-3. **`stop_reason` 常见枚举已做协议间映射**：`stop`↔`end_turn`、
-   `length`↔`max_tokens`、`tool_calls`↔`tool_use`、`refusal`↔`content_filter`
-   在非流式与流式响应里都会转换成目标协议的原生取值；极少数罕见或供应商
-   私有取值（如 Anthropic 的 `pause_turn`）仍会原样放行，若你的代码严格匹配
-   `stop_reason` 枚举请自行核对。
-4. **Cloudflare/WAF 拦截不会被自动绕过**：网关会把它识别为
-   `cloudflare_block` 并计入健康失败、尝试同模型的下一个 provider，但不会
-   伪造浏览器指纹去"闯关"。如果所有 provider 都被拦，会原样把最后一次的
-   403 状态码和信息返回给客户端。
-5. **未实现**：embeddings、images、audio、video、realtime、MCP/A2A、计费/
-   用户系统、OAuth。这些不在当前 MVP 范围内。
+Contributions are welcome! Please feel free to submit a Pull Request.
 
-## 目录结构
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add some amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
 
-```text
-server/src/
-  config/    配置文件加载与保存
-  core/      健康状态、错误分类、日志、SSE 解析、路由选择、核心 handler
-  adapters/  三协议 canonical 互转 + 流式增量转换
-  upstreams/ 实际发起上游 HTTP 请求
-  routes/    /v1/* 客户端入口 + /api/* 管理接口
-  middleware/ 本地鉴权
-ui/          React + Vite 前端面板
-tests/       Node 内置 test runner 用例 + 假上游（用于不依赖真实网络的回归测试）
-scripts/     启动/停止/开机自启脚本
-vendor/      mgw_proxy.py（网关内置本地代理，由 server 启动时拉起）
-config/      providers.example.json（示例）+ providers.json（真实配置，已加入 .gitignore）
-```
+## Who is with us?
 
-## 文档维护
+Those projects are based on CLIProxyAPI:
 
-项目有两份随代码演进的结构化文档，改动代码时需同步更新：
+### [vibeproxy](https://github.com/automazeio/vibeproxy)
 
-- `docs/项目索引.md` — 目录树、模块清单、符号清单、依赖关系、HTTP 路由索引
-- `docs/接口规范.md` — HTTP/REST API 与模块/函数接口规范
+Native macOS menu bar app to use your Claude Code & ChatGPT subscriptions with AI coding tools - no API keys needed
 
-约定：
+### [Subtitle Translator](https://github.com/VjayC/SRT-Subtitle-Translator-Validator)
 
-1. 新增/删除文件、路由或导出符号时，同步更新上面两份文档（可让 AI 助手按 `api-spec-reviewer` 技能的 refresh 流程重跑扫描脚本）。
-2. 未核实细节的条目保留 `<!-- TODO:深化 -->` 占位标记，不臆测填内容；核实后用整段真实内容替换标记。
-3. 路径、签名、行号等扫描事实来自脚本扫描结果，以最近一次扫描为准，手改前先重扫。
+A cross-platform desktop and web app to translate and validate SRT subtitles using your existing LLM subscriptions (Gemini, ChatGPT, Claude, etc.) via CLIProxyAPI - no API keys needed.
 
-## 开发
+### [CCS (Claude Code Switch)](https://github.com/kaitranntt/ccs)
 
-```powershell
-npm install
-npm --prefix ui install
-npm test                 # 跑 tests/gateway.test.js，用假上游验证核心逻辑
-npm run dev               # 后端热重载
-npm --prefix ui run dev   # 前端开发模式（5173，自动代理到 17888）
-```
+CLI wrapper for instant switching between multiple Claude accounts and alternative models (Gemini, Codex, Antigravity) via CLIProxyAPI OAuth - no API keys needed
+
+### [Quotio](https://github.com/nguyenphutrong/quotio)
+
+Native macOS menu bar app that unifies Claude, Gemini, OpenAI, and Antigravity subscriptions with real-time quota tracking and smart auto-failover for AI coding tools like Claude Code, OpenCode, and Droid - no API keys needed.
+
+### [ProxyPilot](https://github.com/Finesssee/ProxyPilot)
+
+Windows-native CLIProxyAPI fork with TUI, system tray, and multi-provider OAuth for AI coding tools - no API keys needed.
+
+### [Claude Proxy VSCode](https://github.com/uzhao/claude-proxy-vscode)
+
+VSCode extension for quick switching between Claude Code models, featuring integrated CLIProxyAPI as its backend with automatic background lifecycle management.
+
+### [ZeroLimit](https://github.com/0xtbug/zero-limit)
+
+Windows desktop app built with Tauri + React for monitoring AI coding assistant quotas via CLIProxyAPI. Track usage across Gemini, Claude, OpenAI Codex, and Antigravity accounts with real-time dashboard, system tray integration, and one-click proxy control - no API keys needed.
+
+### [CPA-XXX Panel](https://github.com/ferretgeek/CPA-X)
+
+A lightweight web admin panel for CLIProxyAPI with health checks, resource monitoring, real-time logs, auto-update, request statistics and pricing display. Supports one-click installation and systemd service.
+
+### [CLIProxyAPI Tray](https://github.com/kitephp/CLIProxyAPI_Tray)
+
+A Windows tray application implemented using PowerShell scripts, without relying on any third-party libraries. The main features include: automatic creation of shortcuts, silent running, password management, channel switching (Main / Plus), and automatic downloading and updating.
+
+### [霖君](https://github.com/wangdabaoqq/LinJun)
+
+霖君 is a cross-platform desktop application for managing AI programming assistants, supporting macOS, Windows, and Linux systems. Unified management of Claude Code, Gemini, OpenAI Codex, and other AI coding tools, with local proxy for multi-account quota tracking and one-click configuration.
+
+### [CLIProxyAPI Dashboard](https://github.com/itsmylife44/cliproxyapi-dashboard)
+
+A modern web-based management dashboard for CLIProxyAPI built with Next.js, React, and PostgreSQL. Features real-time log streaming, structured configuration editing, API key management, OAuth provider integration for Claude/Gemini/Codex, usage analytics, container management, and config sync with OpenCode via companion plugin - no manual YAML editing needed.
+
+### [All API Hub](https://github.com/qixing-jk/all-api-hub)
+
+Browser extension for one-stop management of New API-compatible relay site accounts, featuring balance and usage dashboards, auto check-in, one-click key export to common apps, in-page API availability testing, and channel/model sync and redirection. It integrates with CLIProxyAPI through the Management API for one-click provider import and config sync.
+
+### [Shadow AI](https://github.com/HEUDavid/shadow-ai)
+
+Shadow AI is an AI assistant tool designed specifically for restricted environments. It provides a stealthy operation
+mode without windows or traces, and enables cross-device AI Q&A interaction and control via the local area network (
+LAN). Essentially, it is an automated collaboration layer of "screen/audio capture + AI inference + low-friction delivery",
+helping users to immersively use AI assistants across applications on controlled devices or in restricted environments.
+
+### [ProxyPal](https://github.com/buddingnewinsights/proxypal)
+
+Cross-platform desktop app (macOS, Windows, Linux) wrapping CLIProxyAPI with a native GUI. Connects Claude, ChatGPT, Gemini, GitHub Copilot, and custom OpenAI-compatible endpoints with usage analytics, request monitoring, and auto-configuration for popular coding tools - no API keys needed.
+
+### [CLIProxyAPI Quota Inspector](https://github.com/AllenReder/CLIProxyAPI-Quota-Inspector)
+
+Ready-to-use cross-platform quota inspector for CLIProxyAPI, supporting per-account codex 5h/7d quota windows, plan-based sorting, status coloring, and multi-account summary analytics.
+
+### [CLIProxy Pool Watch](https://github.com/murasame612/CLIProxyPoolWidget)
+
+Native macOS SwiftUI app for monitoring ChatGPT/Codex account quotas in CLIProxyAPI pools. Displays account availability, Plus-base capacity, 5-hour and weekly quota bars, plan weights, and restore forecasts through the Management API.
+
+### [Panopticon](https://github.com/eltmon/panopticon-cli)
+
+Multi-agent orchestration for AI coding assistants. Runs CLIProxyAPI as a local sidecar so its agents can drive GPT models through a ChatGPT subscription, pointing Claude Code at an Anthropic-compatible endpoint with no OpenAI API key required.
+
+### [Tunnel Agent](https://github.com/Villoh/tunnel-agent)
+
+Windows desktop UI that manages CLIProxyAPI and Perplexity WebUI Scraper from a single interface, inspired by Quotio and VibeProxy. Connect OAuth providers (Claude, Gemini, Codex, Kimi, Antigravity), custom API keys, and Perplexity session accounts, then point any coding agent at the local endpoint.
+
+### [Quotio Desktop](https://github.com/xiaocoss/quotio-desktop)
+
+Cross-platform (Tauri) port of Quotio for Windows, macOS and Linux. Manages a pool of AI accounts (Codex, Claude Code, GitHub Copilot, Gemini, Antigravity, Kiro, Cursor, Trae, GLM) through CLIProxyAPI, with per-account 5-hour/weekly quota bars, Codex rate-limit reset credits with one-click reset, smart scheduling, usage statistics, and multi-instance Codex — no API keys needed.
+
+### [Universal Chat Provider](https://github.com/maxdewald/vscode-universal-chat-provider)
+
+VS Code extension that brings your Claude, ChatGPT/Codex, Antigravity, Grok, and Kimi subscriptions into GitHub Copilot Chat as native language models — and can power your Git commit messages, chat titles, and summaries too. Runs CLIProxyAPI in a fully managed background lifecycle (download, verify, supervise) shared across all windows, so it's zero-setup. No API keys needed, just OAuth.
+
+### [CPA-Tray-Powershell](https://github.com/IQ-Director/CPA-Tray-Powershell)
+
+A PowerShell-based Windows system tray launcher for CLIProxyAPI. It supports running in the background without a console window, opening the management page, keeping the backend running after the management window closes, and reopening the page from the tray. It also supports checking for CLIProxyAPI updates on startup, SHA-256 verification with rollback, one-click CLIProxyAPI restart and update, PID-validated process management, and safe service shutdown.
+
+### [Grok Search MCP](https://github.com/MapleMapleCat/Grok_Search_Mcp)
+
+An HTTP-only Model Context Protocol server that uses a CLIProxyAPI deployment to provide Grok-powered real-time web search, X/Twitter search, and model discovery to MCP clients. It adds MCP transport, client API-key management, quotas, usage tracking, and a web administration panel.
+
+### [AIUsage](https://github.com/sylearn/AIUsage)
+
+Native macOS SwiftUI dashboard for AI subscriptions and coding proxies. It manages official CLIProxyAPI releases end to end (download, verify, supervise, update, and roll back), unifies OAuth accounts and live models, and connects one gateway to Codex, Claude Code/Science, OpenCode, or OpenAI/Anthropic/Gemini clients, with optional LAN access.
+
+### [Claude Dialects](https://github.com/stefandevo/claude-dialects)
+
+Run multiple native-feeling Claude Code commands, each powered by a different model (Codex, GLM, Kimi, Gemini, Grok, MiniMax, DeepSeek, Cursor, Copilot, Claude). Every dialect launches the real Claude Code interface with its own isolated config, history, ports, and an embedded CLIProxyAPI instance linked through the Go SDK — no separate proxy install. macOS only. Learn more at [claude-dialects.cc](https://claude-dialects.cc/).
+
+### [WebBrain](https://github.com/webbrain-one/webbrain)
+
+Browser agent that can connect to CLIProxyAPI's local OpenAI-compatible endpoint as a model provider. See WebBrain's independent [setup, security, and account-risk guide](https://webbrain.one/docs/easy-cli-proxy/) for using CLIProxyAPI through EasyCLIProxyAPI.
+
+> [!NOTE]  
+> If you developed a project based on CLIProxyAPI, please open a PR to add it to this list.
+
+## More choices
+
+Those projects are ports of CLIProxyAPI or inspired by it:
+
+### [9Router](https://github.com/decolua/9router)
+
+A Next.js implementation inspired by CLIProxyAPI, easy to install and use, built from scratch with format translation (OpenAI/Claude/Gemini/Ollama), combo system with auto-fallback, multi-account management with exponential backoff, a Next.js web dashboard, and support for CLI tools (Cursor, Claude Code, Cline, RooCode) - no API keys needed.
+
+### [OmniRoute](https://github.com/diegosouzapw/OmniRoute)
+
+Never stop coding. Smart routing to FREE & low-cost AI models with automatic fallback.
+
+OmniRoute is an AI gateway for multi-provider LLMs: an OpenAI-compatible endpoint with smart routing, load balancing, retries, and fallbacks. Add policies, rate limits, caching, and observability for reliable, cost-aware inference.
+
+### [Codex Switch](https://github.com/9ycrooked/CodexSwitch)
+
+This is a tool built with Tauri 2 + Vue 3 for managing multiple OpenAI Codex desktop accounts. Switch between saved ChatGPT/Codex certification profiles, check 5-hour and weekly quota usage in real time, verify token health, view active account details, and import or save auth.json files without manual copying.
+
+> [!NOTE]  
+> If you have developed a port of CLIProxyAPI or a project inspired by it, please open a PR to add it to this list.
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
