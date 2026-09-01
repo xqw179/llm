@@ -40,3 +40,9 @@ foreach ($c in $mgwConns) {
         Write-Host "[stop] 端口 8788 由其他程序占用 (pid $($c.OwningProcess), $($proc.Name))，保留"
     }
 }
+
+# 一并停止由本项目启动的 CLIProxyAPI sidecar（8317）。
+$cliproxyScript = Join-Path $PSScriptRoot 'cliproxy.ps1'
+if (Test-Path $cliproxyScript -PathType Leaf) {
+    & $cliproxyScript -Action stop
+}

@@ -5,6 +5,7 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$cliproxyScript = Join-Path $PSScriptRoot 'cliproxy.ps1'
 
 Push-Location $root
 try {
@@ -24,8 +25,18 @@ try {
         Write-Host '[start] 首次运行：从 providers.example.json 生成 config/providers.json，请稍后在面板或该文件里填真实 provider'
     }
 
-    Write-Host '[start] 启动 local-llm-gateway ...'
-    node server/src/index.js
+    Write-Host '[start] 启动 CLIProxyAPI ...'
+    $cliproxyStarted = & $cliproxyScript -Action start
+
+    try {
+        Write-Host '[start] 启动 local-llm-gateway ...'
+        node server/src/index.js
+    }
+    finally {
+        if ($cliproxyStarted -eq $true) {
+            & $cliproxyScript -Action stop
+        }
+    }
 }
 finally {
     Pop-Location

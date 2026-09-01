@@ -5,3 +5,13 @@ config/providers.json
 logs/
 *.local
 .env
+
+# CLIProxyAPI 本机运行时：二进制、OAuth 凭据、配置、日志和管理状态不入库
+.zcode/
+/cli-proxy-api.exe
+/cliproxy.zip
+/config.example.yaml
+/server.log
+/LICENSE
+/README_CN.md
+/nul
