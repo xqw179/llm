@@ -59,4 +59,8 @@ export const api = {
   test: (payload) => request('/api/test', { method: 'POST', body: JSON.stringify(payload) }),
 
   spend: () => request('/api/spend'),
+
+  // token 用量总账（服务端持久累计，跨重启不清零）
+  usage: () => request('/api/usage'),
+  clearUsage: () => request('/api/usage', { method: 'DELETE' }),
 };

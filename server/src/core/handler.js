@@ -3,6 +3,7 @@ import { pickCandidates } from './router.js';
 import { callProvider } from '../upstreams/request.js';
 import { iterateSSE, sseFrame, sseDone } from './sse.js';
 import { summarizeBody } from './logger.js';
+import { classifyAgent } from './usageLedger.js';
 import {
   canonicalToChatRequest, canonicalToResponsesRequest, canonicalToMessagesRequest,
   chatResponseToCanonical, responsesResponseToCanonical, messagesResponseToCanonical,
@@ -42,8 +43,11 @@ const CLIENT_ENCODERS = {
 // clientKind: 'chat' | 'responses' | 'messages' —— 决定客户端期望的返回协议
 // providerId 仅供管理面板的定向测试使用；正常请求不传，仍按路由优先级故障转移。
 export async function handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId }) {
-  const { cfg, health, logs } = app;
+  const { cfg, health, logs, ledger } = app;
   const model = canonical.model;
+  // 下游客户端类型：从 User-Agent 猜（codex / zcode / browser / curl …），
+  // 进请求日志的 client_agent 字段和用量总账的 agent 维度。
+  const clientAgent = classifyAgent(req?.headers?.['user-agent']);
   let candidates;
   if (providerId) {
     // 定向测试：面板已校验 provider 属于该路由，这里从同一条路由里取出
@@ -130,7 +134,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         if (isLast || !result.errorInfo?.retriable) {
           logs.add({
             trace_id: traceId,
-            client_kind: clientKind,
+            client_kind: clientKind, client_agent: clientAgent,
             model,
             attempts,
             final_status: result.status ?? 502,
@@ -172,8 +176,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         if (clientGone.signal.aborted) return;
         health.recordSuccess(provider.id, model);
         c.model = model; // 回显网关 ID，与非流式路径一致
+        ledger?.record(model, provider.id, clientAgent, c.usage);
         logs.add({
-          trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: provider.id,
           upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt,
           stream_mismatch: 'upstream_stream_client_json',
@@ -188,7 +193,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         await forwardStream({
           app, clientKind, providerType: provider.type, providerId: provider.id, model, upstreamModel,
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
-          clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs,
+          clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs, clientAgent,
         });
         return;
       }
@@ -228,8 +233,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (wantStream) {
         // 上游少给了流：把完整响应拆成合法的流式事件发给客户端
         writeSyntheticStream({ clientKind, model, canonicalResponse: c, res });
+        ledger?.record(model, provider.id, clientAgent, c.usage);
         logs.add({
-          trace_id: traceId, client_kind: clientKind, model, provider_id: provider.id,
+          trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: provider.id,
           upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt, cost,
           stream: true, stream_mismatch: 'upstream_json_client_stream',
@@ -239,9 +245,10 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         return;
       }
 
+      ledger?.record(model, provider.id, clientAgent, c.usage);
       logs.add({
         trace_id: traceId,
-        client_kind: clientKind,
+        client_kind: clientKind, client_agent: clientAgent,
         model,
         provider_id: provider.id,
         upstream_model: upstreamModel,
@@ -263,7 +270,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
     if (res.headersSent) return;
     logs.add({
       trace_id: traceId,
-      client_kind: clientKind,
+      client_kind: clientKind, client_agent: clientAgent,
       model,
       attempts,
       final_status: 502,
@@ -318,9 +325,9 @@ const IDLE_TIMEOUT_MS = 120000;
 
 async function forwardStream({
   app, clientKind, providerType, providerId, model, upstreamModel, upstreamRes, req, res,
-  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs,
+  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs, clientAgent,
 }) {
-  const { health, logs } = app;
+  const { health, logs, ledger } = app;
   idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -410,7 +417,7 @@ async function forwardStream({
     // 日志单独记一种状态，避免把用户没收到的回复算成 200 成功请求。
     if (clientGone?.signal.aborted || res.destroyed) {
       logs.add({
-        trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+        trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 499, duration_ms: Date.now() - startedAt,
         stream: true, error: 'client_aborted', text_length: textLength, cost,
         ...usageLogFields(ctx._finalUsage),
@@ -424,7 +431,7 @@ async function forwardStream({
       finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'error' });
       health.recordFailure(providerId, model, upstreamError);
       logs.add({
-        trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+        trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 599, duration_ms: Date.now() - startedAt,
         stream: true, error: upstreamError, text_length: textLength, cost,
         ...usageLogFields(ctx._finalUsage),
@@ -440,8 +447,9 @@ async function forwardStream({
     // 了带 finish_reason 的最后一个 chunk。
     finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'ok' });
     health.recordSuccess(providerId, model);
+    ledger?.record(model, providerId, clientAgent, ctx._finalUsage);
     logs.add({
-      trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+      trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       upstream_model: upstreamModel,
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
       stream: true, text_length: textLength, cost,
@@ -452,7 +460,7 @@ async function forwardStream({
     // 客户端断开导致的读流失败同样不该记成上游故障
     if (clientGone?.signal.aborted || res.destroyed) {
       logs.add({
-        trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+        trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 499, duration_ms: Date.now() - startedAt,
         stream: true, error: 'client_aborted', text_length: textLength, cost,
         ...usageLogFields(ctx._finalUsage),
@@ -465,7 +473,7 @@ async function forwardStream({
     const kind = upstreamError || 'stream_interrupted';
     health.recordFailure(providerId, model, kind);
     logs.add({
-      trace_id: traceId, client_kind: clientKind, model, provider_id: providerId,
+      trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,
       stream: true, error: kind, text_length: textLength, cost,
       ...usageLogFields(ctx._finalUsage),

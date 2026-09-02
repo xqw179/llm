@@ -16,6 +16,7 @@ const FAKE_PORT = 18802;
 const GW_PORT = 18889;
 // 与 gateway.test.js 相同的隔离原则:saveConfig 绝不能碰到真实 providers.json
 const TEST_CONFIG_PATH = path.join(os.tmpdir(), `llgw-sdk-compat-config-${process.pid}-${Date.now()}.json`);
+const TEST_LEDGER_PATH = path.join(os.tmpdir(), `llgw-sdk-compat-ledger-${process.pid}-${Date.now()}.json`);
 
 let fakeServer;
 let gwServer;
@@ -48,7 +49,7 @@ test.before(async () => {
       'resp-tool-model': [{ provider_id: 'resp-tool', priority: 1, enabled: true }],
     },
   };
-  const app = createApp(cfg, { configPath: TEST_CONFIG_PATH });
+  const app = createApp(cfg, { configPath: TEST_CONFIG_PATH, ledgerPath: TEST_LEDGER_PATH });
   await new Promise((resolve) => { gwServer = app.listen(GW_PORT, '127.0.0.1', resolve); });
   client = new OpenAI({
     apiKey: 'test-local-key',

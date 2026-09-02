@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api.js';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
+import { formatTokens, formatHitRate } from '../tokenUsage.js';
 
 // 合并原 Health / Logs 两页：上半健康表，下半增量日志流。
 // 日志轮询走 ?after_seq= 增量接口，只搬新增条目；页面不可见时整体停摆。
@@ -46,6 +47,101 @@ function SpendCard() {
           </table>
         </>
       )}
+    </div>
+  );
+}
+
+// Token 用量统计卡：读服务端持久化总账（/api/usage，按 模型×provider×下游agent
+// 累计、落盘跨重启不清零）。口径：只计成功请求；input 含缓存命中；
+// 上游没报 usage 的成功请求计入调用次数但 token 记 0。
+function TokenUsageCard() {
+  const [usage, setUsage] = useState(null);
+  const load = useCallback(async () => {
+    try { setUsage(await api.usage()); } catch {}
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  // 总账变化节奏比日志慢，跟随观测页 3 秒轮询刷新即可
+  useVisiblePolling(load, 3000, [load]);
+
+  const t = usage?.totals;
+  if (!t || t.calls === 0) {
+    return (
+      <div className="card" style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Token 用量（累计总账）</div>
+        <span style={{ color: 'var(--muted)', fontSize: 13 }}>暂无成功请求的用量记录</span>
+      </div>
+    );
+  }
+  return (
+    <div className="card" style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Token 用量（累计总账，重启不清零）</div>
+      {/* 顶部大数字块：第一眼看的总量；总 Tokens = 输入 + 输出 */}
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+        {[
+          { label: '总 Tokens', value: formatTokens(t.input_tokens + t.output_tokens), color: 'var(--text)' },
+          { label: '输入', value: formatTokens(t.input_tokens), color: 'var(--text)' },
+          { label: '输出', value: formatTokens(t.output_tokens), color: 'var(--text)' },
+          { label: '缓存命中', value: formatTokens(t.cache_read_tokens), color: 'var(--ok)' },
+          { label: '缓存命中率', value: formatHitRate(t.cache_hit_rate), color: 'var(--ok)' },
+          { label: '调用次数', value: String(t.calls), color: 'var(--text)' },
+        ].map((s) => (
+          <div
+            key={s.label}
+            style={{
+              flex: '1 1 120px', minWidth: 120, background: 'var(--panel-2)',
+              border: '1px solid var(--border)', borderRadius: 8, padding: '10px 12px',
+            }}
+          >
+            <div style={{ fontSize: 20, fontWeight: 700, color: s.color }}>{s.value}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* 下游 agent 维度：谁在用网关一目了然 */}
+      {(usage.by_agent?.length || 0) > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>按下游客户端</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {usage.by_agent.map((a) => (
+              <span
+                key={a.agent}
+                className="badge muted"
+                title={`输入 ${formatTokens(a.input_tokens)} · 输出 ${formatTokens(a.output_tokens)}`}
+              >
+                {a.agent} · {a.calls} 次 · {formatTokens(a.input_tokens + a.output_tokens)} tok
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <table>
+        <thead>
+          <tr>
+            <th>模型 / Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th>
+          </tr>
+        </thead>
+        <tbody>
+          {usage.groups.map((g) => (
+            <tr key={g.key}>
+              <td><strong>{g.model}</strong> <span className="meta">via {g.provider_id}</span></td>
+              <td>{g.agent}</td>
+              <td>{g.calls}</td>
+              <td>{formatTokens(g.input_tokens)}</td>
+              <td>{formatTokens(g.output_tokens)}</td>
+              <td>{formatTokens(g.input_tokens + g.output_tokens)}</td>
+              <td>
+                {formatTokens(g.cache_read_tokens)}
+                <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="meta" style={{ marginTop: 6 }}>
+        自网关首次启用总账起累计；明细表较大时按调用次数排序
+      </div>
     </div>
   );
 }
@@ -156,6 +252,8 @@ export default function ObservePage() {
       </div>
       {error && <div className="alert err">{error}</div>}
 
+      <TokenUsageCard />
+
       <SpendCard />
 
       <div className="card">
@@ -205,6 +303,9 @@ export default function ObservePage() {
                 <strong>{log.model}</strong>{' '}
                 <span className="meta">via {log.client_kind}</span>{' '}
                 {log.provider_id && <span className="meta">→ {log.provider_id}</span>}
+                {log.client_agent && log.client_agent !== 'unknown' && (
+                  <span className="badge muted" title="下游客户端类型（按 User-Agent 识别）">{log.client_agent}</span>
+                )}
                 {log.stream && <span className="badge muted">stream</span>}
                 {typeof log.cost === 'number' && <span className="badge muted">${log.cost.toFixed(6)}</span>}
                 {/* 缓存命中量是判断提示缓存有没有真的生效的唯一信号，直接摆在行首 */}

@@ -15,6 +15,7 @@ const GW_PORT = 18888;
 // 绝不能落在真实的 config/providers.json —— 之前这里没隔离，一次测试运行
 // 直接覆盖过用户手工配置的真实 provider 列表。
 const TEST_CONFIG_PATH = path.join(os.tmpdir(), `llgw-test-config-${process.pid}-${Date.now()}.json`);
+const TEST_LEDGER_PATH = path.join(os.tmpdir(), `llgw-test-ledger-${process.pid}-${Date.now()}.json`);
 
 let fakeServer;
 let gwServer;
@@ -210,7 +211,7 @@ test.before(async () => {
     },
   };
 
-  app = createApp(cfg, { configPath: TEST_CONFIG_PATH });
+  app = createApp(cfg, { configPath: TEST_CONFIG_PATH, ledgerPath: TEST_LEDGER_PATH });
   await new Promise((resolve) => {
     gwServer = app.listen(GW_PORT, '127.0.0.1', resolve);
   });

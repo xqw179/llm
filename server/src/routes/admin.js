@@ -326,6 +326,16 @@ export function createAdminRouter(app) {
     res.status(204).end();
   });
 
+  // ---- token 用量总账：跨重启持久累计，与易失的 /api/logs 不同 ----
+  router.get('/usage', (req, res) => {
+    res.json(app.ledger.snapshot());
+  });
+
+  router.delete('/usage', (req, res) => {
+    app.ledger.clear();
+    res.status(204).end();
+  });
+
   // ---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----
   router.post('/test', async (req, res) => {
     const { model, provider_id, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};

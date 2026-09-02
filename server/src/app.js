@@ -2,19 +2,19 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
-import { loadConfig, saveConfig, CONFIG_PATH } from './config/loader.js';
+import { loadConfig, saveConfig, CONFIG_PATH, ROOT } from './config/loader.js';
 import { HealthStore } from './core/health.js';
 import { LogRing } from './core/logger.js';
+import { UsageLedger } from './core/usageLedger.js';
 import { createV1Router } from './routes/v1.js';
 import { createAdminRouter } from './routes/admin.js';
 import { localAuth } from './middleware/auth.js';
-import { ROOT } from './config/loader.js';
 
 // 创建应用实例。app.cfg / app.health / app.logs 是三个可变运行态。
 // admin 路由必须调用 app.saveConfig()（而不是直接 import saveConfig）来落盘，
 // 这样测试传入 configPath 指向临时文件时，写入也会落在同一个隔离路径，
 // 不会碰到真实的 config/providers.json。
-export function createApp(cfgOverride, { configPath = CONFIG_PATH } = {}) {
+export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
@@ -26,6 +26,9 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH } = {}) {
   app.cfg = cfg;
   app.health = health;
   app.logs = logs;
+  // token 用量总账：落盘跨重启累计（日志环是易失的，这里是面板用量卡的数据源）。
+  // 测试可传临时 ledgerPath，避免 fake upstream 数据写进开发机的真实总账。
+  app.ledger = new UsageLedger(ledgerPath || path.join(ROOT, 'logs', 'usage-ledger.json'));
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
