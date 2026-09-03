@@ -2,13 +2,21 @@
 # 用法：
 #   Set-Location D:\workspace\local-llm-gateway
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
+param([switch]$LockHeld)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cliproxyScript = Join-Path $PSScriptRoot 'cliproxy.ps1'
+$mutex = $null
+$ownsLock = $false
 
 Push-Location $root
 try {
+    if (-not $LockHeld) {
+        $mutex = New-Object Threading.Mutex($false, 'Local\local-llm-gateway-lifecycle')
+        try { $ownsLock = $mutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $ownsLock = $true }
+        if (-not $ownsLock) { throw '等待 local-llm-gateway 生命周期锁超时（30s）' }
+    }
     if (-not (Test-Path (Join-Path $root 'node_modules'))) {
         Write-Host '[start] 安装后端依赖...'
         npm install
@@ -29,7 +37,16 @@ try {
     $cliproxyStarted = & $cliproxyScript -Action start
 
     try {
-        Write-Host '[start] 启动 local-llm-gateway ...'
+        # 健康检查异步跑：结果写入 logs/health.log，控制台继续留给网关日志。
+        # 网关起来后 mgw(8788) 才会被拉起，所以给 30s 轮询窗口。
+        $healthScript = Join-Path $PSScriptRoot 'health-check.ps1'
+        Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$healthScript`"") `
+            -WorkingDirectory $root -WindowStyle Hidden | Out-Null
+
+        # 启动临界区结束：允许 stop/restart 获取生命周期锁；Node 常驻本身不持锁。
+        if ($ownsLock -and $mutex) { $mutex.ReleaseMutex() | Out-Null; $ownsLock = $false }
+        Write-Host '[start] 启动 local-llm-gateway ... (健康检查约 30s 后写入 logs\health.log)'
         node server/src/index.js
     }
     finally {
@@ -39,5 +56,7 @@ try {
     }
 }
 finally {
+    if ($ownsLock -and $mutex) { $mutex.ReleaseMutex() | Out-Null }
+    if ($mutex) { $mutex.Dispose() }
     Pop-Location
 }

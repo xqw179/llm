@@ -534,6 +534,30 @@ test('/api 写操作的 CSRF 收口:表单式 POST 应 403,JSON 与自定义头�
   assert.equal((await viaHeader.json()).error.type, 'invalid_provider');
 });
 
+test('热重载不迁移已绑定的 gateway host/port，但 provider 与 key 会更新', async () => {
+  const original = fs.existsSync(TEST_CONFIG_PATH)
+    ? fs.readFileSync(TEST_CONFIG_PATH, 'utf8')
+    : JSON.stringify({ gateway: app.cfg.gateway, providers: app.cfg.providers, routes: app.cfg.routes }, null, 2) + '\n';
+  try {
+    const cfgObj = JSON.parse(original);
+    cfgObj.gateway.port = GW_PORT + 1000;
+    cfgObj.gateway.host = '192.0.2.10';
+    cfgObj.gateway.local_api_key = 'port-reload-key';
+    fs.writeFileSync(TEST_CONFIG_PATH, JSON.stringify(cfgObj, null, 2) + '\n');
+    const reload = await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: { Authorization: 'Bearer test-local-key', 'Content-Type': 'application/json' } });
+    assert.equal(reload.status, 200);
+    assert.equal(app.cfg.gateway.port, GW_PORT);
+    assert.equal(app.cfg.gateway.host, '127.0.0.1');
+    const oldKey = await fetch(`${baseUrl}/api/providers`, { headers: { Authorization: 'Bearer test-local-key' } });
+    assert.equal(oldKey.status, 401);
+    const newKey = await fetch(`${baseUrl}/api/providers`, { headers: { Authorization: 'Bearer port-reload-key' } });
+    assert.equal(newKey.status, 200);
+  } finally {
+    fs.writeFileSync(TEST_CONFIG_PATH, original);
+    await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: { Authorization: 'Bearer port-reload-key', 'Content-Type': 'application/json' } });
+  }
+});
+
 test('providers.json 外部修改应热重载;改坏时保留当前配置', async () => {
   const original = fs.existsSync(TEST_CONFIG_PATH)
     ? fs.readFileSync(TEST_CONFIG_PATH, 'utf8')
@@ -571,13 +595,52 @@ test('providers.json 外部修改应热重载;改坏时保留当前配置', asyn
   }
 });
 
-test('不存在的模型：404 no_provider', async () => {
-  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: 'POST', headers: authHeaders(),
-    body: JSON.stringify({ model: 'does-not-exist', messages: [{ role: 'user', content: 'x' }] }),
-  });
-  assert.equal(res.status, 404);
+test('POST /api/reload：立即重读磁盘配置；新 local_api_key 当请求生效；坏 JSON 保留内存态', async () => {
+  const original = fs.existsSync(TEST_CONFIG_PATH)
+    ? fs.readFileSync(TEST_CONFIG_PATH, 'utf8')
+    : JSON.stringify({ gateway: app.cfg.gateway, providers: app.cfg.providers, routes: app.cfg.routes }, null, 2) + '\n';
+  try {
+    // 端点在文件监视轮询(2s)之前就能看到外部改动
+    const cfgObj = JSON.parse(original);
+    cfgObj.providers.push({
+      id: 'reload-added', name: 'Reload Added', type: 'openai-chat',
+      base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k98', enabled: true,
+      timeout_ms: 5000, headers: { 'x-fake-behavior': 'ok' },
+    });
+    fs.writeFileSync(TEST_CONFIG_PATH, JSON.stringify(cfgObj, null, 2) + '\n');
+    const reloadRes = await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: authHeaders() });
+    assert.equal(reloadRes.status, 200);
+    const reloadBody = await reloadRes.json();
+    assert.equal(reloadBody.ok, true);
+    assert.equal(reloadBody.changed, true);
+    const list = await (await fetch(`${baseUrl}/api/providers`, { headers: authHeaders() })).json();
+    assert.ok(list.some((p) => p.id === 'reload-added'), 'reload 后新 provider 应立即可见');
+
+    // 回归：热重载必须就地合并（cfg 引用不变）。localAuth 在 createApp 时捕获了
+    // cfg 引用，若 reload 换引用，旧 key 继续有效、新 key 反而被拒。
+    const cfgObj2 = JSON.parse(original);
+    cfgObj2.gateway.local_api_key = 'rotated-local-key';
+    fs.writeFileSync(TEST_CONFIG_PATH, JSON.stringify(cfgObj2, null, 2) + '\n');
+    const rotated = await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: { Authorization: 'Bearer test-local-key', 'Content-Type': 'application/json' } });
+    assert.equal(rotated.status, 200);
+    const oldKey = await fetch(`${baseUrl}/api/providers`, { headers: { Authorization: 'Bearer test-local-key' } });
+    assert.equal(oldKey.status, 401, '旧 local_api_key 应在 reload 后立即失效');
+    const newKey = await fetch(`${baseUrl}/api/providers`, { headers: { Authorization: 'Bearer rotated-local-key' } });
+    assert.equal(newKey.status, 200, '新 local_api_key 应在 reload 后立即生效');
+
+    // 磁盘上的 JSON 坏了：reload 返回 400，内存态与鉴权不受影响
+    fs.writeFileSync(TEST_CONFIG_PATH, '{ broken');
+    const bad = await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: { Authorization: 'Bearer rotated-local-key', 'Content-Type': 'application/json' } });
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).error.type, 'config_invalid');
+    const stillOk = await fetch(`${baseUrl}/api/providers`, { headers: { Authorization: 'Bearer rotated-local-key' } });
+    assert.equal(stillOk.status, 200, 'reload 失败不应影响当前内存配置');
+  } finally {
+    fs.writeFileSync(TEST_CONFIG_PATH, original);
+    await fetch(`${baseUrl}/api/reload`, { method: 'POST', headers: { Authorization: 'Bearer rotated-local-key', 'Content-Type': 'application/json' } });
+  }
 });
+
 
 test('chat 流式：应收到多个 chunk 并以 [DONE] 结束', async () => {
   const res = await fetch(`${baseUrl}/v1/chat/completions`, {

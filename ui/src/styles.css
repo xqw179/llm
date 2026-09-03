@@ -233,9 +233,19 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .dot.cooling { background: var(--warn); }
 .dot.unknown { background: transparent; border: 1px solid var(--muted); }
 
-/* ---- 观测页：上健康表 + 下日志流 ---- */
+/* ---- 观测页：用量/健康/日志三个子页签 ---- */
 .observe-hint { color: var(--muted); font-size: 12px; }
 .cooldown-left { color: var(--warn); font-size: 12px; }
+.observe-tabs {
+  display: flex; gap: 4px; margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.observe-tabs button {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); font-size: 14px; padding: 8px 14px; cursor: pointer;
+}
+.observe-tabs button:hover { color: var(--text); }
+.observe-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 
 /* ---- Providers 类型分组 ---- */
 .provider-group-row th {

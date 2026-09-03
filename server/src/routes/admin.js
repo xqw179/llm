@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { maskKey, PROVIDER_TYPES, DEFAULT_LOCAL_API_KEY } from '../config/loader.js';
+import { maskKey, PROVIDER_TYPES, DEFAULT_LOCAL_API_KEY, loadConfig } from '../config/loader.js';
 import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
@@ -327,8 +327,12 @@ export function createAdminRouter(app) {
   });
 
   // ---- token 用量总账：跨重启持久累计，与易失的 /api/logs 不同 ----
+  // ?since_days=N 只统计最近 N 天内有调用的组（按组级 updated_at 过滤），
+  // 供面板在"活跃用量/全部累计"之间切换；不传返回全量。
   router.get('/usage', (req, res) => {
-    res.json(app.ledger.snapshot());
+    const days = Number(req.query.since_days);
+    const sinceMs = Number.isFinite(days) && days > 0 ? Date.now() - days * 86400_000 : undefined;
+    res.json(app.ledger.snapshot(sinceMs));
   });
 
   router.delete('/usage', (req, res) => {
@@ -369,6 +373,31 @@ export function createAdminRouter(app) {
       local_api_key: maskKey(local_api_key),
       local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
     });
+  });
+
+  // ---- 手动热重载：从磁盘重读 providers.json 并就地合并 ----
+  // 面板保存走的是内存态→落盘，不经过这里；这个端点针对"手改了配置文件、
+  // 又不想等 2s 轮询或重启进程"的场景。与文件监视共用 app.applyConfig，
+  // 鉴权等启动期捕获引用的组件同样能读到新值。
+  // 注意：gateway.host/port/listen 相关字段变化仍需重启（socket 已绑定）。
+  router.post('/reload', (req, res) => {
+    try {
+      const fresh = loadConfig(app.configPath);
+      const changed = app.applyConfig(fresh);
+      app.logs.add({ type: 'config_reloaded', final_status: 200, message: 'POST /api/reload 手动热重载' });
+      res.json({
+        ok: true,
+        changed,
+        providers: app.cfg.providers.length,
+        models: Object.keys(app.cfg.routes).length,
+        note: 'gateway.host/port 变化需重启进程才能生效',
+      });
+    } catch (err) {
+      const msg = `重载失败，保留当前配置: ${err.message}`;
+      console.warn(`[config] ${msg}`);
+      app.logs.add({ type: 'config_reload_failed', final_status: 500, message: msg });
+      res.status(400).json({ error: { type: 'config_invalid', message: msg } });
+    }
   });
 
   return router;

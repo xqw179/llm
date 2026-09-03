@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
-import { loadConfig, saveConfig, CONFIG_PATH, ROOT } from './config/loader.js';
+import { loadConfig, saveConfig, mergeConfigInPlace, CONFIG_PATH, ROOT } from './config/loader.js';
 import { HealthStore } from './core/health.js';
 import { LogRing } from './core/logger.js';
 import { UsageLedger } from './core/usageLedger.js';
@@ -32,6 +32,18 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } 
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
+  // 统一的热重载入口：就地合并新配置（保持 cfg 引用不变，localAuth / DNS rebinding
+  // 防护这些启动时捕获引用的组件才能读到新值），并刷新 HealthStore 的冷却参数。
+  // 文件监视与 POST /api/reload 都走这里，行为一致。loadConfig 抛错时调用方处理。
+  app.applyConfig = (fresh) => {
+    const changed = mergeConfigInPlace(app.cfg, fresh);
+    if (changed) {
+      health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
+      health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+    }
+    return changed;
+  };
+
   // ---- providers.json 热重载 ----
   // 网关只在启动时读一次配置;运行中手改 providers.json 既不生效,还会在下次
   // 面板保存时被内存态静默覆盖。这里轮询 mtime(2s,跨平台比 fs.watch 稳),
@@ -52,8 +64,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } 
       const fresh = loadConfig(configPath);
       lastSeen = { mtimeMs: stat.mtimeMs, size: stat.size };
       lastLoadFailed = false;
-      if (JSON.stringify(fresh) === JSON.stringify(app.cfg)) return;
-      app.cfg = fresh;
+      if (!app.applyConfig(fresh)) return;
       app.logs.add({ type: 'config_reloaded', final_status: 200, message: 'providers.json 被外部修改，已热重载' });
       console.log('[config] providers.json changed on disk, reloaded');
     } catch (err) {

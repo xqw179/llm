@@ -96,8 +96,19 @@ export class UsageLedger {
   }
 
   // 面板数据：groups 按 模型×provider×agent；另给一份按 agent 汇总的视图。
-  snapshot() {
-    const groups = [...this.groups.values()].map((g) => ({ ...g }));
+  // sinceMs：只统计该毫秒时间戳之后（含）有调用的组——每组最后调用时间记在
+  // updated_at（ISO 字符串），落盘恢复后依然可按窗口过滤。组级别精度：窗口外
+  // 的整组剔除、窗口内的整组计入，不拆分单次调用（总账只存累计值，拆不开）。
+  // 不传或非法则返回全量，行为与旧版一致。
+  snapshot(sinceMs) {
+    const since = Number.isFinite(sinceMs) ? sinceMs : null;
+    let groups = [...this.groups.values()].map((g) => ({ ...g }));
+    if (since != null) {
+      groups = groups.filter((g) => {
+        const t = Date.parse(g.updated_at);
+        return Number.isFinite(t) && t >= since;
+      });
+    }
     const agentMap = new Map();
     for (const g of groups) {
       if (!agentMap.has(g.agent)) {

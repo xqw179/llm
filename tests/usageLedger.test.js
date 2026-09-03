@@ -77,3 +77,58 @@ test('clear：清空内存并立即写空文件', () => {
   assert.equal(ledger.snapshot().totals.calls, 0);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).groups.length, 0);
 });
+
+test('snapshot(sinceMs)：窗口内整组计入，窗口外整组剔除', () => {
+  // 用可注入的 now 控制时间，不依赖真实时钟
+  let fake = Date.now() - 40 * 86400_000; // 40 天前
+  const file = tmpLedgerPath('window');
+  const ledger = new UsageLedger(file, { now: () => fake });
+  ledger.record('old-model', 'p', 'codex', { input: 100, output: 10 }); // 40 天前
+  fake = Date.now() - 3 * 86400_000;
+  ledger.record('fresh-model', 'p', 'codex', { input: 50, output: 5 });  // 3 天前
+  ledger.flush();
+
+  // 全量：不传参行为与旧版一致
+  const all = ledger.snapshot();
+  assert.equal(all.totals.calls, 2);
+  assert.equal(all.groups.length, 2);
+
+  // 近 7 天：只有 fresh-model
+  const week = ledger.snapshot(Date.now() - 7 * 86400_000);
+  assert.equal(week.groups.length, 1);
+  assert.equal(week.groups[0].model, 'fresh-model');
+  assert.equal(week.totals.calls, 1);
+  assert.equal(week.totals.input_tokens, 50);
+  assert.equal(week.by_agent[0].calls, 1, 'by_agent 也应随窗口过滤');
+
+  // 窗口过窄：全空但不抛错，命中率 null
+  const narrow = ledger.snapshot(Date.now());
+  assert.equal(narrow.totals.calls, 0);
+  assert.equal(narrow.totals.cache_hit_rate, null);
+
+  // 窗口过滤必须跨重启可用（updated_at 落盘恢复）
+  const reopened = new UsageLedger(file);
+  const after = reopened.snapshot(Date.now() - 7 * 86400_000);
+  assert.equal(after.groups.length, 1);
+  assert.equal(after.groups[0].model, 'fresh-model');
+});
+
+test('snapshot(sinceMs)：updated_at 缺失/非法的旧组视为窗口外，不误判为活跃', () => {
+  const file = tmpLedgerPath('legacy');
+  const ledger = new UsageLedger(file);
+  ledger.record('m1', 'p', 'codex', { input: 10 });
+  ledger.flush();
+  // 模拟旧版本落盘：手写一条没有 updated_at 的组
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.groups.push({ key: 'm0::p::codex', model: 'm0', provider_id: 'p', agent: 'codex', calls: 3, input_tokens: 30, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, updated_at: '' });
+  fs.writeFileSync(file, JSON.stringify(raw));
+
+  const reopened = new UsageLedger(file);
+  const week = reopened.snapshot(Date.now() - 86400_000);
+  assert.equal(week.groups.length, 1, '无 updated_at 的组不应进入窗口');
+  assert.equal(week.groups[0].model, 'm1');
+  // 全量视图仍包含它，历史数字不丢
+  const all = reopened.snapshot();
+  assert.equal(all.groups.length, 2);
+  assert.equal(all.totals.calls, 4);
+});

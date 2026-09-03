@@ -1,30 +1,64 @@
 ﻿# 带上游代理环境变量启动网关：Node/Go 服务端程序不读 Windows 系统代理，
 # 直连型 provider（pie/x/just/go/nvidia 等）的出站必须靠这两个变量走 v2ray。
-# CLIProxyAPI 自己的代理在 .zcode/cliproxy/config.yaml 的 proxy-url 里，不在此处。
+# CLIProxyAPI 自己的代理在 .zcode/cliproxy/config.yaml 里，不在此处。
 #
 # 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1            # 前台启动
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Background # 后台启动（写 logs/gateway.out.log）
-#
-# 前提：v2ray 已运行，HTTP 入站端口 10808（与 CLIProxyAPI config.yaml 的 proxy-url 一致）。
-
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Background
 param(
     [string]$Proxy = 'http://127.0.0.1:10808',
-    [switch]$Background
+    [switch]$Background,
+    [switch]$LockHeld
 )
 
 $ErrorActionPreference = 'Stop'
-$env:HTTP_PROXY = $Proxy
-$env:HTTPS_PROXY = $Proxy
-# 本地回环绝不能进代理：merge(8788) 与 CLIProxyAPI(8317) 的内网跳转会被截走
-$env:NO_PROXY = '127.0.0.1,localhost'
-# Node 24 实验开关：让 fetch/undici 读 HTTP(S)_PROXY（只认 http:// 代理地址，不认 socks5://）
-$env:NODE_USE_ENV_PROXY = '1'
+$root = Split-Path -Parent $PSScriptRoot
+$originalProxyEnv = @{
+    HTTP_PROXY = $env:HTTP_PROXY
+    HTTPS_PROXY = $env:HTTPS_PROXY
+    NO_PROXY = $env:NO_PROXY
+    NODE_USE_ENV_PROXY = $env:NODE_USE_ENV_PROXY
+}
+function Assert-ProxyNodeVersion {
+    $versionText = (& node --version 2>$null).Trim()
+    if ($versionText -notmatch '^v(\d+)\.(\d+)\.') { throw "无法识别 Node 版本: $versionText" }
+    $major = [int]$Matches[1]
+    $minor = [int]$Matches[2]
+    # NODE_USE_ENV_PROXY 从 Node 24.5.0 / 22.21.0 起可用；更早版本会静默直连。
+    if (($major -eq 24 -and $minor -lt 5) -or ($major -eq 22 -and $minor -lt 21) -or ($major -lt 22)) {
+        throw "当前 Node.js 为 $versionText；本脚本要求 Node.js 24.5+（或 22.21+），以确保 NODE_USE_ENV_PROXY 生效"
+    }
+}
 
-Write-Host "[start-with-proxy] 代理环境变量: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+function Merge-NoProxy {
+    param([string]$Existing)
+    $items = @($Existing -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($loopback in @('127.0.0.1', 'localhost', '::1')) {
+        if ($items -notcontains $loopback) { $items += $loopback }
+    }
+    return $items -join ','
+}
 
-if ($Background) {
-    & (Join-Path $PSScriptRoot 'start-background.ps1')
-} else {
-    & (Join-Path $PSScriptRoot 'start.ps1')
+try {
+    Assert-ProxyNodeVersion
+    # 变量只存在于该脚本及其子进程，不污染调用者 shell。
+    $env:HTTP_PROXY = $Proxy
+    $env:HTTPS_PROXY = $Proxy
+    $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
+    $env:NODE_USE_ENV_PROXY = '1'
+    Write-Host "[start-with-proxy] 代理环境变量: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+
+    $childScript = if ($Background) { Join-Path $PSScriptRoot 'start-background.ps1' } else { Join-Path $PSScriptRoot 'start.ps1' }
+    if ($LockHeld) {
+        & $childScript -LockHeld:$true
+    } else {
+        & $childScript
+    }
+}
+finally {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY')) {
+        $value = $originalProxyEnv[$name]
+        if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item "Env:$name" $value }
+    }
 }

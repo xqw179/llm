@@ -49,12 +49,15 @@ async function mgwPingOk() {
 // ---- 子进程自愈：中途退出后自动重拉,不再等下次网关重启 ----
 
 let activeChild = null;
+let activeChildOwned = false;
 let respawnTimer = null;
 let respawnAttempts = 0;
+let shuttingDown = false;
 const RESPAWN_DELAY_MS = 5000;
 const MAX_RESPAWNS = 3;
 
 function scheduleRespawn() {
+  if (shuttingDown || !activeChildOwned) return;
   if (respawnTimer) return;
   if (respawnAttempts >= MAX_RESPAWNS) {
     console.warn(`[mgw-proxy] 已连续 ${respawnAttempts} 次自动重启未成功,放弃(下次网关重启再试);merge 路由将持续失败`);
@@ -111,9 +114,13 @@ export async function ensureMgwProxy() {
   if (!fs.existsSync(MGW_SCRIPT)) return 'missing-script';
 
   if (await isPortListening(MGW_PORT)) {
-    if (await mgwPingOk()) return 'reused-running';
+    if (await mgwPingOk()) {
+      activeChildOwned = false;
+      return 'reused-running';
+    }
     // 旧版本实例没有 ping 路径但功能上仍然正确,继续复用只损失一点确定性;
     // 无关进程占端口时必须把疑点说出来,不能像以前一样静默把 merge 流量打过去。
+    activeChildOwned = false;
     console.warn('[mgw-proxy] 8788 已有监听但 /__mgw_ping 身份校验未通过:可能是旧版本实例或无关进程。'
       + '旧实例可继续使用;若 merge 路由持续失败,请运行 scripts/stop.ps1 清理后重启网关。');
     return 'reused-unverified';
@@ -121,11 +128,16 @@ export async function ensureMgwProxy() {
 
   fs.mkdirSync(path.dirname(MGW_LOG), { recursive: true });
   const out = fs.openSync(MGW_LOG, 'a');
-  fs.writeSync(out, `\n[${new Date().toISOString()}] spawned by gateway pid ${process.pid}\n`);
-
-  const child = await spawnFirstAvailablePython(out);
+  let child;
+  try {
+    fs.writeSync(out, `\n[${new Date().toISOString()}] spawned by gateway pid ${process.pid}\n`);
+    child = await spawnFirstAvailablePython(out);
+  } finally {
+    try { fs.closeSync(out); } catch {}
+  }
   if (!child) return 'no-python';
   activeChild = child;
+  activeChildOwned = true;
 
   child.on('exit', (code) => {
     if (activeChild === child) activeChild = null;
@@ -136,4 +148,13 @@ export async function ensureMgwProxy() {
   if (!(await waitPortReady())) return 'start-timeout';
   respawnAttempts = 0; // 成功起来过一次,重置自动重启预算
   return 'started';
+}
+
+export function stopMgwProxy() {
+  shuttingDown = true;
+  if (respawnTimer) { clearTimeout(respawnTimer); respawnTimer = null; }
+  const child = activeChild;
+  activeChild = null;
+  activeChildOwned = false;
+  if (child && !child.killed) child.kill();
 }

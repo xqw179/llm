@@ -61,6 +61,7 @@ export const api = {
   spend: () => request('/api/spend'),
 
   // token 用量总账（服务端持久累计，跨重启不清零）
-  usage: () => request('/api/usage'),
+  // sinceDays：只统计最近 N 天有调用的组；不传返回全量
+  usage: (sinceDays) => request(`/api/usage${sinceDays ? `?since_days=${sinceDays}` : ''}`),
   clearUsage: () => request('/api/usage', { method: 'DELETE' }),
 };

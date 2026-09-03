@@ -62,6 +62,34 @@ export function saveConfig(cfg, configPath = CONFIG_PATH) {
   fs.renameSync(tmp, configPath);
 }
 
+// 把 fresh 的内容就地合并进 cfg，不替换 cfg 对象本身。
+// 网关里有一批组件在启动时捕获了 cfg 引用（localAuth、DNS rebinding 防护、
+// HealthStore 的冷却参数），热重载若用 `app.cfg = fresh` 整体替换引用，这些
+// 组件会继续读旧配置——旧 local_api_key 永远有效、新 key 反而被拒。
+// 返回 true 表示内容有变化；HealthStore 的冷却参数只有重启才能生效，变化时
+// 由调用方提示（本函数不负责建日志）。
+export function mergeConfigInPlace(cfg, fresh) {
+  const comparable = (value) => ({
+    ...value,
+    gateway: { ...value.gateway, host: cfg.gateway.host, port: cfg.gateway.port },
+  });
+  const changed = JSON.stringify(comparable(cfg)) !== JSON.stringify(comparable(fresh));
+  if (!changed) return false;
+
+  // host/port 是启动时绑定的 socket 参数，运行中不能靠热重载迁移监听。
+  // 保留旧值也让 stop/restart 始终能定位实际监听端口；改动会在下一次进程
+  // 启动时由 loadConfig 读取生效。
+  cfg.gateway = {
+    ...cfg.gateway,
+    ...fresh.gateway,
+    host: cfg.gateway.host,
+    port: cfg.gateway.port,
+  };
+  cfg.providers = fresh.providers;
+  cfg.routes = fresh.routes;
+  return true;
+}
+
 export function maskKey(key) {
   if (!key) return '';
   if (key.length <= 8) return '***';

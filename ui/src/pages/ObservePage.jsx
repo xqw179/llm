@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { api } from '../api.js';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { formatTokens, formatHitRate } from '../tokenUsage.js';
 
-// 合并原 Health / Logs 两页：上半健康表，下半增量日志流。
+// 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤 + 日志折叠聚合。
 // 日志轮询走 ?after_seq= 增量接口，只搬新增条目；页面不可见时整体停摆。
 const MAX_RENDERED = 150;
+// 子页签记忆在 sessionStorage：切页回来不丢位置，关浏览器即重置
+const TAB_KEY = 'llgw_observe_tab';
 
 // 花费统计卡：从日志的 usage.cost 累计，不依赖 mgmt_ key。
 // 只统计有 cost 的请求（merge 等上游会返回），显示每个 provider 的累计花费和调用次数。
@@ -51,30 +53,95 @@ function SpendCard() {
   );
 }
 
+// 用量时间窗口切换：服务端按组级最后调用时间过滤，废除模型不再永久占格。
+function UsageWindowSwitch({ windowDays, onChange }) {
+  return (
+    <div className="row" style={{ gap: 4 }}>
+      {[
+        { days: 7, label: '近7天' },
+        { days: 30, label: '近30天' },
+        { days: null, label: '全部' },
+      ].map((w) => (
+        <button
+          key={w.label}
+          className={`btn secondary ${windowDays === w.days ? 'active' : ''}`}
+          style={{
+            fontSize: 12, padding: '3px 10px',
+            ...(windowDays === w.days ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : {}),
+          }}
+          onClick={() => onChange(w.days)}
+        >
+          {w.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // Token 用量统计卡：读服务端持久化总账（/api/usage，按 模型×provider×下游agent
 // 累计、落盘跨重启不清零）。口径：只计成功请求；input 含缓存命中；
 // 上游没报 usage 的成功请求计入调用次数但 token 记 0。
+// 模型区块默认折叠成一行汇总（模型名+总量），点击展开明细——模型多时页面不至于被刷穿。
+// 窗口切换（近7天/近30天/全部）由服务端 since_days 过滤，默认看全部。
 function TokenUsageCard() {
   const [usage, setUsage] = useState(null);
+  const [expandedModels, setExpandedModels] = useState(() => new Set());
+  // 时间窗口：null=全部累计，7/30=只看最近 N 天有调用的模型（组级过滤，按 updated_at）
+  const [windowDays, setWindowDays] = useState(null);
   const load = useCallback(async () => {
-    try { setUsage(await api.usage()); } catch {}
-  }, []);
+    try { setUsage(await api.usage(windowDays)); } catch {}
+  }, [windowDays]);
   useEffect(() => { load(); }, [load]);
   // 总账变化节奏比日志慢，跟随观测页 3 秒轮询刷新即可
   useVisiblePolling(load, 3000, [load]);
 
   const t = usage?.totals;
+  const windowLabel = windowDays ? `最近 ${windowDays} 天` : '全部';
   if (!t || t.calls === 0) {
     return (
       <div className="card" style={{ marginBottom: 12 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Token 用量（累计总账）</div>
-        <span style={{ color: 'var(--muted)', fontSize: 13 }}>暂无成功请求的用量记录</span>
+        <div className="row between" style={{ marginBottom: 6 }}>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Token 用量</span>
+          <UsageWindowSwitch windowDays={windowDays} onChange={setWindowDays} />
+        </div>
+        <span style={{ color: 'var(--muted)', fontSize: 13 }}>
+          {windowDays ? `${windowLabel}暂无成功请求的用量记录（可切回"全部"看累计）` : '暂无成功请求的用量记录'}
+        </span>
       </div>
     );
   }
+
+  // 按模型聚合区块：groups 是 模型×provider×agent 粒度，这里上卷到模型一级。
+  const modelMap = new Map();
+  for (const g of usage.groups) {
+    if (!modelMap.has(g.model)) {
+      modelMap.set(g.model, { model: g.model, calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, rows: [] });
+    }
+    const m = modelMap.get(g.model);
+    m.calls += g.calls;
+    m.input_tokens += g.input_tokens;
+    m.output_tokens += g.output_tokens;
+    m.cache_read_tokens += g.cache_read_tokens;
+    m.rows.push(g);
+  }
+  const models = [...modelMap.values()].sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model));
+
+  function toggleModel(model) {
+    setExpandedModels((prev) => {
+      const next = new Set(prev);
+      if (next.has(model)) next.delete(model); else next.add(model);
+      return next;
+    });
+  }
+
   return (
     <div className="card" style={{ marginBottom: 12 }}>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Token 用量（累计总账，重启不清零）</div>
+      <div className="row between" style={{ marginBottom: 10 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>
+          Token 用量（{windowDays ? `${windowLabel}活跃` : '累计总账，重启不清零'}）
+        </span>
+        <UsageWindowSwitch windowDays={windowDays} onChange={setWindowDays} />
+      </div>
       {/* 顶部大数字块：第一眼看的总量；总 Tokens = 输入 + 输出 */}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
         {[
@@ -98,9 +165,62 @@ function TokenUsageCard() {
         ))}
       </div>
 
+      {/* 按模型区块：默认折叠为一行汇总，点击展开 provider×下游 明细表 */}
+      {models.map((m) => {
+        const open = expandedModels.has(m.model);
+        return (
+          <div
+            key={m.model}
+            style={{
+              background: 'var(--panel-2)', border: '1px solid var(--border)',
+              borderRadius: 8, padding: '8px 12px', marginBottom: 8,
+            }}
+          >
+            <div
+              className="model-header"
+              onClick={() => toggleModel(m.model)}
+              title={open ? '收起明细' : '展开明细'}
+            >
+              <div className="model-heading">
+                <span className={`chevron ${open ? 'open' : ''}`}>▶</span>
+                <span className="model-name">{m.model}</span>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {formatTokens(m.input_tokens + m.output_tokens)} tok · 输入 {formatTokens(m.input_tokens)} · 输出 {formatTokens(m.output_tokens)} · 缓存命中 {formatTokens(m.cache_read_tokens)} · {m.calls} 次
+              </span>
+            </div>
+            {open && (
+              <table style={{ marginTop: 8 }}>
+                <thead>
+                  <tr>
+                    <th>Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {m.rows.map((g) => (
+                    <tr key={g.key}>
+                      <td>{g.provider_id}</td>
+                      <td>{g.agent}</td>
+                      <td>{g.calls}</td>
+                      <td>{formatTokens(g.input_tokens)}</td>
+                      <td>{formatTokens(g.output_tokens)}</td>
+                      <td>{formatTokens(g.input_tokens + g.output_tokens)}</td>
+                      <td>
+                        {formatTokens(g.cache_read_tokens)}
+                        <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        );
+      })}
+
       {/* 下游 agent 维度：谁在用网关一目了然 */}
       {(usage.by_agent?.length || 0) > 0 && (
-        <div style={{ marginBottom: 12 }}>
+        <div style={{ marginTop: 4 }}>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>按下游客户端</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {usage.by_agent.map((a) => (
@@ -115,46 +235,111 @@ function TokenUsageCard() {
           </div>
         </div>
       )}
-
-      <table>
-        <thead>
-          <tr>
-            <th>模型 / Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th>
-          </tr>
-        </thead>
-        <tbody>
-          {usage.groups.map((g) => (
-            <tr key={g.key}>
-              <td><strong>{g.model}</strong> <span className="meta">via {g.provider_id}</span></td>
-              <td>{g.agent}</td>
-              <td>{g.calls}</td>
-              <td>{formatTokens(g.input_tokens)}</td>
-              <td>{formatTokens(g.output_tokens)}</td>
-              <td>{formatTokens(g.input_tokens + g.output_tokens)}</td>
-              <td>
-                {formatTokens(g.cache_read_tokens)}
-                <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
       <div className="meta" style={{ marginTop: 6 }}>
-        自网关首次启用总账起累计；明细表较大时按调用次数排序
+        {windowDays ? `${windowLabel}内有调用的模型（组级过滤）` : '自网关首次启用总账起累计'}；点击模型行展开明细，区块按调用次数排序
       </div>
     </div>
   );
 }
 
+// 日志过滤 + 折叠聚合是纯逻辑：连续同 model+provider+成功 的请求压成一条摘要。
+// 失败请求（final_status>=400 或无状态）永远独立成行且排在最前。
+function collapseSuccessfulLogs(items) {
+  const failures = [];
+  const okRuns = [];        // { model, provider_id, client_kind, count, lastAt, lastSeq }
+  const runMap = new Map(); // key -> okRuns 下标，保持首次出现顺序
+  for (const log of items) {
+    const ok = log.final_status != null && log.final_status < 400;
+    if (!ok) { failures.push(log); continue; }
+    const key = `${log.model || '-'}::${log.provider_id || '-'}::${log.client_kind || '-'}`;
+    if (runMap.has(key)) {
+      const run = okRuns[runMap.get(key)];
+      run.count += 1;
+      if ((log.seq || 0) > (run.lastSeq || 0)) { run.lastSeq = log.seq; run.lastAt = log.at; }
+    } else {
+      runMap.set(key, okRuns.length);
+      okRuns.push({ model: log.model || '-', provider_id: log.provider_id || '-', client_kind: log.client_kind || '-', count: 1, lastSeq: log.seq, lastAt: log.at });
+    }
+  }
+  // 新请求排前面的体验与日志流一致：运行摘要按最新 seq 降序，失败按原有顺序（items 本身新在前）
+  okRuns.sort((a, b) => (b.lastSeq || 0) - (a.lastSeq || 0));
+  return { failures, okRuns };
+}
+
+// 展开一条折叠运行后的原始成功日志（按 seq 匹配会漏跨轮次条目，直接按 key 过滤全量）
+function logsOfRun(items, run) {
+  return items.filter((l) =>
+    l.final_status != null && l.final_status < 400
+    && (l.model || '-') === run.model
+    && (l.provider_id || '-') === run.provider_id
+    && (l.client_kind || '-') === run.client_kind
+  );
+}
+
+function LogEntry({ log, expanded, onToggle }) {
+  function statusBadge(status) {
+    if (!status) return <span className="badge muted">-</span>;
+    if (status < 300) return <span className="badge ok">{status}</span>;
+    if (status < 500) return <span className="badge warn">{status}</span>;
+    return <span className="badge err">{status}</span>;
+  }
+  return (
+    <div className="log-entry">
+      <div className="row between" style={{ cursor: 'pointer' }} onClick={onToggle}>
+        <span>
+          {statusBadge(log.final_status)}{' '}
+          <strong>{log.model}</strong>{' '}
+          <span className="meta">via {log.client_kind}</span>{' '}
+          {log.provider_id && <span className="meta">→ {log.provider_id}</span>}
+          {log.client_agent && log.client_agent !== 'unknown' && (
+            <span className="badge muted" title="下游客户端类型（按 User-Agent 识别）">{log.client_agent}</span>
+          )}
+          {log.stream && <span className="badge muted">stream</span>}
+          {typeof log.cost === 'number' && <span className="badge muted">${log.cost.toFixed(6)}</span>}
+          {/* 缓存命中量是判断提示缓存有没有真的生效的唯一信号，直接摆在行首 */}
+          {log.cache_read_tokens > 0 && (
+            <span className="badge muted" title="命中提示缓存的输入 token">缓存命中 {log.cache_read_tokens}</span>
+          )}
+          {log.cache_write_tokens > 0 && (
+            <span className="badge muted" title="写入提示缓存的输入 token">缓存写入 {log.cache_write_tokens}</span>
+          )}
+        </span>
+        <span className="meta">{new Date(log.at).toLocaleTimeString()} · {log.duration_ms}ms</span>
+      </div>
+      {expanded && (
+        <div>
+          {log.model && (
+            <div style={{ margin: '6px 0' }}>
+              <button className="btn secondary" onClick={() => goTest(log.model)}>
+                去测试控制台复现（{log.model}{log.provider_id ? ` → ${log.provider_id}` : ''}）
+              </button>
+            </div>
+          )}
+          <pre>{JSON.stringify(log, null, 2)}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ObservePage() {
+  const [tab, setTab] = useState(() => sessionStorage.getItem(TAB_KEY) || 'usage');
   const [health, setHealth] = useState([]);
   const [items, setItems] = useState([]);
   const [auto, setAuto] = useState(true);
   const [onlyFail, setOnlyFail] = useState(false);
+  const [filterModel, setFilterModel] = useState('');
+  const [filterProvider, setFilterProvider] = useState('');
   const [expanded, setExpanded] = useState(null);
+  const [expandedRuns, setExpandedRuns] = useState(() => new Set());
   const [error, setError] = useState('');
   const lastSeq = useRef(0);
   const bootIdRef = useRef(null);
+
+  function switchTab(next) {
+    setTab(next);
+    sessionStorage.setItem(TAB_KEY, next);
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -169,7 +354,8 @@ export default function ObservePage() {
     }
   }, []);
 
-  // 增量刷新：健康全量（条目很少）+ 日志只拉 seq 之后的新条目
+  // 增量刷新：健康全量（条目很少）+ 日志只拉 seq 之后的新条目。
+  // 三个子页签共用同一条轮询：切页不重新挂载，回来数据就是新的。
   const poll = useCallback(async () => {
     try {
       const [h, ping, fresh] = await Promise.all([api.health(), api.ping(), api.logsSince(lastSeq.current)]);
@@ -213,16 +399,10 @@ export default function ObservePage() {
       await api.clearLogs();
       lastSeq.current = 0;
       setItems([]);
+      setExpandedRuns(new Set());
     } catch (e) {
       setError(e.message);
     }
-  }
-
-  function statusBadge(status) {
-    if (!status) return <span className="badge muted">-</span>;
-    if (status < 300) return <span className="badge ok">{status}</span>;
-    if (status < 500) return <span className="badge warn">{status}</span>;
-    return <span className="badge err">{status}</span>;
   }
 
   function cooldownLeft(e) {
@@ -231,9 +411,32 @@ export default function ObservePage() {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
 
-  const visibleLogs = onlyFail
-    ? items.filter((l) => l.final_status == null || l.final_status >= 400)
-    : items;
+  // 过滤选项从当前已渲染日志派生：模型/provider 下拉不需要全量枚举
+  const knownModels = useMemo(
+    () => [...new Set(items.map((l) => l.model).filter(Boolean))].sort(),
+    [items],
+  );
+  const knownProviders = useMemo(
+    () => [...new Set(items.map((l) => l.provider_id).filter(Boolean))].sort(),
+    [items],
+  );
+
+  const filtered = items.filter((l) => {
+    if (onlyFail && l.final_status != null && l.final_status < 400) return false;
+    if (filterModel && l.model !== filterModel) return false;
+    if (filterProvider && l.provider_id !== filterProvider) return false;
+    return true;
+  });
+
+  const { failures, okRuns } = useMemo(() => collapseSuccessfulLogs(filtered), [filtered]);
+  // 折叠运行点开后展示其原始日志；运行的 key 含 seq 无意义，用 model::provider::kind 定位
+  function toggleRun(runKey) {
+    setExpandedRuns((prev) => {
+      const next = new Set(prev);
+      if (next.has(runKey)) next.delete(runKey); else next.add(runKey);
+      return next;
+    });
+  }
 
   return (
     <div>
@@ -243,99 +446,141 @@ export default function ObservePage() {
           <label style={{ fontSize: 13, color: 'var(--muted)' }}>
             <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 实时刷新
           </label>
-          <label style={{ fontSize: 13, color: 'var(--muted)' }}>
-            <input type="checkbox" checked={onlyFail} onChange={(e) => setOnlyFail(e.target.checked)} /> 仅失败
-          </label>
           <button className="btn secondary" onClick={loadAll}>刷新</button>
-          <button className="btn danger" onClick={clear}>清空日志</button>
+          {tab === 'logs' && <button className="btn danger" onClick={clear}>清空日志</button>}
         </div>
       </div>
       {error && <div className="alert err">{error}</div>}
 
-      <TokenUsageCard />
-
-      <SpendCard />
-
-      <div className="card">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th><th>模型</th><th>可用</th><th>连续失败</th>
-              <th>最近错误</th><th>冷却剩余</th><th>最近成功</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {health.map((e) => (
-              <tr key={`${e.provider_id}::${e.model}`}>
-                <td>{e.provider_id}</td>
-                <td>{e.model}</td>
-                <td><span className={`badge ${e.available ? 'ok' : 'err'}`}>{e.available ? '可用' : '冷却中'}</span></td>
-                <td>{e.consecutive_failures}</td>
-                <td>{e.last_error || '-'}</td>
-                <td className="cooldown-left">{cooldownLeft(e)}</td>
-                <td>{e.last_success_at ? new Date(e.last_success_at).toLocaleTimeString() : '-'}</td>
-                <td>
-                  <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
-                  <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
-                </td>
-              </tr>
-            ))}
-            {health.length === 0 && (
-              <tr><td colSpan={8} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="card">
-        <div className="row between" style={{ marginBottom: 6 }}>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>请求日志</span>
-          <span className="observe-hint">
-            {auto ? '每 3 秒增量更新（页面切后台自动暂停）' : '实时刷新已关闭'}
-            {onlyFail && ` · 已过滤，仅显示失败 ${visibleLogs.length}/${items.length} 条`}
-          </span>
-        </div>
-        {visibleLogs.map((log) => (
-          <div className="log-entry" key={log.id || log.seq}>
-            <div className="row between" style={{ cursor: 'pointer' }} onClick={() => setExpanded(expanded === log.seq ? null : log.seq)}>
-              <span>
-                {statusBadge(log.final_status)}{' '}
-                <strong>{log.model}</strong>{' '}
-                <span className="meta">via {log.client_kind}</span>{' '}
-                {log.provider_id && <span className="meta">→ {log.provider_id}</span>}
-                {log.client_agent && log.client_agent !== 'unknown' && (
-                  <span className="badge muted" title="下游客户端类型（按 User-Agent 识别）">{log.client_agent}</span>
-                )}
-                {log.stream && <span className="badge muted">stream</span>}
-                {typeof log.cost === 'number' && <span className="badge muted">${log.cost.toFixed(6)}</span>}
-                {/* 缓存命中量是判断提示缓存有没有真的生效的唯一信号，直接摆在行首 */}
-                {log.cache_read_tokens > 0 && (
-                  <span className="badge muted" title="命中提示缓存的输入 token">缓存命中 {log.cache_read_tokens}</span>
-                )}
-                {log.cache_write_tokens > 0 && (
-                  <span className="badge muted" title="写入提示缓存的输入 token">缓存写入 {log.cache_write_tokens}</span>
-                )}
-              </span>
-              <span className="meta">{new Date(log.at).toLocaleTimeString()} · {log.duration_ms}ms</span>
-            </div>
-            {expanded === log.seq && (
-              <div>
-                {log.model && (
-                  <div style={{ margin: '6px 0' }}>
-                    <button className="btn secondary" onClick={() => goTest(log.model)}>
-                      去测试控制台复现（{log.model}{log.provider_id ? ` → ${log.provider_id}` : ''}）
-                    </button>
-                  </div>
-                )}
-                <pre>{JSON.stringify(log, null, 2)}</pre>
-              </div>
-            )}
-          </div>
+      {/* 子页签：沿用侧栏 active 的视觉语言 */}
+      <div className="observe-tabs">
+        {[
+          { id: 'usage', label: '用量' },
+          { id: 'health', label: '健康' },
+          { id: 'logs', label: `日志${failures.length > 0 ? `（${failures.length} 失败）` : ''}` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            className={tab === t.id ? 'active' : ''}
+            onClick={() => switchTab(t.id)}
+          >
+            {t.label}
+          </button>
         ))}
-        {visibleLogs.length === 0 && (
-          <div style={{ color: 'var(--muted)' }}>{onlyFail ? '没有失败的请求' : '暂无日志'}</div>
-        )}
       </div>
+
+      {tab === 'usage' && (
+        <>
+          <TokenUsageCard />
+          <SpendCard />
+        </>
+      )}
+
+      {tab === 'health' && (
+        <div className="card">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th><th>模型</th><th>可用</th><th>连续失败</th>
+                <th>最近错误</th><th>冷却剩余</th><th>最近成功</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {health.map((e) => (
+                <tr key={`${e.provider_id}::${e.model}`}>
+                  <td>{e.provider_id}</td>
+                  <td>{e.model}</td>
+                  <td><span className={`badge ${e.available ? 'ok' : 'err'}`}>{e.available ? '可用' : '冷却中'}</span></td>
+                  <td>{e.consecutive_failures}</td>
+                  <td>{e.last_error || '-'}</td>
+                  <td className="cooldown-left">{cooldownLeft(e)}</td>
+                  <td>{e.last_success_at ? new Date(e.last_success_at).toLocaleTimeString() : '-'}</td>
+                  <td>
+                    <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
+                    <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
+                  </td>
+                </tr>
+              ))}
+              {health.length === 0 && (
+                <tr><td colSpan={8} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'logs' && (
+        <div className="card">
+          <div className="row between" style={{ marginBottom: 6 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>请求日志</span>
+            <span className="observe-hint">
+              {auto ? '每 3 秒增量更新（页面切后台自动暂停）' : '实时刷新已关闭'}
+            </span>
+          </div>
+          <div className="row" style={{ marginBottom: 10 }}>
+            <label style={{ fontSize: 13, color: 'var(--muted)' }}>
+              <input type="checkbox" checked={onlyFail} onChange={(e) => setOnlyFail(e.target.checked)} /> 仅失败
+            </label>
+            <select value={filterModel} onChange={(e) => setFilterModel(e.target.value)} style={{ fontSize: 12 }}>
+              <option value="">全部模型</option>
+              {knownModels.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+            <select value={filterProvider} onChange={(e) => setFilterProvider(e.target.value)} style={{ fontSize: 12 }}>
+              <option value="">全部 Provider</option>
+              {knownProviders.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+            {(filterModel || filterProvider || onlyFail) && (
+              <button className="btn secondary" style={{ fontSize: 12 }} onClick={() => { setFilterModel(''); setFilterProvider(''); setOnlyFail(false); }}>
+                清除过滤
+              </button>
+            )}
+            <span className="observe-hint">
+              {filtered.length}/{items.length} 条
+            </span>
+          </div>
+
+          {/* 失败请求完整一行、排最前：观测页十有八九是来找失败的 */}
+          {failures.map((log) => (
+            <LogEntry
+              key={log.id || log.seq}
+              log={log}
+              expanded={expanded === log.seq}
+              onToggle={() => setExpanded(expanded === log.seq ? null : log.seq)}
+            />
+          ))}
+
+          {/* 成功请求按 model+provider+kind 折叠成一行摘要，点开看原始条目 */}
+          {okRuns.map((run) => {
+            const runKey = `${run.model}::${run.provider_id}::${run.client_kind}`;
+            const open = expandedRuns.has(runKey);
+            return (
+              <div className="log-entry" key={runKey}>
+                <div className="row between" style={{ cursor: 'pointer' }} onClick={() => toggleRun(runKey)}>
+                  <span>
+                    <span className="badge ok">200</span>{' '}
+                    <strong>{run.model}</strong>{' '}
+                    <span className="meta">via {run.client_kind}</span>{' '}
+                    {run.provider_id !== '-' && <span className="meta">→ {run.provider_id}</span>}
+                    <span className="badge muted" title="窗口内连续成功的同路由请求折叠计数">×{run.count}</span>
+                  </span>
+                  <span className="meta">最近 {run.lastAt ? new Date(run.lastAt).toLocaleTimeString() : '-'}{open ? ' · 点击收起' : ' · 点击展开'}</span>
+                </div>
+                {open && logsOfRun(filtered, run).map((log) => (
+                  <div key={log.seq} style={{ paddingLeft: 16 }}>
+                    <LogEntry log={log} expanded={expanded === log.seq} onToggle={() => setExpanded(expanded === log.seq ? null : log.seq)} />
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+
+          {failures.length === 0 && okRuns.length === 0 && (
+            <div style={{ color: 'var(--muted)' }}>
+              {items.length === 0 ? '暂无日志' : '没有匹配过滤条件的日志'}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

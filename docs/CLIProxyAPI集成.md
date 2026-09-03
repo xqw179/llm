@@ -25,7 +25,7 @@ CLIProxyAPI 的 `config.yaml` 应将 `auth-dir` 指向 `.zcode/cliproxy/auth`，
 网络环境配置 `proxy-url`。当前 Codex OAuth 链路需要先启动本机 `10808` 代理，
 否则可能出现地区限制或无法连接 `chatgpt.com`。
 
-## 一起启动和停止
+## 一起启动、重启和停止
 
 前台启动：
 
@@ -33,17 +33,52 @@ CLIProxyAPI 的 `config.yaml` 应将 `auth-dir` 指向 `.zcode/cliproxy/auth`，
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
 
-无窗口启动：双击 `scripts\start.vbs`。这两个入口都会先启动 CLIProxyAPI，
+无窗口常驻启动：双击 `scripts\start.vbs`。这两个入口都会先启动 CLIProxyAPI，
 再启动 local-llm-gateway；网关退出时会停止本次由项目启动的 CLIProxyAPI。
 
-手动停止：
+### 安全后台重启（推荐）
+
+若当前 Agent/客户端正在通过该网关调用模型，**不要先单独执行 `stop.ps1`**：关闭
+17888 会让当前会话失去模型出口，下一条“启动”指令可能永远发不出来。改用：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background.ps1
+```
+
+该命令只负责拉起脱离当前会话的隐藏 Worker 并立即返回；Worker 会在生命周期锁内完成：
+配置与运行文件预检 → 安全停止经身份确认的旧 gateway/mgw → 确认端口释放 → 后台启动
+新实例 → 轮询 `/api/ping` 确认新的 `boot_id`。结果写入 `logs/restart.log`，三项服务健康
+状态写入 `logs/health.log`。
+
+它避免“停掉后无法自救”，但**不是零停机**：17888 为固定端口，正在进行的普通请求或
+SSE 流会在切换时短暂中断。需要真正请求无中断的版本交接时，必须另行引入稳定反向代理
+或 Supervisor + 双 Worker。
+
+### 服务端开发自动重启
+
+服务端日常修改用下面入口，Node 会监听 `server/src` 依赖变更并自动重启 gateway：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-proxy.ps1
+```
+
+它会启动本机 CLIProxyAPI，设置 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 与
+`NODE_USE_ENV_PROXY=1`，再运行 `node --watch server/src/index.js`。该脚本要求 Node.js
+24+，否则会明确失败，避免以为走代理但实际直连。按 Ctrl+C 会停止 watch 与本次新启动的
+sidecar。自动 reload 同样会中断进行中的请求；它只是免手动重启，不是零停机。
+
+`POST /api/reload` 只重读 `config/providers.json`，用于 provider/路由/本地 key 等配置修改；
+它**不能加载服务端 JavaScript 代码**。`gateway.host` 或 `gateway.port` 修改也仍须重启。
+
+### 手动停止
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop.ps1
 ```
 
-联动脚本会用项目专属 PID 文件和完整可执行文件路径、`--config` 参数确认进程
-身份，不会因为 8317 被其他程序占用而误杀其他进程。CLIProxyAPI 日志位于
+仅在不依赖当前网关继续执行后续操作时使用。脚本只会停止命令行可确认属于本项目的
+`node server/src/index.js`、`mgw_proxy.py` 和项目受管的 CLIProxyAPI；端口被未知进程占用
+时会拒绝操作而不是误杀。CLIProxyAPI 日志位于
 `.zcode/cliproxy/logs/cliproxy.out.log` 和 `cliproxy.err.log`。
 
 ## 账号和模型
