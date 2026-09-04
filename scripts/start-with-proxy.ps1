@@ -5,6 +5,7 @@
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Background
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Proxy http://127.0.0.1:10808
 param(
     [string]$Proxy = 'http://127.0.0.1:10808',
     [switch]$Background,
@@ -39,8 +40,36 @@ function Merge-NoProxy {
     return $items -join ','
 }
 
+function Assert-ProxyEndpoint {
+    param([string]$ProxyUrl)
+    try {
+        $uri = [Uri]$ProxyUrl
+    } catch {
+        throw "代理地址不是合法 URI: $ProxyUrl"
+    }
+    if ($uri.Scheme -ne 'http' -or -not $uri.Host -or $uri.Port -le 0) {
+        throw "代理地址必须是可用的 http://host:port URI（当前为 $ProxyUrl）"
+    }
+
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync($uri.Host, $uri.Port)
+        if (-not $task.Wait(3000)) {
+            throw "连接代理超时（$($uri.Host):$($uri.Port)）"
+        }
+        if (-not $client.Connected) {
+            throw "无法连接代理（$($uri.Host):$($uri.Port)）"
+        }
+    } catch {
+        throw "代理不可用（$ProxyUrl）：$($_.Exception.Message)"
+    } finally {
+        $client.Dispose()
+    }
+}
+
 try {
     Assert-ProxyNodeVersion
+    Assert-ProxyEndpoint $Proxy
     # 变量只存在于该脚本及其子进程，不污染调用者 shell。
     $env:HTTP_PROXY = $Proxy
     $env:HTTPS_PROXY = $Proxy

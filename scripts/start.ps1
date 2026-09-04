@@ -1,7 +1,7 @@
 ﻿# 启动 local-llm-gateway：确保依赖已装、前端已构建，然后前台跑 node server。
 # 用法：
 #   Set-Location D:\workspace\local-llm-gateway
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
 param([switch]$LockHeld)
 
 $ErrorActionPreference = 'Stop'
@@ -9,6 +9,20 @@ $root = Split-Path -Parent $PSScriptRoot
 $cliproxyScript = Join-Path $PSScriptRoot 'cliproxy.ps1'
 $mutex = $null
 $ownsLock = $false
+
+function Assert-ProxyEnvironment {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
+        $value = (Get-Item "Env:$name" -ErrorAction SilentlyContinue).Value
+        if (-not $value) {
+            throw "缺少 $name；请通过 scripts\start-with-proxy.ps1 启动，避免网关直连上游"
+        }
+    }
+    if ($env:NODE_USE_ENV_PROXY -ne '1') {
+        throw '缺少 NODE_USE_ENV_PROXY=1；请通过 scripts\start-with-proxy.ps1 启动，避免 Node provider 直连上游'
+    }
+}
+
+Assert-ProxyEnvironment
 
 Push-Location $root
 try {

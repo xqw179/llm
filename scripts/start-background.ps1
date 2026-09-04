@@ -14,6 +14,20 @@ $mutex = $null
 $ownsLock = $false
 if (-not (Test-Path $logDir -PathType Container)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
+function Assert-ProxyEnvironment {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
+        $value = (Get-Item "Env:$name" -ErrorAction SilentlyContinue).Value
+        if (-not $value) {
+            throw "缺少 $name；请通过 scripts\start-with-proxy.ps1 启动，避免网关直连上游"
+        }
+    }
+    if ($env:NODE_USE_ENV_PROXY -ne '1') {
+        throw '缺少 NODE_USE_ENV_PROXY=1；请通过 scripts\start-with-proxy.ps1 启动，避免 Node provider 直连上游'
+    }
+}
+
+Assert-ProxyEnvironment
+
 function Read-GatewayPort {
     $port = 17888
     if (Test-Path $runtimePath -PathType Leaf) {

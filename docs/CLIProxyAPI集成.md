@@ -27,14 +27,24 @@ CLIProxyAPI 的 `config.yaml` 应将 `auth-dir` 指向 `.zcode/cliproxy/auth`，
 
 ## 一起启动、重启和停止
 
-前台启动：
+前台启动（默认通过本机美国代理 `127.0.0.1:10808`）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
 ```
 
-无窗口常驻启动：双击 `scripts\start.vbs`。这两个入口都会先启动 CLIProxyAPI，
-再启动 local-llm-gateway；网关退出时会停止本次由项目启动的 CLIProxyAPI。
+无窗口常驻启动：双击 `scripts\start.vbs`。它现在也会调用带代理入口，并把同一个代理地址
+传给 local-llm-gateway；网关自动拉起的 Merge Python 反代会继承该代理环境，再访问
+`api-gateway.merge.dev`。如果代理端口未监听，启动会在拉起 CLIProxyAPI 和网关前直接失败。
+
+`start.ps1` 与 `start-background.ps1` 是底层启动脚本，不应直接运行；它们会拒绝缺少
+`HTTP_PROXY`、`HTTPS_PROXY` 或 `NODE_USE_ENV_PROXY=1` 的启动请求，避免服务看似启动成功但
+Merge 实际走直连。需要切换代理端口时，在入口上显式传入，例如：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 `
+  -Proxy http://127.0.0.1:10808
+```
 
 ### 安全后台重启（推荐）
 
@@ -47,8 +57,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background
 
 该命令只负责拉起脱离当前会话的隐藏 Worker 并立即返回；Worker 会在生命周期锁内完成：
 配置与运行文件预检 → 安全停止经身份确认的旧 gateway/mgw → 确认端口释放 → 后台启动
-新实例 → 轮询 `/api/ping` 确认新的 `boot_id`。结果写入 `logs/restart.log`，三项服务健康
-状态写入 `logs/health.log`。
+新实例 → 轮询 `/api/ping` 确认新的 `boot_id`。默认使用 `http://127.0.0.1:10808`，并把
+该代理地址传给新网关和 Merge 反代；如果代理端口不同，可显式传入 `-Proxy`。结果写入
+`logs/restart.log`，三项服务健康状态写入 `logs/health.log`。
 
 它避免“停掉后无法自救”，但**不是零停机**：17888 为固定端口，正在进行的普通请求或
 SSE 流会在切换时短暂中断。需要真正请求无中断的版本交接时，必须另行引入稳定反向代理

@@ -13,7 +13,8 @@
 param(
     [switch]$Worker,
     [int]$TimeoutSeconds = 45,
-    [string]$RunId
+    [string]$RunId,
+    [string]$Proxy = 'http://127.0.0.1:10808'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -157,7 +158,7 @@ if (-not $Worker) {
     # 直接 & 回当前会话：它运行中会停掉本会话的唯一模型出口，后续启动指令会丢失。
     # PowerShell 变量名不区分大小写，不能用 $worker（会与 [switch]$Worker 参数冲突）。
     $workerProcess = Start-Process -FilePath 'powershell.exe' `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Worker', '-TimeoutSeconds', $TimeoutSeconds, '-RunId', $RunId) `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Worker', '-TimeoutSeconds', $TimeoutSeconds, '-RunId', $RunId, '-Proxy', $Proxy) `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru
     Write-Host "[restart] 后台 Worker 已启动 (pid $($workerProcess.Id), run $RunId)；结果见 logs\restart.log"
     exit 0
@@ -195,7 +196,7 @@ try {
     # 另起 launcher：它会常驻运行 node，Worker 只负责等健康，不与其生命周期绑定。
     $quotedStart = '"' + $startWithProxyScript + '"'
     $launcher = Start-Process -FilePath 'powershell.exe' `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedStart, '-Proxy', 'http://127.0.0.1:10808', '-Background', '-LockHeld') `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedStart, '-Proxy', $Proxy, '-Background', '-LockHeld') `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru
     Write-RestartLog 'INFO' "launcher_started pid=$($launcher.Id)"
 
