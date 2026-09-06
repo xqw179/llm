@@ -28,6 +28,12 @@ $cfgPath = Join-Path $root 'config\providers.json'
 $stopScript = Join-Path $PSScriptRoot 'stop.ps1'
 $startWithProxyScript = Join-Path $PSScriptRoot 'start-with-proxy.ps1'
 
+function Resolve-PowerShellHost {
+    $modern = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if ($modern) { return [string]$modern.Source }
+    return 'powershell.exe'
+}
+
 function Write-RestartLog {
     param([string]$Level, [string]$Message)
     if (-not (Test-Path $logDir -PathType Container)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
@@ -54,9 +60,15 @@ function Read-RuntimeGateway {
         $runtime = [IO.File]::ReadAllText($runtimePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
         $runtimePid = [int]$runtime.pid
         $runtimePort = [int]$runtime.port
-        $runtimeProcess = if ($runtimePid -gt 0) { Get-CimInstance Win32_Process -Filter "ProcessId=$runtimePid" -ErrorAction SilentlyContinue } else { $null }
-        if ($runtimeProcess -and $runtimePort -gt 0 -and $runtimePort -le 65535 -and
-            @(Get-NetTCPConnection -LocalPort $runtimePort -State Listen -ErrorAction SilentlyContinue).Count -gt 0) {
+        $runtimeProcess = Get-ProcessDescriptor $runtimePid
+        $entry = [IO.Path]::GetFullPath((Join-Path $root 'server\src\index.js'))
+        $runtimeEntry = [IO.Path]::GetFullPath([string]$runtime.entry)
+        $listenerIds = @(Get-ListeningConnections $runtimePort | ForEach-Object { [int]$_.OwningProcess })
+        $liveBootId = Test-LoopbackPing $runtimePort ([string]$runtime.host)
+        $identityOk = $runtimeProcess -and $runtimeProcess.Name -match '^node(?:\.exe)?$' -and
+            $runtimeEntry -ieq $entry -and $listenerIds -contains $runtimePid -and $liveBootId -and
+            (-not $runtime.boot_id -or [string]$runtime.boot_id -eq $liveBootId)
+        if ($identityOk -and $runtimePort -gt 0 -and $runtimePort -le 65535) {
             $runtimeHost = [string]$runtime.host
             if (-not $runtimeHost) { $runtimeHost = '127.0.0.1' }
             return @{ Port = $runtimePort; Host = $runtimeHost.Trim('[', ']'); Pid = $runtimePid }
@@ -102,18 +114,55 @@ function Test-LoopbackPing {
 
 function Test-PortFree {
     param([int]$Port)
-    return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue).Count -eq 0
+    if (Get-Command netstat.exe -ErrorAction SilentlyContinue) {
+        return @(Get-ListeningConnections $Port).Count -eq 0
+    }
+    $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Any, $Port)
+    try {
+        $listener.Server.ExclusiveAddressUse = $true
+        $listener.Start()
+        return $true
+    } catch { return $false }
+    finally { try { $listener.Stop() } catch {} }
+}
+
+function Get-ProcessDescriptor {
+    param([int]$ProcessId)
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
+    if ($cim) { return $cim }
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $process) { return $null }
+    return [pscustomobject]@{ ProcessId = [int]$process.Id; Name = [string]$process.Name; CommandLine = '' }
+}
+
+function Get-ListeningConnections {
+    param([int]$Port)
+    $found = @()
+    try { $found = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop) } catch { $found = @() }
+    $netstat = @(Get-Command netstat.exe -ErrorAction SilentlyContinue)
+    if ($netstat) {
+        try {
+            foreach ($line in (& netstat.exe -ano -p tcp 2>$null)) {
+                if ($line -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[1] -eq $Port) {
+                    $found += [pscustomobject]@{ LocalPort = $Port; OwningProcess = [int]$Matches[2]; State = 'Listen' }
+                }
+            }
+        } catch { }
+    }
+    return @($found | Sort-Object OwningProcess -Unique)
 }
 
 function Assert-CliProxyPortSafe {
-    $listeners = @(Get-NetTCPConnection -LocalPort 8317 -State Listen -ErrorAction SilentlyContinue)
+    $listeners = @(Get-ListeningConnections 8317)
     if ($listeners.Count -eq 0) { return }
     $sidecarDir = Join-Path $root '.zcode\cliproxy'
     $config = [IO.Path]::GetFullPath((Join-Path $sidecarDir 'config.yaml')) -replace '/', '\\'
     foreach ($listener in $listeners) {
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)" -ErrorAction SilentlyContinue
+        $proc = Get-ProcessDescriptor ([int]$listener.OwningProcess)
         $cmd = ([string]$proc.CommandLine) -replace '/', '\\'
-        if (-not $proc -or $proc.Name -notmatch '^cli-proxy-api\.exe$' -or $cmd -notmatch [regex]::Escape($config)) {
+        $nameOk = $proc -and $proc.Name -match '^cli-proxy-api(?:\.exe)?$'
+        $configOk = -not $cmd -or $cmd -match [regex]::Escape($config)
+        if (-not $nameOk -or -not $configOk) {
             throw "CLIProxyAPI 端口 8317 被无法确认的进程占用 (pid $($listener.OwningProcess))；未停止当前网关"
         }
     }
@@ -157,7 +206,7 @@ if (-not $Worker) {
     # Start-Process 创建脱离当前 Agent/PowerShell 的独立进程。不要把 start-with-proxy
     # 直接 & 回当前会话：它运行中会停掉本会话的唯一模型出口，后续启动指令会丢失。
     # PowerShell 变量名不区分大小写，不能用 $worker（会与 [switch]$Worker 参数冲突）。
-    $workerProcess = Start-Process -FilePath 'powershell.exe' `
+    $workerProcess = Start-Process -FilePath (Resolve-PowerShellHost) `
         -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Worker', '-TimeoutSeconds', $TimeoutSeconds, '-RunId', $RunId, '-Proxy', $Proxy) `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru
     Write-Host "[restart] 后台 Worker 已启动 (pid $($workerProcess.Id), run $RunId)；结果见 logs\restart.log"
@@ -187,17 +236,22 @@ try {
 
     # stop.ps1 在 LockHeld 模式下复用本 Worker 的锁；显式赋 true，避免开关参数
     # 在外部调用/脚本转发时被解析为未提供而二次等待同一把 Mutex。
+    # stop.ps1 throws on failure. A successful in-process .ps1 invocation does
+    # not reliably populate $LASTEXITCODE, so absence of an exception is the
+    # success signal here.
     & $stopScript -LockHeld:$true
-    if ($LASTEXITCODE -ne 0) { throw "stop.ps1 失败 (exit $LASTEXITCODE)" }
     Wait-PortFree $oldPort
     if ($gatewayPort -ne $oldPort) { Wait-PortFree $gatewayPort }
     Wait-PortFree 8788
 
     # 另起 launcher：它会常驻运行 node，Worker 只负责等健康，不与其生命周期绑定。
     $quotedStart = '"' + $startWithProxyScript + '"'
-    $launcher = Start-Process -FilePath 'powershell.exe' `
+    $launcherOut = Join-Path $logDir "restart.launch.$RunId.out.log"
+    $launcherErr = Join-Path $logDir "restart.launch.$RunId.err.log"
+    $launcher = Start-Process -FilePath (Resolve-PowerShellHost) `
         -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedStart, '-Proxy', $Proxy, '-Background', '-LockHeld') `
-        -WorkingDirectory $root -WindowStyle Hidden -PassThru
+        -WorkingDirectory $root -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput $launcherOut -RedirectStandardError $launcherErr
     Write-RestartLog 'INFO' "launcher_started pid=$($launcher.Id)"
 
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -208,7 +262,12 @@ try {
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
 
-    if (-not $newBootId) { throw "新 gateway 未在 ${TimeoutSeconds}s 内通过 /api/ping 健康检查；请查看 logs/gateway.out.log 与 logs/restart.log" }
+    if (-not $newBootId) {
+        $launcherDetail = if (Test-Path $launcherErr -PathType Leaf) {
+            ((Get-Content $launcherErr -Tail 4) -join ' ') -replace '\s+', ' '
+        } else { '' }
+        throw "新 gateway 未在 ${TimeoutSeconds}s 内通过 /api/ping 健康检查；$launcherDetail"
+    }
     if ($oldBootId -and $newBootId -eq $oldBootId) { throw '检测到 boot_id 未变化，拒绝把旧进程误报为重启成功' }
 
     Write-RestartLog 'OK' "ready gateway_port=$gatewayPort new_boot_id=$newBootId launcher_pid=$($launcher.Id)"

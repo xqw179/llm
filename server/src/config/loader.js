@@ -12,6 +12,7 @@ const GATEWAY_DEFAULTS = {
   host: '127.0.0.1',
   port: 17888,
   local_api_key: '',
+  admin_api_key: '',
   request_timeout_ms: 120000,
   // body 读取阶段的空闲超时:相邻两块数据之间的最大间隔。callProvider 的总超时
   // 只保护到响应头到达,之后的 JSON 解析/SSE 读取全靠这个兜住"上游发一帧后装死"。
@@ -19,6 +20,11 @@ const GATEWAY_DEFAULTS = {
   cooldown_error_ms: 60000,
   cooldown_auth_ms: 300000,
   max_log_entries: 500,
+  routing_strategy: 'priority',
+  health_ewma_alpha: 0.2,
+  persistent_logs: true,
+  max_log_file_bytes: 10 * 1024 * 1024,
+  log_retention: 5,
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
@@ -27,6 +33,124 @@ export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-mes
 // 没有鉴权。启动警告与面板告警都以此为准——比"只警告空 key"严格一档,
 // 因为空 key 至少还会被 index.js 的现有警告覆盖,默认值此前是无声放行的。
 export const DEFAULT_LOCAL_API_KEY = 'llgw-local-key-please-change';
+export const DEFAULT_ADMIN_API_KEY = 'llgw-admin-key-please-change';
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validHttpUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:')
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+// POST/PUT 与启动加载共用的 provider 校验规则。partial=true 时只检查出现的
+// 字段；完整配置则要求 id/type/base_url。返回 null 表示合法。
+export function validateProviderConfig(provider, { partial = false } = {}) {
+  if (!isRecord(provider)) return 'provider 必须是对象';
+  if (!partial || Object.hasOwn(provider, 'id')) {
+    if (typeof provider.id !== 'string' || !provider.id.trim()) return 'id 必须是非空字符串';
+    if (provider.id.length > 128 || /[\/\\\u0000-\u001f]/.test(provider.id)) {
+      return 'id 最长 128 字符，且不能包含路径分隔符或控制字符';
+    }
+  }
+  if (!partial || Object.hasOwn(provider, 'type')) {
+    if (!PROVIDER_TYPES.includes(provider.type)) {
+      return `type 必须是 ${PROVIDER_TYPES.join(' / ')} 之一，当前: ${provider.type}`;
+    }
+  }
+  if (!partial || Object.hasOwn(provider, 'base_url')) {
+    if (!validHttpUrl(provider.base_url)) return 'base_url 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL';
+  }
+  if (Object.hasOwn(provider, 'name') && typeof provider.name !== 'string') return 'name 必须是字符串';
+  if (Object.hasOwn(provider, 'api_key') && typeof provider.api_key !== 'string') return 'api_key 必须是字符串';
+  if (Object.hasOwn(provider, 'enabled') && typeof provider.enabled !== 'boolean') return 'enabled 必须是布尔值';
+  if (Object.hasOwn(provider, 'timeout_ms')) {
+    if (!Number.isFinite(provider.timeout_ms) || provider.timeout_ms <= 0) return 'timeout_ms 必须是正数';
+  }
+  if (Object.hasOwn(provider, 'max_concurrency') && provider.max_concurrency != null) {
+    if (!Number.isInteger(provider.max_concurrency) || provider.max_concurrency <= 0) return 'max_concurrency 必须是正整数';
+  }
+  if (Object.hasOwn(provider, 'headers')) {
+    if (!isRecord(provider.headers)) return 'headers 必须是对象';
+    for (const [name, value] of Object.entries(provider.headers)) {
+      if (!name || !['string', 'number', 'boolean'].includes(typeof value)) {
+        return 'headers 的键不能为空，值必须是字符串、数字或布尔值';
+      }
+    }
+  }
+  if (Object.hasOwn(provider, 'paths')) {
+    if (!isRecord(provider.paths)) return 'paths 必须是对象';
+    for (const value of Object.values(provider.paths)) {
+      if (typeof value !== 'string' || !value.startsWith('/') || /[?#]/.test(value)) {
+        return 'paths 中的路径必须以 / 开头，且不能包含 query 或 fragment';
+      }
+    }
+  }
+  return null;
+}
+
+function validateGateway(gateway) {
+  if (!isRecord(gateway)) throw new Error('gateway 必须是对象');
+  if (typeof gateway.host !== 'string' || !gateway.host.trim()) throw new Error('gateway.host 必须是非空字符串');
+  if (!Number.isInteger(gateway.port) || gateway.port < 1 || gateway.port > 65535) {
+    throw new Error('gateway.port 必须是 1-65535 的整数');
+  }
+  for (const field of ['request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms', 'cooldown_auth_ms']) {
+    if (!Number.isFinite(gateway[field]) || gateway[field] <= 0) throw new Error(`gateway.${field} 必须是正数`);
+  }
+  if (!Number.isInteger(gateway.max_log_entries) || gateway.max_log_entries <= 0) {
+    throw new Error('gateway.max_log_entries 必须是正整数');
+  }
+  if (!['priority', 'adaptive'].includes(gateway.routing_strategy)) {
+    throw new Error('gateway.routing_strategy 必须是 priority 或 adaptive');
+  }
+  if (typeof gateway.persistent_logs !== 'boolean') throw new Error('gateway.persistent_logs 必须是布尔值');
+  if (!Number.isInteger(gateway.max_log_file_bytes) || gateway.max_log_file_bytes <= 0) {
+    throw new Error('gateway.max_log_file_bytes 必须是正整数');
+  }
+  if (!Number.isInteger(gateway.log_retention) || gateway.log_retention <= 0) {
+    throw new Error('gateway.log_retention 必须是正整数');
+  }
+  if (!Number.isFinite(gateway.health_ewma_alpha) || gateway.health_ewma_alpha <= 0 || gateway.health_ewma_alpha > 1) {
+    throw new Error('gateway.health_ewma_alpha 必须大于 0 且不超过 1');
+  }
+  for (const field of ['local_api_key', 'admin_api_key']) {
+    if (typeof gateway[field] !== 'string') throw new Error(`gateway.${field} 必须是字符串`);
+  }
+}
+
+function validateRoutes(routes, providerIds) {
+  if (!isRecord(routes)) throw new Error('routes 必须是对象');
+  for (const [model, entries] of Object.entries(routes)) {
+    if (!model.trim()) throw new Error('routes 的模型名不能为空');
+    if (!Array.isArray(entries)) throw new Error(`route ${model} 必须是数组`);
+    for (const [index, entry] of entries.entries()) {
+      if (!isRecord(entry)) throw new Error(`route ${model}[${index}] 必须是对象`);
+      if (typeof entry.provider_id !== 'string' || !providerIds.has(entry.provider_id)) {
+        throw new Error(`route ${model}[${index}] 引用了未知 provider_id: ${entry.provider_id}`);
+      }
+      if (entry.priority != null && (!Number.isFinite(entry.priority) || entry.priority <= 0)) {
+        throw new Error(`route ${model}[${index}].priority 必须是正数`);
+      }
+      if (entry.enabled != null && typeof entry.enabled !== 'boolean') {
+        throw new Error(`route ${model}[${index}].enabled 必须是布尔值`);
+      }
+      if (entry.upstream_model != null && typeof entry.upstream_model !== 'string') {
+        throw new Error(`route ${model}[${index}].upstream_model 必须是字符串`);
+      }
+      if (entry.max_concurrency != null && (!Number.isInteger(entry.max_concurrency) || entry.max_concurrency <= 0)) {
+        throw new Error(`route ${model}[${index}].max_concurrency 必须是正整数`);
+      }
+    }
+  }
+}
 
 // configPath 可覆盖，默认才是真实的 config/providers.json。
 // 测试/隔离场景必须显式传入一个临时路径，绝不能让测试触发对真实配置文件的写入
@@ -39,20 +163,28 @@ export function loadConfig(configPath = CONFIG_PATH) {
     console.warn(`[config] ${configPath} not found, copied from providers.example.json. Please fill in real API keys via the admin panel or this file.`);
   }
   const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  if (!isRecord(raw)) throw new Error('配置文件根节点必须是对象');
+  if (raw.gateway != null && !isRecord(raw.gateway)) throw new Error('gateway 必须是对象');
+  if (raw.providers != null && !Array.isArray(raw.providers)) throw new Error('providers 必须是数组');
+  if (raw.routes != null && !isRecord(raw.routes)) throw new Error('routes 必须是对象');
   const cfg = {
     gateway: { ...GATEWAY_DEFAULTS, ...(raw.gateway || {}) },
     providers: Array.isArray(raw.providers) ? raw.providers : [],
     routes: raw.routes && typeof raw.routes === 'object' ? raw.routes : {},
   };
+  validateGateway(cfg.gateway);
+  const providerIds = new Set();
   for (const p of cfg.providers) {
-    if (!p.id) throw new Error('provider 缺少 id');
-    if (!PROVIDER_TYPES.includes(p.type)) {
-      throw new Error(`provider ${p.id} type 必须是 ${PROVIDER_TYPES.join(' / ')} 之一，当前: ${p.type}`);
-    }
+    const invalid = validateProviderConfig(p);
+    if (invalid) throw new Error(`provider ${p?.id || '<unknown>'}: ${invalid}`);
+    if (providerIds.has(p.id)) throw new Error(`provider id 重复: ${p.id}`);
+    providerIds.add(p.id);
     p.enabled = p.enabled !== false;
-    p.timeout_ms = p.timeout_ms || cfg.gateway.request_timeout_ms;
+    p.timeout_ms = p.timeout_ms ?? cfg.gateway.request_timeout_ms;
     p.headers = p.headers || {};
+    p.paths = p.paths || {};
   }
+  validateRoutes(cfg.routes, providerIds);
   return cfg;
 }
 

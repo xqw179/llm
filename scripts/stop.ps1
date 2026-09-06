@@ -9,13 +9,72 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
 $root = Split-Path -Parent $PSScriptRoot
 $cfgPath = Join-Path $root 'config\providers.json'
 $runtimePath = Join-Path $root 'logs\gateway.runtime.json'
 $cliproxyScript = Join-Path $PSScriptRoot 'cliproxy.ps1'
 $cliproxyPidPath = Join-Path $root 'logs\cliproxy.pid'
+$script:runtimePortForFallback = 0
+$script:runtimePidForFallback = 0
+$script:gatewayRuntime = $null
 $mutex = $null
 $ownsLock = $false
+
+function Get-ProcessDescriptor {
+    param([int]$ProcessId)
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
+    if ($cim) { return $cim }
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $process) { return $null }
+    return [pscustomobject]@{
+        ProcessId = [int]$process.Id
+        ParentProcessId = 0
+        Name = [string]$process.Name
+        CommandLine = ''
+    }
+}
+
+function Get-GatewayPingBootId {
+    param([int]$Port)
+    $handler = $null; $client = $null
+    try {
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.UseProxy = $false
+        $client = New-Object System.Net.Http.HttpClient($handler)
+        $client.Timeout = [TimeSpan]::FromSeconds(2)
+        $response = $client.GetAsync("http://127.0.0.1:$Port/api/ping").GetAwaiter().GetResult()
+        $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        $response.Dispose()
+        $body = $text | ConvertFrom-Json
+        if ($body.ok -eq $true -and $body.name -eq 'local-llm-gateway' -and $body.boot_id) {
+            return [string]$body.boot_id
+        }
+    } catch {} finally {
+        if ($client) { $client.Dispose() }
+        if ($handler) { $handler.Dispose() }
+    }
+    return $null
+}
+
+function Test-RuntimeGateway {
+    param([object]$Runtime)
+    try {
+        $runtimePid = [int]$Runtime.pid
+        $runtimePort = [int]$Runtime.port
+        $expectedEntry = [IO.Path]::GetFullPath((Join-Path $root 'server\src\index.js'))
+        $runtimeEntry = [IO.Path]::GetFullPath([string]$Runtime.entry)
+        if ($runtimePid -le 0 -or $runtimePort -le 0 -or $runtimePort -gt 65535 -or $runtimeEntry -ine $expectedEntry) { return $false }
+        $process = Get-ProcessDescriptor $runtimePid
+        if (-not $process -or $process.Name -notmatch '^node(?:\.exe)?$') { return $false }
+        $listenerIds = @(Get-ListeningConnections $runtimePort | ForEach-Object { [int]$_.OwningProcess })
+        if ($listenerIds -notcontains $runtimePid) { return $false }
+        $liveBootId = Get-GatewayPingBootId $runtimePort
+        if (-not $liveBootId) { return $false }
+        if ($Runtime.boot_id -and [string]$Runtime.boot_id -ne $liveBootId) { return $false }
+        return $true
+    } catch { return $false }
+}
 
 function Read-GatewayPort {
     # 优先使用网关启动时写入的实际 runtime 清单；providers.json 可能已被
@@ -25,10 +84,12 @@ function Read-GatewayPort {
             $runtime = ([IO.File]::ReadAllText($runtimePath, [Text.Encoding]::UTF8) | ConvertFrom-Json)
             $runtimePort = [int]$runtime.port
             $runtimePid = [int]$runtime.pid
-            $runtimeProcess = if ($runtimePid -gt 0) { Get-CimInstance Win32_Process -Filter "ProcessId=$runtimePid" -ErrorAction SilentlyContinue } else { $null }
-            # 只采用仍有监听者的 runtime 记录；陈旧清单不应遮蔽当前配置端口。
-            if ($runtimeProcess -and $runtimePort -gt 0 -and $runtimePort -le 65535 -and
-                (Get-ListeningConnections $runtimePort).Count -gt 0) { return $runtimePort }
+            if (Test-RuntimeGateway $runtime) {
+                $script:gatewayRuntime = $runtime
+                $script:runtimePortForFallback = $runtimePort
+                $script:runtimePidForFallback = $runtimePid
+                return $runtimePort
+            }
         } catch {}
     }
     $port = 17888
@@ -48,13 +109,33 @@ function Read-GatewayPort {
 
 function Get-ListeningConnections {
     param([int]$Port)
-    return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    $found = @()
+    try { $found = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop) } catch { $found = @() }
+    # Get-NetTCPConnection may be unavailable/restricted. netstat -ano is read-only
+    # and normally usable without elevation; parse only strict TCP LISTENING rows.
+    $netstat = @(Get-Command netstat.exe -ErrorAction SilentlyContinue)
+    if ($netstat) {
+        try {
+            foreach ($line in (& netstat.exe -ano -p tcp 2>$null)) {
+                if ($line -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[1] -eq $Port) {
+                    $found += [pscustomobject]@{ LocalPort = $Port; OwningProcess = [int]$Matches[2]; State = 'Listen' }
+                }
+            }
+        } catch { }
+    }
+    return @($found | Sort-Object OwningProcess -Unique)
 }
 
 function Get-ListenerProcesses {
     param([int]$Port)
-    $pids = @(Get-ListeningConnections $Port | ForEach-Object { $_.OwningProcess } | Select-Object -Unique)
-    return @($pids | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$_" -ErrorAction SilentlyContinue } | Where-Object { $_ })
+    $connections = @(Get-ListeningConnections $Port)
+    $pids = @($connections | ForEach-Object { $_.OwningProcess } | Select-Object -Unique)
+    # If both enumeration methods are blocked, the runtime PID is still a safe
+    # project-scoped fallback. It is later checked again by Assert-SafeToStop.
+    if ($pids.Count -eq 0 -and $Port -eq ([int]$script:runtimePortForFallback)) {
+        if ($script:runtimePidForFallback -gt 0) { $pids = @($script:runtimePidForFallback) }
+    }
+    return @($pids | ForEach-Object { Get-ProcessDescriptor ([int]$_) } | Where-Object { $_ })
 }
 
 function Test-ProjectCommandLine {
@@ -76,6 +157,7 @@ function Get-ProcessAncestors {
 function Test-GatewayProcess {
     param([object]$Process)
     if (-not $Process -or $Process.Name -notmatch '^node(?:\.exe)?$') { return $false }
+    if ($script:gatewayRuntime -and [int]$script:gatewayRuntime.pid -eq [int]$Process.ProcessId) { return $true }
     $commandLine = ([string]$Process.CommandLine) -replace '/', '\\'
     $entry = [IO.Path]::GetFullPath((Join-Path $root 'server\src\index.js')) -replace '/', '\\'
 
@@ -86,7 +168,8 @@ function Test-GatewayProcess {
         try {
             $runtime = [IO.File]::ReadAllText($runtimePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
             if ([int]$runtime.pid -eq [int]$Process.ProcessId -and
-                ([IO.Path]::GetFullPath([string]$runtime.entry) -replace '/', '\\') -ieq $entry) { return $true }
+                ([IO.Path]::GetFullPath([string]$runtime.entry) -replace '/', '\\') -ieq $entry -and
+                (Test-GatewayEntryInCommandLine $commandLine)) { return $true }
         } catch {}
     }
     if ($commandLine -match [regex]::Escape($entry)) { return $true }
@@ -132,7 +215,9 @@ function Find-GatewayStopProcess {
 
 function Test-MgwProcess {
     param([object]$Process)
-    if (-not $Process -or $Process.Name -notmatch '^pythonw?\.exe$') { return $false }
+    if (-not $Process -or $Process.Name -notmatch '^pythonw?(?:\.exe)?$') { return $false }
+    if ($script:gatewayRuntime -and $script:gatewayRuntime.mgw_pid -and
+        [int]$script:gatewayRuntime.mgw_pid -eq [int]$Process.ProcessId) { return $true }
     $commandLine = ([string]$Process.CommandLine) -replace '/', '\\'
     $mgwEntry = [IO.Path]::GetFullPath((Join-Path $root 'vendor\mgw_proxy.py')) -replace '/', '\\'
     # 只能停止本项目 vendor 脚本；另一个目录里同名 mgw_proxy.py 不属于本项目。
@@ -152,11 +237,25 @@ function Wait-PortFree {
     param([int]$Port, [int]$TimeoutSeconds = 12)
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        if ((Get-ListeningConnections $Port).Count -eq 0) { return }
+        if (Test-PortFree $Port) { return }
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
     $owners = (Get-ListeningConnections $Port | ForEach-Object { $_.OwningProcess } | Select-Object -Unique) -join ', '
     throw "端口 $Port 在 ${TimeoutSeconds}s 后仍未释放（pid $owners）"
+}
+
+function Test-PortFree {
+    param([int]$Port)
+    if (Get-Command netstat.exe -ErrorAction SilentlyContinue) {
+        return @(Get-ListeningConnections $Port).Count -eq 0
+    }
+    $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Any, $Port)
+    try {
+        $listener.Server.ExclusiveAddressUse = $true
+        $listener.Start()
+        return $true
+    } catch { return $false }
+    finally { try { $listener.Stop() } catch {} }
 }
 
 function Test-ManagedCliProxyPidPresent {

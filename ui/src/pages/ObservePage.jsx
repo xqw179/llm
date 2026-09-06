@@ -10,8 +10,8 @@ const MAX_RENDERED = 150;
 // 子页签记忆在 sessionStorage：切页回来不丢位置，关浏览器即重置
 const TAB_KEY = 'llgw_observe_tab';
 
-// 花费统计卡：从日志的 usage.cost 累计，不依赖 mgmt_ key。
-// 只统计有 cost 的请求（merge 等上游会返回），显示每个 provider 的累计花费和调用次数。
+// 花费统计卡：从当前进程内存日志环的 usage.cost 累计，不依赖 mgmt_ key。
+// 只统计有 cost 的请求（merge 等上游会返回）；这不是跨重启的持久化账单。
 function SpendCard() {
   const [spend, setSpend] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -25,16 +25,17 @@ function SpendCard() {
   return (
     <div className="card" style={{ marginBottom: 12 }}>
       <div className="row between" style={{ marginBottom: 6 }}>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>累计花费（来自 usage.cost）</span>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>花费（当前进程日志环）</span>
         <button className="btn secondary" onClick={load} disabled={loading} style={{ fontSize: 12 }}>{loading ? '…' : '刷新'}</button>
       </div>
       {spend.total_calls === 0 ? (
-        <span style={{ color: 'var(--muted)', fontSize: 13 }}>暂无带 cost 的请求记录（需要上游返回 usage.cost，如 merge）</span>
+        <span style={{ color: 'var(--muted)', fontSize: 13 }}>当前保留日志中暂无带 cost 的请求（需要上游返回 usage.cost，如 merge）</span>
       ) : (
         <>
           <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>
             ${spend.total_cost.toFixed(6)} <span style={{ fontSize: 13, color: 'var(--muted)' }}>· {spend.total_calls} 次调用</span>
           </div>
+          <div className="meta" style={{ marginBottom: 8 }}>{spend.note || '仅统计当前进程内存日志环中保留的成功请求；重启或滚出后不再计入'}</div>
           <table>
             <thead><tr><th>Provider</th><th>花费 (USD)</th><th>调用次数</th></tr></thead>
             <tbody>
@@ -82,11 +83,13 @@ function UsageWindowSwitch({ windowDays, onChange }) {
 // 累计、落盘跨重启不清零）。口径：只计成功请求；input 含缓存命中；
 // 上游没报 usage 的成功请求计入调用次数但 token 记 0。
 // 模型区块默认折叠成一行汇总（模型名+总量），点击展开明细——模型多时页面不至于被刷穿。
-// 窗口切换（近7天/近30天/全部）由服务端 since_days 过滤，默认看全部。
+// 近7天/近30天的顶部总量来自精确 UTC 日桶；模型/Provider 明细仍是累计组，
+// 仅按最后活跃时间筛选，因此在窗口模式下明确标注口径，避免把累计组误认成日账。
 function TokenUsageCard() {
   const [usage, setUsage] = useState(null);
   const [expandedModels, setExpandedModels] = useState(() => new Set());
-  // 时间窗口：null=全部累计，7/30=只看最近 N 天有调用的模型（组级过滤，按 updated_at）
+  // 时间窗口：null=全部累计，7/30=只看最后活跃时间在最近 N 天的分组（按 updated_at）；
+  // 分组内仍返回从总账开始的累计值。
   const [windowDays, setWindowDays] = useState(null);
   const load = useCallback(async () => {
     try { setUsage(await api.usage(windowDays)); } catch {}
@@ -95,7 +98,7 @@ function TokenUsageCard() {
   // 总账变化节奏比日志慢，跟随观测页 3 秒轮询刷新即可
   useVisiblePolling(load, 3000, [load]);
 
-  const t = usage?.totals;
+  const t = windowDays ? usage?.period_totals : usage?.totals;
   const windowLabel = windowDays ? `最近 ${windowDays} 天` : '全部';
   if (!t || t.calls === 0) {
     return (
@@ -115,13 +118,14 @@ function TokenUsageCard() {
   const modelMap = new Map();
   for (const g of usage.groups) {
     if (!modelMap.has(g.model)) {
-      modelMap.set(g.model, { model: g.model, calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, rows: [] });
+      modelMap.set(g.model, { model: g.model, calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cost_usd: 0, rows: [] });
     }
     const m = modelMap.get(g.model);
     m.calls += g.calls;
     m.input_tokens += g.input_tokens;
     m.output_tokens += g.output_tokens;
     m.cache_read_tokens += g.cache_read_tokens;
+    m.cost_usd += Number(g.cost_usd || 0);
     m.rows.push(g);
   }
   const models = [...modelMap.values()].sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model));
@@ -138,7 +142,7 @@ function TokenUsageCard() {
     <div className="card" style={{ marginBottom: 12 }}>
       <div className="row between" style={{ marginBottom: 10 }}>
         <span style={{ fontSize: 13, fontWeight: 600 }}>
-          Token 用量（{windowDays ? `${windowLabel}活跃` : '累计总账，重启不清零'}）
+          Token 用量（{windowDays ? `${windowLabel}${usage?.period_estimated ? '日桶（含旧账估算）' : '完整 UTC 日桶'}` : '累计总账，重启不清零'}）
         </span>
         <UsageWindowSwitch windowDays={windowDays} onChange={setWindowDays} />
       </div>
@@ -151,6 +155,7 @@ function TokenUsageCard() {
           { label: '缓存命中', value: formatTokens(t.cache_read_tokens), color: 'var(--ok)' },
           { label: '缓存命中率', value: formatHitRate(t.cache_hit_rate), color: 'var(--ok)' },
           { label: '调用次数', value: String(t.calls), color: 'var(--text)' },
+          { label: '估算花费', value: `$${Number(t.cost_usd || 0).toFixed(6)}`, color: 'var(--text)' },
         ].map((s) => (
           <div
             key={s.label}
@@ -164,6 +169,20 @@ function TokenUsageCard() {
           </div>
         ))}
       </div>
+
+      {windowDays && (usage.days?.length || 0) > 0 && (
+        <div className="usage-days">
+          <div className="observe-hint">按完整 UTC 日期统计{usage.period_estimated ? '；从旧版迁移的历史累计只可估算到最后活跃日' : ''}</div>
+          <table>
+            <thead><tr><th>日期</th><th>调用</th><th>输入</th><th>输出</th><th>缓存命中</th><th>花费 USD</th></tr></thead>
+            <tbody>
+              {usage.days.map((d) => <tr key={d.date}>
+                <td>{d.date}</td><td>{d.calls}</td><td>{formatTokens(d.input_tokens)}</td><td>{formatTokens(d.output_tokens)}</td><td>{formatTokens(d.cache_read_tokens)}</td><td>${Number(d.cost_usd || 0).toFixed(6)}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* 按模型区块：默认折叠为一行汇总，点击展开 provider×下游 明细表 */}
       {models.map((m) => {
@@ -186,14 +205,14 @@ function TokenUsageCard() {
                 <span className="model-name">{m.model}</span>
               </div>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                {formatTokens(m.input_tokens + m.output_tokens)} tok · 输入 {formatTokens(m.input_tokens)} · 输出 {formatTokens(m.output_tokens)} · 缓存命中 {formatTokens(m.cache_read_tokens)} · {m.calls} 次
+                {formatTokens(m.input_tokens + m.output_tokens)} tok · 输入 {formatTokens(m.input_tokens)} · 输出 {formatTokens(m.output_tokens)} · 缓存命中 {formatTokens(m.cache_read_tokens)} · ${m.cost_usd.toFixed(6)} · {m.calls} 次
               </span>
             </div>
             {open && (
               <table style={{ marginTop: 8 }}>
                 <thead>
                   <tr>
-                    <th>Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th>
+                    <th>Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th><th>花费 USD</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -209,6 +228,7 @@ function TokenUsageCard() {
                         {formatTokens(g.cache_read_tokens)}
                         <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
                       </td>
+                      <td>${Number(g.cost_usd || 0).toFixed(6)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -236,7 +256,7 @@ function TokenUsageCard() {
         </div>
       )}
       <div className="meta" style={{ marginTop: 6 }}>
-        {windowDays ? `${windowLabel}内有调用的模型（组级过滤）` : '自网关首次启用总账起累计'}；点击模型行展开明细，区块按调用次数排序
+        {windowDays ? `顶部和日期表是${windowLabel}完整 UTC 日桶${usage.period_estimated ? '（旧版迁移数据含估算）' : ''}；下方模型/Provider 明细只按最后活跃时间筛选，数值仍为该组累计` : '自网关首次启用总账起累计'}；点击模型行展开明细，区块按调用次数排序
       </div>
     </div>
   );
@@ -481,7 +501,7 @@ export default function ObservePage() {
           <table>
             <thead>
               <tr>
-                <th>Provider</th><th>模型</th><th>可用</th><th>连续失败</th>
+                <th>Provider</th><th>模型</th><th>可用</th><th>成功率</th><th>EWMA 延迟</th><th>选择次数</th><th>连续失败</th>
                 <th>最近错误</th><th>冷却剩余</th><th>最近成功</th><th></th>
               </tr>
             </thead>
@@ -491,6 +511,9 @@ export default function ObservePage() {
                   <td>{e.provider_id}</td>
                   <td>{e.model}</td>
                   <td><span className={`badge ${e.available ? 'ok' : 'err'}`}>{e.available ? '可用' : '冷却中'}</span></td>
+                  <td>{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
+                  <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
+                  <td>{e.selections || 0}</td>
                   <td>{e.consecutive_failures}</td>
                   <td>{e.last_error || '-'}</td>
                   <td className="cooldown-left">{cooldownLeft(e)}</td>
@@ -502,7 +525,7 @@ export default function ObservePage() {
                 </tr>
               ))}
               {health.length === 0 && (
-                <tr><td colSpan={8} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
+                <tr><td colSpan={11} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
               )}
             </tbody>
           </table>

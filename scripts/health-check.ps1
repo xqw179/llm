@@ -1,5 +1,6 @@
-﻿# local-llm-gateway 启动后健康检查：探测网关 /api/ping、merge 反代身份哨兵、CLIProxyAPI 端口。
-# 由 start.ps1 / start-background.ps1 在启动网关前以隐藏窗口拉起（跑完自退），
+﻿# local-llm-gateway 启动后健康检查：探测网关 /api/ping、按配置检查 Merge 本机反代端口、CLIProxyAPI 端口。
+# 仅当配置存在启用的 loopback:8788 provider 时检查 Merge 本机反代端口；远端 merge.dev
+# 直连模式不检查固定的本机 8788。由 start.ps1 / start-background.ps1 在启动网关前以隐藏窗口拉起（跑完自退），
 # 也可手动单独运行。结果追加写入 logs/health.log。
 #
 # 用法：
@@ -21,13 +22,33 @@ $logFile = Join-Path $logDir 'health.log'
 $cfgPath = Join-Path $root 'config\providers.json'
 
 $cliproxyPort = 8317   # 与 cliproxy.ps1 保持一致
+$mergeMgwRequired = $false
 
-# 网关端口从 config/providers.json 读（与 stop.ps1 同一套约定），读不到回退 17888
+# 只从 config/providers.json 读取网关端口，以及是否存在启用的 loopback:8788
+# provider；不输出配置内容（尤其是 header、key、token 或完整 URL）。读不到回退 17888。
 $gatewayPort = 17888
 if (Test-Path $cfgPath) {
     try {
-        $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        $cfgText = [System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8)
+        $cfg = $cfgText | ConvertFrom-Json
         if ($cfg.gateway.port) { $gatewayPort = [int]$cfg.gateway.port }
+
+        foreach ($provider in @($cfg.providers)) {
+            if (-not $provider -or $provider.enabled -eq $false) { continue }
+            $baseUrl = [string]$provider.base_url
+            if (-not $baseUrl) { continue }
+            try {
+                $providerUri = [System.Uri]$baseUrl
+                $providerHost = $providerUri.Host.Trim('[', ']')
+                $isLoopback = $providerHost -in @('127.0.0.1', 'localhost', '::1')
+                if ($providerUri.Port -eq 8788 -and $isLoopback) {
+                    $mergeMgwRequired = $true
+                    break
+                }
+            } catch {
+                # 无法解析的 provider URL 不触发本机 8788 探测。
+            }
+        }
     } catch {}
 }
 
@@ -64,7 +85,15 @@ function Invoke-LoopbackProbe {
 
 function Test-PortListening {
     param([int]$Port)
-    return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue).Count -gt 0
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync('127.0.0.1', $Port)
+        return $task.Wait(1500) -and $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
 }
 
 function Get-HealthSnapshot {
@@ -86,14 +115,19 @@ function Get-HealthSnapshot {
     }
     $results += @{ Name = 'gateway'; Target = "127.0.0.1:$gatewayPort /api/ping"; Ok = $gwOk; Detail = $gwDetail }
 
-    # 2) merge 反代：/__mgw_ping 哨兵必须原样返回 mgw-proxy-ok（mgw-proxy.js 的身份校验，
-    #    防止 8788 被其他进程占用时误报健康）
-    $mgw = Invoke-LoopbackProbe -Uri 'http://127.0.0.1:8788/__mgw_ping'
-    $mgwOk = ($mgw.Ok -and $mgw.Body.Trim() -eq 'mgw-proxy-ok')
-    if ($mgwOk) { $mgwDetail = 'sentinel ok' }
-    elseif ($mgw.Error) { $mgwDetail = $mgw.Error }
-    else { $mgwDetail = "HTTP $($mgw.Status) body=$($mgw.Body.Trim())" }
-    $results += @{ Name = 'merge-mgw'; Target = '127.0.0.1:8788 /__mgw_ping'; Ok = $mgwOk; Detail = $mgwDetail }
+    # 2) 仅在存在启用的 loopback:8788 provider 时检查 merge 反代端口；
+    #    远端 merge.dev 由网关直接请求，不应因此探测固定的本机端口。
+    if ($mergeMgwRequired) {
+        # /__mgw_ping 需要 Node 持有的随机 token，外部脚本不读取或猜测该 token；
+        # 网关启动时负责校验身份，这里只报告 TCP 端口是否连通。
+        $mgwOk = Test-PortListening -Port 8788
+        $mgwDetail = if ($mgwOk) {
+            'port listening; identity checked by gateway startup'
+        } else {
+            'no listener; identity checked by gateway startup'
+        }
+        $results += @{ Name = 'merge-mgw'; Target = '127.0.0.1:8788 tcp'; Ok = $mgwOk; Detail = $mgwDetail }
+    }
 
     # 3) CLIProxyAPI：端口在监听即视为健康（其 HTTP 端点需要鉴权，路由不对外承诺，不猜）
     $cpOk = Test-PortListening -Port $cliproxyPort

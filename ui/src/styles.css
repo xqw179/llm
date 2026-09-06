@@ -304,10 +304,47 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .model-chip.clickable:hover { border-color: var(--accent); }
 .model-chip.selected { border-color: var(--accent); color: var(--accent); background: rgba(160,140,201,0.12); }
 
+/* 首页总览：配置规模、上游库存和探活结果使用同一组紧凑卡片。 */
+.overview-heading { align-items: flex-start; }
+.overview-heading h2 { margin-bottom: 2px; }
+.overview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.overview-stat { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.overview-stat-value { font-size: 24px; font-weight: 700; line-height: 1.1; }
+.overview-stat-value.ok { color: var(--ok); }
+.overview-stat-label { margin-top: 6px; font-size: 13px; font-weight: 600; }
+.overview-stat-hint { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.overview-card { margin-bottom: 12px; }
+.overview-model-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.overview-model-group { min-width: 0; }
+.overview-section-title { color: var(--accent); font-size: 12px; margin-bottom: 6px; }
+.overview-section-title.ok { color: var(--ok); }
+.overview-section-title span { color: var(--muted); margin-left: 4px; }
+.overview-provider-list { margin-top: 10px; }
+.overview-provider { display: flex; align-items: center; gap: 7px; padding: 7px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.overview-provider:last-child { border-bottom: none; }
+.overview-provider-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-provider-name code { color: var(--muted); font-size: 11px; margin-left: 5px; }
+.overview-reason { margin-top: 8px; }
+.runtime-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; padding: 9px 10px; background: var(--panel-2); border-radius: 6px; color: var(--muted); font-size: 12px; }
+.runtime-strip b { color: var(--text); font-weight: 600; }
+.runtime-strip .runtime-warning, .runtime-strip .runtime-warning b { color: var(--err); }
+.route-limit { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.route-limit-input { width: 62px; padding: 3px 5px; font-size: 11px; }
+.usage-days { margin: 0 0 12px; overflow-x: auto; }
+.usage-days .observe-hint { margin-bottom: 5px; }
+.catalog-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+.catalog-legend b { color: var(--text); }
+
+@media (max-width: 760px) {
+  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-model-columns { grid-template-columns: 1fr; }
+  .overview-heading { align-items: flex-start; }
+}
 
 
 
-/* 默认 key 告警条:文档流顶部的醒目横条,只在 local_api_key 为公开默认值时出现 */
+
+/* 网关凭据/权限告警条：默认 key、共享 key 兼容或远程管理关闭时出现。 */
 .warning-banner {
   padding: 8px 16px;
   font-size: 13px;

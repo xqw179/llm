@@ -440,10 +440,14 @@ export function canonicalToMessagesRequest(c) {
   }
   if (c.temperature != null) out.temperature = c.temperature;
   if (c.top_p != null) out.top_p = c.top_p;
-  const tools = canonicalToAnthropicTools(c.tools);
-  if (tools) out.tools = tools;
   const toolChoice = canonicalToAnthropicToolChoice(c.tool_choice);
   if (toolChoice !== undefined) out.tool_choice = toolChoice;
+  // Anthropic 没有 tool_choice='none'。仅丢掉该字段仍会让上游看到 tools，
+  // 这会继续触发工具选择/严格校验；none 的语义是连 tools 一起不发送。
+  if (c.tool_choice !== 'none') {
+    const tools = canonicalToAnthropicTools(c.tools);
+    if (tools) out.tools = tools;
+  }
   applyExtra(out, c, 'messages');
   return out;
 }

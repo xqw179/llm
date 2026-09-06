@@ -1,7 +1,8 @@
 // 同模型多 provider 的选择：priority 升序，跳过禁用和冷却中的。
 // 返回 { provider, upstreamModel }：upstream_model 缺省时上游拿到的就是网关模型 ID，
 // 配了则把统一 ID 翻译成该 provider 认识的上游真名（每条路由可以不同）。
-export function pickCandidates(cfg, health, model, now = Date.now()) {
+export function pickCandidates(cfg, health, model, now) {
+  const observedAt = Number.isFinite(now) ? now : (typeof health?.now === 'function' ? health.now() : Date.now());
   // 必须用 hasOwn 取 routes：model 直接来自客户端请求体，写成 "constructor"
   // 或 "toString" 时 cfg.routes[model] 会命中 Object.prototype 上的函数，
   // 后面的 .filter 立刻同步抛错。
@@ -31,9 +32,17 @@ export function pickCandidates(cfg, health, model, now = Date.now()) {
     unique.push(x);
   }
 
-  const available = unique.filter((x) => health.isAvailable(x.provider.id, model, now));
+  const available = unique.filter((x) => health.isAvailable(x.provider.id, model, observedAt));
   if (available.length > 0) {
-    return available.map((x) => ({ provider: x.provider, upstreamModel: x.route.upstream_model || model }));
+    // Priority remains the default and is intentionally byte-for-byte equivalent
+    // in ordering. Adaptive routing is opt-in to avoid surprising existing users.
+    if (cfg.gateway?.routing_strategy === 'adaptive' || cfg.routing_strategy === 'adaptive') {
+      const ranked = available.slice().sort((a, b) => adaptiveScore(a, health, model) - adaptiveScore(b, health, model)
+        || (a.route.priority ?? 999) - (b.route.priority ?? 999)
+        || a.provider.id.localeCompare(b.provider.id));
+      return ranked.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
+    }
+    return available.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
   }
 
   // 全部冷却中：宁可再试一次也强过直接失败，但只放行"最快能恢复"的那一个。
@@ -43,8 +52,21 @@ export function pickCandidates(cfg, health, model, now = Date.now()) {
     .slice()
     .sort((a, b) => health.cooldownUntil(a.provider.id, model) - health.cooldownUntil(b.provider.id, model))[0];
   return soonest
-    ? [{ provider: soonest.provider, upstreamModel: soonest.route.upstream_model || model }]
+    ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: soonest.route.upstream_model || model }]
     : [];
+}
+
+// Lower is better. The score deliberately combines route priority with observed
+// reliability, latency and a small fairness term. Cooldown candidates are removed
+// before scoring, so a recovering provider cannot steal traffic prematurely.
+function adaptiveScore(candidate, health, model) {
+  const priority = Number(candidate.route.priority ?? 999);
+  const stats = health.stats?.(candidate.provider.id, model) || {};
+  const attempts = (Number(stats.successes) || 0) + (Number(stats.failures) || 0);
+  const failureRate = attempts > 0 ? (Number(stats.failures) || 0) / attempts : 0;
+  const latencySeconds = Math.min(30, Math.max(0, Number(stats.ewma_latency_ms) || 0) / 1000);
+  const selectionPenalty = Math.min(10, Math.max(0, Number(stats.selections) || 0) * 0.01);
+  return priority + failureRate * 5 + latencySeconds * 2 + selectionPenalty;
 }
 
 // 按 provider 类型拼接上游请求 URL

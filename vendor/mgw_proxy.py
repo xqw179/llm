@@ -11,6 +11,8 @@
 错误响应（4xx/5xx）整体读取后原样透传，不做流式处理。
 """
 import http.server
+import hmac
+import os
 import socketserver
 import sys
 import urllib.request
@@ -18,6 +20,9 @@ import urllib.error
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8788
 UPSTREAM = "https://api-gateway.merge.dev"
+MGW_AUTH_ENV = "LOCAL_LLM_GATEWAY_MGW_TOKEN"
+MGW_AUTH_HEADER = "X-Local-LLM-Gateway-MGW-Token"
+MGW_AUTH_TOKEN = os.environ.get(MGW_AUTH_ENV, "")
 
 # 剥离 ZCode 注入的会被 Cloudflare 拦截的指纹头
 STRIP = {"user-agent", "http-referer", "x-title", "x-zcode", "host",
@@ -105,9 +110,15 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     do_OPTIONS = _proxy
 
     def _ping(self):
-        # 身份哨兵:网关复用 8788 上的遗留实例前用它确认"监听者确实是本项目的
-        # mgw 反代",避免把无关进程占端口的情况静默当成反代用。旧版本实例没有
-        # 这个路径,网关会降级为带告警的复用。
+        # 只有由当前网关进程传入 token 的 sidecar 才能通过身份哨兵。
+        # 固定响应体本身不构成认证，且 token 不写日志。
+        supplied = self.headers.get(MGW_AUTH_HEADER, "")
+        authenticated = bool(MGW_AUTH_TOKEN) and hmac.compare_digest(supplied, MGW_AUTH_TOKEN)
+        if not authenticated:
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = b"mgw-proxy-ok"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")

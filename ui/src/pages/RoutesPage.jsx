@@ -45,8 +45,20 @@ export default function RoutesPage() {
       const [r, p] = await Promise.all([api.listRoutes(), api.listProviders()]);
       setRoutes(r);
       setProviders(p);
+      // Load the persisted server-side catalog so the inventory survives page
+      // changes, reloads, and browser restarts. Config failures must not hide
+      // the existing routing list, hence this is deliberately best-effort.
+      try {
+        const catalog = await api.catalog();
+        const byId = Object.fromEntries((catalog.by_provider || []).map((item) => [item.provider_id, {
+          status: item.status === 'ok' ? 'ok' : 'fail', models: item.models || [], error: item.error || '扫描失败',
+        }]));
+        scanCache.byId = byId;
+        scanCache.at = catalog.last_scanned_at ? Date.parse(catalog.last_scanned_at) : 0;
+        setScanById({ ...byId });
+      } catch { /* older server or missing catalog: manual scan remains available */ }
       const signature = providerSignature(p.filter((item) => item.enabled));
-      if (scanCache.signature !== signature) {
+      if (scanCache.signature && scanCache.signature !== signature) {
         const hadScan = scanCache.at > 0;
         scanCache.signature = signature;
         if (hadScan) {
@@ -57,6 +69,7 @@ export default function RoutesPage() {
           setScanning(false);
         }
       }
+      scanCache.signature = signature;
     } catch (e) {
       toast.err(e.message);
     }
@@ -191,6 +204,24 @@ export default function RoutesPage() {
     }
   }
 
+  async function saveMaxConcurrency(model, providerId, raw) {
+    const value = String(raw ?? '').trim();
+    if (value && (!Number.isInteger(Number(value)) || Number(value) <= 0)) {
+      toast.err('路由并发上限必须是正整数，留空表示不限');
+      return;
+    }
+    const next = (routes[model] || []).map((r) => {
+      if (r.provider_id !== providerId) return { ...r };
+      const { max_concurrency: _drop, ...rest } = r;
+      return value ? { ...rest, max_concurrency: Number(value) } : rest;
+    });
+    try {
+      await api.setRoute(model, next);
+      await reload();
+      toast.ok(value ? `已将 ${providerId} 路由并发设为 ${value}` : `已取消 ${providerId} 路由并发限制`);
+    } catch (e) { toast.err(e.message); }
+  }
+
   function provider(id) {
     return providers.find((x) => x.id === id);
   }
@@ -213,8 +244,8 @@ export default function RoutesPage() {
     addProviderToModel(model, providerId);
   }
 
-  // ---- 全站扫描（按钮触发，不自动）：并行拉每个启用 provider 的真实模型列表 ----
-  function startScan() {
+  // ---- 全站扫描（按钮触发，不自动）：服务端以小并发拉取并持久化结果 ----
+  async function startScan() {
     const targets = providers.filter((p) => p.enabled);
     if (targets.length === 0) {
       toast.err('没有可扫描的 provider：请先启用至少一个 provider');
@@ -226,25 +257,20 @@ export default function RoutesPage() {
     scanCache.at = Date.now();
     scanCache.byId = Object.fromEntries(targets.map((p) => [p.id, { status: 'loading' }]));
     setScanById({ ...scanCache.byId });
-    let pending = targets.length;
-    for (const p of targets) {
-      api.providerModels(p.id)
-        .then((d) => {
-          if (run !== scanRun.current) return;
-          const models = [...new Set(d.models || [])];
-          scanCache.byId[p.id] = { status: 'ok', models };
-          setScanById((prev) => ({ ...prev, [p.id]: { status: 'ok', models } }));
-        })
-        .catch((e) => {
-          if (run !== scanRun.current) return;
-          const msg = e.body?.error?.message || e.message || '获取不到';
-          scanCache.byId[p.id] = { status: 'fail', error: msg };
-          setScanById((prev) => ({ ...prev, [p.id]: { status: 'fail', error: msg } }));
-        })
-        .finally(() => {
-          pending -= 1;
-          if (run === scanRun.current && pending <= 0) setScanning(false);
-        });
+    try {
+      const result = await api.scanCatalog();
+      if (run !== scanRun.current) return;
+      const byId = Object.fromEntries((result.providers || []).map((item) => [item.provider_id, {
+        status: item.ok ? 'ok' : 'fail', models: item.models || [], error: item.error || '获取不到',
+      }]));
+      scanCache.byId = byId;
+      scanCache.at = result.scanned_at ? Date.parse(result.scanned_at) : Date.now();
+      setScanById({ ...byId });
+      toast.ok(`扫描完成：${result.upstream_models?.length ?? 0} 个上游模型`);
+    } catch (e) {
+      if (run === scanRun.current) toast.err(e.message);
+    } finally {
+      if (run === scanRun.current) setScanning(false);
     }
   }
 
@@ -352,6 +378,12 @@ export default function RoutesPage() {
             })}
           </div>
         )}
+
+        <div className="catalog-legend" aria-label="模型目录分类">
+          <span><b>已注册路由</b>：配置在网关 routes 中</span>
+          <span><b>上游声明</b>：最近扫描由 provider 返回</span>
+          <span><b>健康可用</b>：已实际请求成功且未处于冷却</span>
+        </div>
 
         {/* 分类一：已注册路由 + 多站支持 + 有缺漏 -> 点标签补挂缺失的站 */}
         {patchable.length > 0 && (
@@ -519,6 +551,24 @@ export default function RoutesPage() {
                         </button>
                       )}
                       <span className={`badge ${r.enabled ? 'ok' : 'muted'}`}>{r.enabled ? '启用' : '禁用'}</span>
+                      <label className="route-limit" title="这条模型路由的最大并发；留空表示不限">
+                        并发
+                        <input
+                          key={`${editKey}:${r.max_concurrency ?? ''}`}
+                          className="route-limit-input"
+                          type="number"
+                          min="1"
+                          step="1"
+                          defaultValue={r.max_concurrency ?? ''}
+                          placeholder="不限"
+                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                          onBlur={(e) => {
+                            if (String(r.max_concurrency ?? '') !== e.currentTarget.value.trim()) {
+                              saveMaxConcurrency(model, r.provider_id, e.currentTarget.value);
+                            }
+                          }}
+                        />
+                      </label>
                       {(() => { const h = healthInfo(model, r.provider_id); return <span className={`route-health route-health-${h.className}`} title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
                       <button className="icon-btn" title="上移" disabled={i === 0} onClick={() => move(model, i, -1)}>↑</button>
                       <button className="icon-btn" title="下移" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>↓</button>

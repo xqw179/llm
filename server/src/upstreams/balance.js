@@ -10,15 +10,23 @@
 //   - xqapi /v1/credits：直接给 balance/total_balance（credits 单位）。
 //   - merge、1pkapi、nvidia：所有候选端点 404，不支持余额查询。
 
+import { resolveProviderSecrets } from '../security/secrets.js';
+
 const TIMEOUT_MS = 15000;
 
 async function fetchJson(url, provider, { method = 'GET' } = {}) {
   // 余额接口基本都是 OpenAI 风格，一律用 Authorization: Bearer 鉴权，
   // 不复用 buildAuthHeaders——它对 anthropic-messages 类型会改发 x-api-key，
   // 导致 gorouter 等站的余额接口返回 401。这里强制 Bearer + 透传 provider.headers。
+  let resolved;
+  try {
+    resolved = resolveProviderSecrets(provider);
+  } catch (error) {
+    return { status: 0, text: '', ok: false, error };
+  }
   const headers = { Accept: 'application/json' };
-  if (provider.api_key) headers['Authorization'] = `Bearer ${provider.api_key}`;
-  if (provider.headers) Object.assign(headers, provider.headers);
+  if (resolved.api_key) headers['Authorization'] = `Bearer ${resolved.api_key}`;
+  if (resolved.headers) Object.assign(headers, resolved.headers);
   delete headers['Content-Type']; // GET 无 body
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -38,7 +46,7 @@ async function fetchJson(url, provider, { method = 'GET' } = {}) {
 // 此时 usage 同样无意义，按 unknown 处理避免误导。
 async function fetchOpenAIBilling(base, provider) {
   const sub = await fetchJson(base + '/dashboard/billing/subscription', provider);
-  if (!sub.ok) return { ok: false, status: sub.status, message: '余额接口不可用（subscription 请求失败）' };
+  if (!sub.ok) return secretAwareFailure(sub, '余额接口不可用（subscription 请求失败）');
 
   let subJson;
   try { subJson = JSON.parse(sub.text); } catch {
@@ -70,7 +78,7 @@ async function fetchOpenAIBilling(base, provider) {
 // xqapi 风格 /v1/credits：直接给 balance/total_balance（credits 单位）
 async function fetchCredits(base, provider) {
   const r = await fetchJson(base + '/credits', provider);
-  if (!r.ok) return { ok: false, status: r.status, message: '余额接口不可用（/credits 请求失败）' };
+  if (!r.ok) return secretAwareFailure(r, '余额接口不可用（/credits 请求失败）');
   let json;
   try { json = JSON.parse(r.text); } catch {
     return { ok: false, status: r.status, message: '/credits 响应不是 JSON' };
@@ -80,6 +88,18 @@ async function fetchCredits(base, provider) {
     return { ok: false, status: r.status, message: '/credits 响应缺少 balance 字段' };
   }
   return { ok: true, status: r.status, balance, currency: json.currency || 'credits', raw: json };
+}
+
+function secretAwareFailure(result, fallbackMessage) {
+  if (result.error?.code === 'SECRET_ENV_MISSING') {
+    return {
+      ok: false,
+      status: 0,
+      message: result.error.message,
+      errorInfo: { kind: 'SECRET_ENV_MISSING', retriable: false },
+    };
+  }
+  return { ok: false, status: result.status, message: fallbackMessage };
 }
 
 /**

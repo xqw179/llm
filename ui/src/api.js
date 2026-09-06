@@ -1,21 +1,47 @@
-// 统一的 API 客户端：本地网关鉴权 key 存在 localStorage，每次请求带上。
-const KEY_STORAGE = 'llgw_local_api_key';
+// 管理面板只调用 /api，存的是独立 admin_api_key。升级前版本使用的存储名仍
+// 作为一次性兼容来源，用户保存后迁移到新名称。
+const ADMIN_KEY_STORAGE = 'llgw_admin_api_key';
+const LEGACY_KEY_STORAGE = 'llgw_local_api_key';
 
-export function getLocalKey() {
-  return localStorage.getItem(KEY_STORAGE) || '';
+export function getAdminKey() {
+  return localStorage.getItem(ADMIN_KEY_STORAGE)
+    || localStorage.getItem(LEGACY_KEY_STORAGE)
+    || '';
 }
 
-export function setLocalKey(key) {
-  localStorage.setItem(KEY_STORAGE, key || '');
+export function setAdminKey(key) {
+  const value = key || '';
+  if (value) localStorage.setItem(ADMIN_KEY_STORAGE, value);
+  else localStorage.removeItem(ADMIN_KEY_STORAGE);
+  localStorage.removeItem(LEGACY_KEY_STORAGE);
 }
 
 async function request(path, options = {}) {
-  const key = getLocalKey();
+  const key = getAdminKey();
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (key) headers['Authorization'] = `Bearer ${key}`;
 
-  const res = await fetch(path, { ...options, headers });
-  const text = await res.text();
+  const { timeoutMs = 130000, signal: callerSignal, ...fetchOptions } = options;
+  const controller = new AbortController();
+  const relayAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) relayAbort();
+  else callerSignal?.addEventListener('abort', relayAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error(`请求超过 ${timeoutMs}ms`)), timeoutMs);
+
+  let res;
+  let text;
+  try {
+    res = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
+    text = await res.text();
+  } catch (err) {
+    if (controller.signal.aborted && !callerSignal?.aborted) {
+      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', relayAbort);
+  }
   let body;
   try {
     body = text ? JSON.parse(text) : null;
@@ -32,8 +58,11 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  ping: () => request('/api/ping'),
+  ping: () => request('/api/ping', { timeoutMs: 5000 }),
   gatewayConfig: () => request('/api/config/gateway'),
+  overview: () => request('/api/overview'),
+  catalog: () => request('/api/catalog'),
+  scanCatalog: () => request('/api/catalog/scan', { method: 'POST', timeoutMs: 180000 }),
 
   listProviders: () => request('/api/providers'),
   createProvider: (p) => request('/api/providers', { method: 'POST', body: JSON.stringify(p) }),
@@ -41,7 +70,7 @@ export const api = {
   deleteProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   duplicateProvider: (id, payload) => request(`/api/providers/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify(payload) }),
   providerModels: (id) => request(`/api/providers/${encodeURIComponent(id)}/models`, { method: 'POST' }),
-  probeFree: (id) => request(`/api/providers/${encodeURIComponent(id)}/probe-free`, { method: 'POST' }),
+  probeFree: (id) => request(`/api/providers/${encodeURIComponent(id)}/probe-free`, { method: 'POST', timeoutMs: 300000 }),
   providerBalance: (id) => request(`/api/providers/${encodeURIComponent(id)}/balance`),
   providerKey: (id) => request(`/api/providers/${encodeURIComponent(id)}/key`, { cache: 'no-store' }),
 
@@ -55,13 +84,14 @@ export const api = {
   logs: (limit = 100) => request(`/api/logs?limit=${limit}`),
   logsSince: (seq) => request(`/api/logs?after_seq=${seq}`),
   clearLogs: () => request('/api/logs', { method: 'DELETE' }),
+  logStatus: () => request('/api/logs/status'),
 
   test: (payload) => request('/api/test', { method: 'POST', body: JSON.stringify(payload) }),
 
   spend: () => request('/api/spend'),
 
   // token 用量总账（服务端持久累计，跨重启不清零）
-  // sinceDays：只统计最近 N 天有调用的组；不传返回全量
+  // sinceDays：period_totals / days 是精确日桶；groups 保留活跃组兼容视图
   usage: (sinceDays) => request(`/api/usage${sinceDays ? `?since_days=${sinceDays}` : ''}`),
   clearUsage: () => request('/api/usage', { method: 'DELETE' }),
 };

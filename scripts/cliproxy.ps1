@@ -54,6 +54,44 @@ function Read-ManagedPid {
     return $null
 }
 
+function Test-TcpPort {
+    param([int]$Port)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync('127.0.0.1', $Port)
+        return $task.Wait(1500) -and $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Get-ListeningProcessIds {
+    param([int]$Port)
+    $ids = @()
+    try {
+        $ids += @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop |
+            ForEach-Object { [int]$_.OwningProcess })
+    } catch {}
+    try {
+        foreach ($line in (& netstat.exe -ano -p tcp 2>$null)) {
+            if ($line -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and
+                [int]$Matches[1] -eq $Port) {
+                $ids += [int]$Matches[2]
+            }
+        }
+    } catch {}
+    return @($ids | Sort-Object -Unique)
+}
+
+function Test-CliProxyListener {
+    param([int]$ProcessId)
+    if ((Get-ListeningProcessIds $port) -notcontains $ProcessId) { return $false }
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    return $process -and $process.ProcessName -ieq 'cli-proxy-api'
+}
+
 function Remove-ManagedPid {
     if (Test-Path $pidPath -PathType Leaf) { Remove-Item $pidPath -Force }
 }
@@ -73,6 +111,14 @@ function Start-CliProxy {
         New-Item -ItemType Directory -Path $projectLogDir -Force | Out-Null
     }
 
+    $managedPid = Read-ManagedPid
+    if ($managedPid -and (Test-TcpPort $port)) {
+        if (Test-CliProxyListener $managedPid) {
+            Write-Host "[cliproxy] already running (pid $managedPid, port $port)"
+            return $false
+        }
+    }
+
     $existing = @(Get-MatchingCliProxyProcesses $binaryPath)
     if ($existing.Count -gt 0) {
         $managedPid = Read-ManagedPid
@@ -81,10 +127,13 @@ function Start-CliProxy {
         return $false
     }
 
-    $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
-    if ($listeners.Count -gt 0) {
-        $owners = ($listeners | ForEach-Object { $_.OwningProcess }) -join ', '
-        throw "CLIProxyAPI port $port is occupied by another process (pid $owners)."
+    if (Test-TcpPort $port) {
+        $listenerIds = @(Get-ListeningProcessIds $port)
+        if ($listenerIds.Count -gt 0 -and @($listenerIds | Where-Object { -not (Test-CliProxyListener $_) }).Count -eq 0) {
+            Write-Host "[cliproxy] reusing an unowned CLIProxyAPI listener (pid $($listenerIds -join ','), port $port)"
+            return $false
+        }
+        throw "CLIProxyAPI port $port is occupied by an unverified process."
     }
 
     $stdoutPath = Join-Path $logDir 'cliproxy.out.log'
@@ -115,7 +164,9 @@ function Stop-CliProxy {
 
     $binaryPath = Resolve-CliProxyBinary
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$managedPid" -ErrorAction SilentlyContinue
-    if (-not (Test-CliProxyProcess $process $binaryPath)) {
+    $verified = Test-CliProxyProcess $process $binaryPath
+    if (-not $verified) { $verified = Test-CliProxyListener $managedPid }
+    if (-not $verified) {
         Write-Warning "[cliproxy] pid $managedPid is no longer this project's CLIProxyAPI; left it running"
         Remove-ManagedPid
         return

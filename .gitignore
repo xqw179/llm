@@ -1,6 +1,8 @@
 node_modules/
 ui/node_modules/
 ui/dist/
+playwright-report/
+test-results/
 config/providers.json
 logs/
 *.local

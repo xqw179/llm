@@ -2,7 +2,18 @@
 
 local-llm-gateway 可以把 CLIProxyAPI 作为本机 sidecar 一起启动。网关仍监听
 `127.0.0.1:17888`，CLIProxyAPI 监听 `127.0.0.1:8317`；`config/providers.json`
-里的 `codex-local` provider 指向后者。
+里的 `codex-local` provider 指向后者。Merge Python 反代是另一项可选的 sidecar，
+只在配置中存在启用 provider 指向 loopback `:8788` 时自动启动。
+
+### Merge 反代的触发条件
+
+网关只会为启用且 `base_url` 指向以下任一 loopback 地址的 provider 自动启动本机
+Merge Python 反代：`127.0.0.1:8788`、`localhost:8788` 或 `[::1]:8788`。
+例如 `http://127.0.0.1:8788/v1` 会触发本机反代；未启用的 provider 不会触发。
+
+如果 provider 使用远端 `https://api-gateway.merge.dev/v1`，网关会直接请求
+`merge.dev`，不会启动或要求本机 `127.0.0.1:8788`。健康检查也只在前一种本机
+配置实际存在时检查 `merge-mgw`，远端直连配置不会因为本机没有 8788 监听而失败。
 
 ## 目录和首次准备
 
@@ -34,8 +45,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.p
 ```
 
 无窗口常驻启动：双击 `scripts\start.vbs`。它现在也会调用带代理入口，并把同一个代理地址
-传给 local-llm-gateway；网关自动拉起的 Merge Python 反代会继承该代理环境，再访问
-`api-gateway.merge.dev`。如果代理端口未监听，启动会在拉起 CLIProxyAPI 和网关前直接失败。
+传给 local-llm-gateway；只有启用了 loopback:8788 provider 时，网关才会自动拉起
+Merge Python 反代并让其继承该代理环境，再访问 `api-gateway.merge.dev`。如果代理端口
+未监听，启动会在拉起 CLIProxyAPI 和网关前直接失败。
 
 `start.ps1` 与 `start-background.ps1` 是底层启动脚本，不应直接运行；它们会拒绝缺少
 `HTTP_PROXY`、`HTTPS_PROXY` 或 `NODE_USE_ENV_PROXY=1` 的启动请求，避免服务看似启动成功但
@@ -58,8 +70,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background
 该命令只负责拉起脱离当前会话的隐藏 Worker 并立即返回；Worker 会在生命周期锁内完成：
 配置与运行文件预检 → 安全停止经身份确认的旧 gateway/mgw → 确认端口释放 → 后台启动
 新实例 → 轮询 `/api/ping` 确认新的 `boot_id`。默认使用 `http://127.0.0.1:10808`，并把
-该代理地址传给新网关和 Merge 反代；如果代理端口不同，可显式传入 `-Proxy`。结果写入
-`logs/restart.log`，三项服务健康状态写入 `logs/health.log`。
+该代理地址传给新网关；若配置启用了 loopback:8788 provider，也会传给 Merge 反代；
+如果代理端口不同，可显式传入 `-Proxy`。结果写入 `logs/restart.log`，健康检查结果写入
+`logs/health.log`，其中 `merge-mgw` 项仅在实际启用本机 8788 配置时出现。
 
 它避免“停掉后无法自救”，但**不是零停机**：17888 为固定端口，正在进行的普通请求或
 SSE 流会在切换时短暂中断。需要真正请求无中断的版本交接时，必须另行引入稳定反向代理
@@ -78,7 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-pro
 24+，否则会明确失败，避免以为走代理但实际直连。按 Ctrl+C 会停止 watch 与本次新启动的
 sidecar。自动 reload 同样会中断进行中的请求；它只是免手动重启，不是零停机。
 
-`POST /api/reload` 只重读 `config/providers.json`，用于 provider/路由/本地 key 等配置修改；
+`POST /api/reload` 只重读 `config/providers.json`，用于 provider/路由/推理 key/管理 key 等配置修改；
 它**不能加载服务端 JavaScript 代码**。`gateway.host` 或 `gateway.port` 修改也仍须重启。
 
 ### 手动停止

@@ -6,12 +6,13 @@
   "description": "本地统一 LLM 网关：多 provider 管理、同模型多上游按优先级+健康状态故障转移，对外同时提供 OpenAI Chat / OpenAI Responses / Anthropic Messages 三种接口。",
   "main": "server/src/index.js",
   "engines": {
-    "node": ">=18"
+    "node": "^22.21.0 || >=24.5.0"
   },
   "scripts": {
     "start": "node server/src/index.js",
     "dev": "node --watch server/src/index.js",
     "test": "node --test tests/*.test.js",
+    "test:e2e": "npm run ui:build && playwright test",
     "ui:dev": "npm --prefix ui run dev",
     "ui:build": "npm --prefix ui run build"
   },
@@ -19,6 +20,7 @@
     "express": "^4.21.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "openai": "^7.8.0"
   }
 }

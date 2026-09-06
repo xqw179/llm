@@ -32,6 +32,26 @@ function estimateTokens(body) {
   return Math.max(1, Math.ceil(chars / 4) + (body.messages?.length || 0) + (body.tools ? 20 : 0));
 }
 
+function validateRequestEnvelope(body, { messages = false } = {}) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return '请求体必须是 JSON 对象';
+  }
+  if (typeof body.model !== 'string' || !body.model.trim()) {
+    return 'model 必须是非空字符串';
+  }
+  if (messages && !Array.isArray(body.messages)) {
+    return 'messages 必须是数组';
+  }
+  if (body.stream != null && typeof body.stream !== 'boolean') {
+    return 'stream 必须是布尔值';
+  }
+  return null;
+}
+
+function rejectInvalidEnvelope(res, message) {
+  res.status(400).json({ error: { type: 'invalid_body', message } });
+}
+
 export function createV1Router(app) {
   const router = express.Router();
 
@@ -56,16 +76,22 @@ export function createV1Router(app) {
   }
 
   router.post('/chat/completions', guard(async (req, res) => {
+    const invalid = validateRequestEnvelope(req.body, { messages: true });
+    if (invalid) return rejectInvalidEnvelope(res, invalid);
     const canonical = chatRequestToCanonical(req.body);
     await handleCanonicalRequest({ app, clientKind: 'chat', canonical, req, res });
   }));
 
   router.post('/responses', guard(async (req, res) => {
+    const invalid = validateRequestEnvelope(req.body);
+    if (invalid) return rejectInvalidEnvelope(res, invalid);
     const canonical = responsesRequestToCanonical(req.body);
     await handleCanonicalRequest({ app, clientKind: 'responses', canonical, req, res });
   }));
 
   router.post('/messages', guard(async (req, res) => {
+    const invalid = validateRequestEnvelope(req.body, { messages: true });
+    if (invalid) return rejectInvalidEnvelope(res, invalid);
     const canonical = messagesRequestToCanonical(req.body);
     await handleCanonicalRequest({ app, clientKind: 'messages', canonical, req, res });
   }));
@@ -88,7 +114,10 @@ export function createV1Router(app) {
   // 字符长度估算（按 ~4 字符/token 的经验值），保证端点永远有合理答案。
   router.post('/messages/count_tokens', guard(async (req, res) => {
     const body = req.body || {};
-    const providers = (app.cfg.routes[body.model] || [])
+    const invalid = validateRequestEnvelope(body, { messages: true });
+    if (invalid) return rejectInvalidEnvelope(res, invalid);
+    const route = Object.hasOwn(app.cfg.routes, body.model) ? app.cfg.routes[body.model] : null;
+    const providers = (Array.isArray(route) ? route : [])
       .filter((r) => r.enabled !== false)
       .map((r) => app.cfg.providers.find((p) => p.id === r.provider_id))
       .filter((p) => p && p.enabled && p.type === 'anthropic-messages');

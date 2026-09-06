@@ -1,16 +1,91 @@
 import { upstreamRequestPath } from '../core/router.js';
 import { classifyUpstream, classifyClientError } from '../core/classify.js';
+import { resolveProviderSecrets } from '../security/secrets.js';
+
+// Error/model-list responses are control-plane data, not model output. Keep a
+// bounded copy so a provider cannot make the gateway retain an arbitrarily
+// large body while it is trying to classify the response.
+const MAX_ERROR_BODY_BYTES = 256 * 1024;
+const MAX_MODEL_LIST_BODY_BYTES = 8 * 1024 * 1024;
+
+function positiveTimeout(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function bodyReadErrorInfo(err) {
+  if (err?.code === 'BODY_TIMEOUT') {
+    return { kind: 'body_timeout', retriable: true, authFailure: false };
+  }
+  if (err?.code === 'BODY_TOO_LARGE') {
+    return { kind: 'body_too_large', retriable: true, authFailure: false };
+  }
+  return { kind: 'body_read_error', retriable: true, authFailure: false };
+}
+
+function bodyReadMessage(err) {
+  if (err?.code === 'BODY_TIMEOUT') return '上游响应体读取超时';
+  if (err?.code === 'BODY_TOO_LARGE') return '上游响应体超过大小限制';
+  return '读取上游响应体失败';
+}
+
+// Read a fetch Response body with a total timeout and byte ceiling. A
+// TextDecoder is kept per response and flushed at EOF, so a UTF-8 code point
+// split across chunks is never truncated or decoded with the next request.
+async function readResponseTextBounded(response, { timeoutMs, maxBytes, abort }) {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let total = 0;
+  let text = '';
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    abort?.();
+    void reader.cancel().catch(() => {});
+  }, positiveTimeout(timeoutMs, 120000));
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value?.byteLength || 0;
+      if (total > maxBytes) {
+        const err = new Error(`上游响应体超过 ${maxBytes} 字节仍未结束`);
+        err.code = 'BODY_TOO_LARGE';
+        abort?.();
+        await reader.cancel().catch(() => {});
+        throw err;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } catch (err) {
+    if (timedOut) {
+      const timeoutError = new Error(`上游响应体在 ${positiveTimeout(timeoutMs, 120000)}ms 内未读完`);
+      timeoutError.code = 'BODY_TIMEOUT';
+      throw timeoutError;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // 组装 provider 的鉴权 header：openai 系用 Authorization: Bearer，anthropic 用 x-api-key。
 // api_key 为空表示匿名上游（如 OpenCode Zen 的免登录免费模型、Ollama 等）：此时完全
 // 不发送鉴权头——发一个残缺的 "Bearer " 或 undefined 凭证会被上游直接判成无效密钥。
 export function buildAuthHeaders(provider) {
-  const headers = { 'Content-Type': 'application/json', ...provider.headers };
-  if (provider.type === 'anthropic-messages') {
-    if (provider.api_key) headers['x-api-key'] = provider.api_key;
+  // Resolve into a throw-away copy. The provider object held by cfg retains
+  // the ${ENV_VAR} reference and is therefore safe to persist/reload.
+  const resolved = resolveProviderSecrets(provider);
+  const headers = { 'Content-Type': 'application/json', ...resolved.headers };
+  if (resolved.type === 'anthropic-messages') {
+    if (resolved.api_key) headers['x-api-key'] = resolved.api_key;
     headers['anthropic-version'] = provider.anthropic_version || '2023-06-01';
-  } else if (provider.api_key) {
-    headers['Authorization'] = `Bearer ${provider.api_key}`;
+  } else if (resolved.api_key) {
+    headers['Authorization'] = `Bearer ${resolved.api_key}`;
   }
   return headers;
 }
@@ -28,8 +103,19 @@ export function buildAuthHeaders(provider) {
 // 客户端连接和上游 socket 一起无限期挂着 —— 半开连接在真实环境里很常见。
 export async function callProvider(provider, upstreamBody, { signal } = {}) {
   const url = upstreamRequestPath(provider);
-  const headers = buildAuthHeaders(provider);
-  const timeoutMs = provider.timeout_ms || 120000;
+  let headers;
+  try {
+    headers = buildAuthHeaders(provider);
+  } catch (err) {
+    return {
+      ok: false,
+      secretError: true,
+      errorInfo: { kind: err.code || 'secret_resolution_failed', retriable: false, authFailure: false },
+      message: err.code === 'SECRET_ENV_MISSING' ? err.message : 'provider 凭据解析失败',
+      error: err,
+    };
+  }
+  const timeoutMs = positiveTimeout(provider.timeout_ms, 120000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   // once:true 很关键：signal 由整个请求生命周期共享，不摘掉监听器的话
@@ -77,7 +163,30 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
     };
   }
 
-  const bodyText = await res.text().catch(() => '');
+  let bodyText = '';
+  try {
+    bodyText = await readResponseTextBounded(res, {
+      timeoutMs,
+      maxBytes: MAX_ERROR_BODY_BYTES,
+      abort: () => controller.abort(),
+    });
+  } catch (err) {
+    cleanupSignal();
+    // The same signal covers headers and body. Do not classify a downstream
+    // disconnect as an upstream failure that should affect health/failover.
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, errorInfo: { kind: 'client_aborted', retriable: false }, error: err };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      contentType,
+      bodyText: '',
+      url,
+      errorInfo: bodyReadErrorInfo(err),
+      error: err,
+    };
+  }
   cleanupSignal();
   return {
     ok: false,
@@ -104,13 +213,19 @@ export function modelsRequestPath(provider) {
 export async function countTokensUpstream(provider, body) {
   const base = (provider.base_url || '').replace(/\/+$/, '');
   const url = base + (base.endsWith('/v1') ? '/messages/count_tokens' : '/v1/messages/count_tokens');
-  const headers = buildAuthHeaders(provider); // 自带 Content-Type: application/json
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
+    const headers = buildAuthHeaders(provider); // 自带 Content-Type: application/json
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    const bodyText = await readResponseTextBounded(res, {
+      timeoutMs: 15000,
+      maxBytes: MAX_ERROR_BODY_BYTES,
+      abort: () => controller.abort(),
+    });
     if (!res.ok) return { ok: false, status: res.status };
-    const json = await res.json().catch(() => null);
+    let json;
+    try { json = JSON.parse(bodyText); } catch { json = null; }
     if (typeof json?.input_tokens !== 'number') return { ok: false, status: res.status };
     return { ok: true, input_tokens: json.input_tokens };
   } catch {
@@ -124,23 +239,41 @@ export async function countTokensUpstream(provider, body) {
 // { ok:true, status, url, models:[id...] } 或 { ok:false, status, errorInfo, message }
 export async function fetchProviderModels(provider) {
   const url = modelsRequestPath(provider);
-  const headers = buildAuthHeaders(provider);
-  delete headers['Content-Type']; // GET 无 body，避免个别严格网关挑剔
-  const timeoutMs = Math.min(provider.timeout_ms || 120000, 30000);
+  const timeoutMs = Math.min(positiveTimeout(provider.timeout_ms, 120000), 30000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let res;
   try {
+    const headers = buildAuthHeaders(provider);
+    delete headers['Content-Type']; // GET 无 body，避免个别严格网关挑剔
     res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
   } catch (err) {
     clearTimeout(timer);
+    if (err?.code === 'SECRET_ENV_MISSING') {
+      return { ok: false, status: 0, url, errorInfo: { kind: err.code, retriable: false }, message: err.message };
+    }
     const info = classifyClientError(err);
     return { ok: false, status: 0, errorInfo: info, message: info?.message || err.message };
   }
   clearTimeout(timer);
 
-  const bodyText = await res.text().catch(() => '');
+  let bodyText = '';
+  try {
+    bodyText = await readResponseTextBounded(res, {
+      timeoutMs,
+      maxBytes: MAX_MODEL_LIST_BODY_BYTES,
+      abort: () => controller.abort(),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: res.status,
+      url,
+      errorInfo: bodyReadErrorInfo(err),
+      message: bodyReadMessage(err),
+    };
+  }
   if (!res.ok) {
     const errorInfo = classifyUpstream(res.status, res.headers.get('content-type') || '', bodyText);
     return { ok: false, status: res.status, errorInfo, message: errorInfo?.message || `HTTP ${res.status}` };

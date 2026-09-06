@@ -7,13 +7,14 @@ import {
 import { toast } from '../toast.jsx';
 import CopyButton from '../components/CopyButton.jsx';
 
-const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true };
+const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '' };
 
 // 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
 function isHttpUrl(s) {
   try {
     const u = new URL(s);
-    return u.protocol === 'http:' || u.protocol === 'https:';
+    return (u.protocol === 'http:' || u.protocol === 'https:')
+      && !u.username && !u.password && !u.search && !u.hash;
   } catch {
     return false;
   }
@@ -165,9 +166,14 @@ export default function ProvidersPage() {
     setLoading(true);
     setError('');
     try {
+      const payload = { ...form };
+      const rawLimit = String(form.max_concurrency ?? '').trim();
+      if (rawLimit) payload.max_concurrency = Number(rawLimit);
+      else if (editingId) payload.max_concurrency = null;
+      else delete payload.max_concurrency;
       if (editingId) {
         const savedId = editingId;
-        await api.updateProvider(editingId, form);
+        await api.updateProvider(editingId, payload);
         cancelEdit();
         await reload();
         toast.ok(`已保存 ${savedId}`);
@@ -180,7 +186,7 @@ export default function ProvidersPage() {
       const failed = [];
       for (const item of plan) {
         try {
-          await api.createProvider({ ...form, id: item.id, type: item.type });
+          await api.createProvider({ ...payload, id: item.id, type: item.type });
           created.push(item);
         } catch (err) {
           failed.push({ ...item, message: err.message });
@@ -340,8 +346,10 @@ export default function ProvidersPage() {
   const conflicts = planned.filter((c) => existingIds.has(c.id));
   // base_url 实时校验（与后端 PUT 同规则），非法时禁提交并标红
   const urlInvalid = form.base_url.trim() !== '' && !isHttpUrl(form.base_url.trim());
-  const canSubmit = editingId ? !loading && !urlInvalid
-    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid;
+  const limitText = String(form.max_concurrency ?? '').trim();
+  const concurrencyInvalid = limitText !== '' && (!Number.isInteger(Number(limitText)) || Number(limitText) <= 0);
+  const canSubmit = editingId ? !loading && !urlInvalid && !concurrencyInvalid
+    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid && !concurrencyInvalid;
 
   const displayProviders = view === 'none' ? filteredProviders
     : view === 'type'
@@ -609,7 +617,7 @@ export default function ProvidersPage() {
           {urlInvalid && (
             <div className="form-grid">
               <label></label>
-              <span className="form-hint form-hint-error">Base URL 需是合法的 http/https 地址</span>
+              <span className="form-hint form-hint-error">Base URL 需是无账号信息、query 和 fragment 的 http/https 地址</span>
             </div>
           )}
           {!editingId && <div className="form-grid">
@@ -624,6 +632,18 @@ export default function ProvidersPage() {
             <label>启用</label>
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           </div>
+          <div className="form-grid">
+            <label>并发上限</label>
+            <input
+              type="number"
+              min="1"
+              step="1"
+              value={form.max_concurrency ?? ''}
+              onChange={(e) => setForm({ ...form, max_concurrency: e.target.value })}
+              placeholder="留空表示不限"
+            />
+          </div>
+          {concurrencyInvalid && <div className="form-grid"><label></label><span className="form-hint form-hint-error">并发上限必须是正整数</span></div>}
           <div className="row">
             <button className="btn" type="submit" disabled={!canSubmit}>{editingId ? '保存修改' : '添加'}</button>
             <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>

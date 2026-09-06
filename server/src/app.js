@@ -8,19 +8,27 @@ import { LogRing } from './core/logger.js';
 import { UsageLedger } from './core/usageLedger.js';
 import { createV1Router } from './routes/v1.js';
 import { createAdminRouter } from './routes/admin.js';
-import { localAuth } from './middleware/auth.js';
+import { createCatalogRouter } from './routes/catalog.js';
+import { createModelCatalog } from './core/modelCatalog.js';
+import { adminAuth, localAuth } from './middleware/auth.js';
 
 // 创建应用实例。app.cfg / app.health / app.logs 是三个可变运行态。
 // admin 路由必须调用 app.saveConfig()（而不是直接 import saveConfig）来落盘，
 // 这样测试传入 configPath 指向临时文件时，写入也会落在同一个隔离路径，
 // 不会碰到真实的 config/providers.json。
-export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } = {}) {
+export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
+  const persistentLogPath = logPath || path.join(ROOT, 'logs', 'gateway.jsonl');
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
+    ewmaAlpha: cfg.gateway.health_ewma_alpha,
   });
-  const logs = new LogRing(cfg.gateway.max_log_entries);
+  const logs = new LogRing(cfg.gateway.max_log_entries, {
+    filePath: cfg.gateway.persistent_logs === true ? persistentLogPath : null,
+    maxFileBytes: cfg.gateway.max_log_file_bytes,
+    retention: cfg.gateway.log_retention,
+  });
 
   const app = express();
   app.cfg = cfg;
@@ -29,6 +37,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } 
   // token 用量总账：落盘跨重启累计（日志环是易失的，这里是面板用量卡的数据源）。
   // 测试可传临时 ledgerPath，避免 fake upstream 数据写进开发机的真实总账。
   app.ledger = new UsageLedger(ledgerPath || path.join(ROOT, 'logs', 'usage-ledger.json'));
+  app.modelCatalog = createModelCatalog(catalogPath || path.join(ROOT, 'logs', 'model-catalog.json'));
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
@@ -40,6 +49,13 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } 
     if (changed) {
       health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
       health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+      health.ewmaAlpha = Math.min(1, Math.max(0.01, Number(app.cfg.gateway.health_ewma_alpha) || 0.2));
+      logs.configure({
+        max: app.cfg.gateway.max_log_entries,
+        filePath: app.cfg.gateway.persistent_logs === true ? persistentLogPath : null,
+        maxFileBytes: app.cfg.gateway.max_log_file_bytes,
+        retention: app.cfg.gateway.log_retention,
+      });
     }
     return changed;
   };
@@ -121,8 +137,10 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath } 
   // /v1/* 是客户端真正调用的三种协议入口，需要本地鉴权
   app.use('/v1', localAuth(cfg), createV1Router(app));
 
-  // /api/* 是管理面板用的，同样受本地鉴权保护（避免局域网内被扫到直接改配置）
-  app.use('/api', localAuth(cfg), createAdminRouter(app));
+  // /api/* 可读取/修改上游凭据，使用独立管理员 key。旧配置只有在回环地址
+  // 监听时才临时回退到 local_api_key；LAN 监听必须显式配置 admin_api_key。
+  app.use('/api', adminAuth(cfg), createAdminRouter(app));
+  app.use('/api', adminAuth(cfg), createCatalogRouter(app));
 
   // 静态前端（ui 构建产物），不存在时给出提示而不是 500
   const uiDist = path.join(ROOT, 'ui', 'dist');

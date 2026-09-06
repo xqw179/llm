@@ -1,12 +1,25 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { maskKey, PROVIDER_TYPES, DEFAULT_LOCAL_API_KEY, loadConfig } from '../config/loader.js';
+import {
+  maskKey,
+  PROVIDER_TYPES,
+  DEFAULT_LOCAL_API_KEY,
+  DEFAULT_ADMIN_API_KEY,
+  loadConfig,
+  validateProviderConfig,
+} from '../config/loader.js';
 import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
 import { fetchProviderModels, callProvider } from '../upstreams/request.js';
 import { fetchProviderBalance } from '../upstreams/balance.js';
+import {
+  describeSecret,
+  envReferenceName,
+  isEnvReference,
+  redactSecretValue,
+} from '../security/secrets.js';
 
 // 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
@@ -15,6 +28,30 @@ const API_KEY_FINGERPRINT_SECRET = crypto.randomBytes(32);
 export function createAdminRouter(app) {
   const router = express.Router();
 
+  // Express 4 不会自动接住 async handler 的 rejected Promise；统一转发到
+  // app.js 的错误中间件，避免管理接口在异常时悬挂直到客户端超时。
+  function guard(handler) {
+    return (req, res, next) => {
+      Promise.resolve().then(() => handler(req, res, next)).catch(next);
+    };
+  }
+
+  // 配置更新必须保持“内存态与磁盘态同时成功”。此前先改 app.cfg 再落盘，
+  // 一旦磁盘只读/已满，接口虽返回 500，当前进程却继续使用未持久化的新配置。
+  function persistConfigMutation(mutate) {
+    const previousProviders = structuredClone(app.cfg.providers);
+    const previousRoutes = structuredClone(app.cfg.routes);
+    try {
+      const result = mutate();
+      app.saveConfig();
+      return result;
+    } catch (err) {
+      app.cfg.providers = previousProviders;
+      app.cfg.routes = previousRoutes;
+      throw err;
+    }
+  }
+
   // ---- providers ----
   router.get('/providers', (req, res) => {
     res.json(app.cfg.providers.map(maskProvider));
@@ -22,20 +59,20 @@ export function createAdminRouter(app) {
 
   router.post('/providers', (req, res) => {
     const p = req.body;
-    if (!p.id || !PROVIDER_TYPES.includes(p.type) || !p.base_url) {
-      return res.status(400).json({ error: { type: 'invalid_provider', message: 'id/type/base_url 必填，type 需是 ' + PROVIDER_TYPES.join('/') } });
-    }
-    if (app.cfg.providers.some((x) => x.id === p.id)) {
-      return res.status(409).json({ error: { type: 'duplicate_id', message: `provider id "${p.id}" 已存在` } });
+    const invalid = validateProviderConfig(p);
+    if (invalid) return res.status(400).json({ error: { type: 'invalid_provider', message: invalid } });
+    const id = p.id.trim();
+    if (app.cfg.providers.some((x) => x.id === id)) {
+      return res.status(409).json({ error: { type: 'duplicate_id', message: `provider id "${id}" 已存在` } });
     }
     const provider = {
-      id: p.id, name: p.name || p.id, type: p.type, base_url: p.base_url,
+      id, name: p.name || id, type: p.type, base_url: p.base_url.trim(),
       api_key: p.api_key || '', enabled: p.enabled !== false,
-      timeout_ms: p.timeout_ms || app.cfg.gateway.request_timeout_ms,
-      headers: p.headers || {}, paths: p.paths || {},
+      timeout_ms: p.timeout_ms ?? app.cfg.gateway.request_timeout_ms,
+      headers: { ...(p.headers || {}) }, paths: { ...(p.paths || {}) },
     };
-    app.cfg.providers.push(provider);
-    app.saveConfig();
+    if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
+    persistConfigMutation(() => app.cfg.providers.push(provider));
     res.status(201).json(maskProvider(provider));
   });
 
@@ -44,19 +81,37 @@ export function createAdminRouter(app) {
     if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
     const existing = app.cfg.providers[idx];
     const patch = { ...(req.body || {}) };
-    // api_key 为空字符串表示“不修改”，避免前端回显掩码后误写回
-    if (patch.api_key === '') delete patch.api_key;
+    // api_key 为空字符串表示“不修改”。管理 API 的调用方若把列表结果原样
+    // PUT 回来，也要识别本进程生成的掩码+指纹，避免把掩码覆盖成真实 key。
+    if (patch.api_key === '' || (
+      patch.api_key_fingerprint === apiKeyFingerprint(existing.api_key)
+      && (patch.api_key === maskKey(existing.api_key)
+        || patch.api_key === redactSecretValue(existing.api_key)
+        || (isEnvReference(existing.api_key) && patch.api_key_variable === envReferenceName(existing.api_key)))
+    )) delete patch.api_key;
+    // 自定义 headers 经常承载第二套上游凭据。列表响应会统一把值替换为
+    // HEADER_VALUE_MASK；编辑表单原样回传时恢复现有值，避免掩码落盘。
+    if (patch.headers && typeof patch.headers === 'object' && !Array.isArray(patch.headers)) {
+      patch.headers = restoreMaskedHeaders(patch.headers, existing.headers);
+    }
     // 列表响应里的指纹是服务端派生元数据，不能接受客户端回传后落盘。
     delete patch.api_key_fingerprint;
+    delete patch.api_key_source;
+    delete patch.api_key_variable;
+    delete patch.id;
 
     // PUT 必须和 POST 一样校验。这里以前零校验且直接落盘：type 写成任意值会被
     // 持久化，而 loadConfig 启动时对 type 强校验并抛错 —— 一次面板误操作就能
     // 把网关写成开不起来的状态，只能手工编辑 providers.json 抢救。
-    const invalid = validateProviderPatch(patch);
+    const invalid = validateProviderConfig(patch, { partial: true });
     if (invalid) return res.status(400).json({ error: { type: 'invalid_provider', message: invalid } });
 
-    app.cfg.providers[idx] = { ...existing, ...patch, id: existing.id };
-    app.saveConfig();
+    if (typeof patch.base_url === 'string') patch.base_url = patch.base_url.trim();
+    persistConfigMutation(() => {
+      const next = { ...existing, ...patch, id: existing.id };
+      if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
+      app.cfg.providers[idx] = next;
+    });
     res.json(maskProvider(app.cfg.providers[idx]));
   });
 
@@ -67,8 +122,10 @@ export function createAdminRouter(app) {
     const source = app.cfg.providers.find((x) => x.id === req.params.id);
     if (!source) return res.status(404).json({ error: { type: 'not_found' } });
 
-    const newId = req.body?.id;
-    if (!newId) return res.status(400).json({ error: { type: 'invalid_body', message: '需要新的 id' } });
+    const newIdInput = req.body?.id;
+    const idInvalid = validateProviderConfig({ id: newIdInput }, { partial: true });
+    if (idInvalid) return res.status(400).json({ error: { type: 'invalid_body', message: idInvalid } });
+    const newId = newIdInput.trim();
     if (app.cfg.providers.some((x) => x.id === newId)) {
       return res.status(409).json({ error: { type: 'duplicate_id', message: `provider id "${newId}" 已存在` } });
     }
@@ -90,15 +147,16 @@ export function createAdminRouter(app) {
       paths: newType && newType !== source.type ? {} : { ...source.paths },
       headers: { ...source.headers },
     };
-    app.cfg.providers.push(copy);
-    app.saveConfig();
+    const copyInvalid = validateProviderConfig(copy);
+    if (copyInvalid) return res.status(400).json({ error: { type: 'invalid_provider', message: copyInvalid } });
+    persistConfigMutation(() => app.cfg.providers.push(copy));
     res.status(201).json(maskProvider(copy));
   });
 
   // 用 provider 自己的 key 拉上游模型列表：同一中转站的不同 key 能调的模型
   // 集往往不一样，这个接口让面板直接展示“这把 key 实际能用哪些模型”。
   // api_key 为空（匿名上游）同样允许拉取——buildAuthHeaders 会自动跳过鉴权头。
-  router.post('/providers/:id/models', async (req, res) => {
+  router.post('/providers/:id/models', guard(async (req, res) => {
     const provider = app.cfg.providers.find((x) => x.id === req.params.id);
     if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
 
@@ -114,13 +172,13 @@ export function createAdminRouter(app) {
       });
     }
     res.json({ provider_id: provider.id, url: out.url, count: out.models.length, models: out.models });
-  });
+  }));
 
   // 免费模型实时探测：拉取上游全量模型列表后，逐个发一条最小对话请求，
   // 谁能匿名/用当前凭证调通谁就是当前开放的免费模型。中转站（如 OpenCode
   // Zen）的免费名单随时变动，靠静态名单维护必然过期，这里给面板一个
   // “现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。
-  router.post('/providers/:id/probe-free', async (req, res) => {
+  router.post('/providers/:id/probe-free', guard(async (req, res) => {
     const provider = app.cfg.providers.find((x) => x.id === req.params.id);
     if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
     if (provider.type !== 'openai-chat') {
@@ -146,7 +204,8 @@ export function createAdminRouter(app) {
           model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 8,
         });
         if (r.ok) {
-          await r.res.text().catch(() => ''); // 消费掉响应体，释放连接
+          // 探活只需要状态码；立即取消 body，避免异常上游借成功响应灌入无界数据。
+          r.abort?.();
           outcome = 'free';
         } else if (r.status === 401 || r.status === 403) {
           outcome = r.status === 401 ? 'requires_key' : 'blocked';
@@ -176,7 +235,7 @@ export function createAdminRouter(app) {
       unavailable: result.unavailable.sort(),
       errors: result.errors,
     });
-  });
+  }));
 
   // 完整 API key 只在用户明确点击“复制 key”时按需返回，不能随列表接口下发；
   // no-store 避免浏览器或中间缓存持久化凭据。
@@ -184,12 +243,23 @@ export function createAdminRouter(app) {
     const provider = app.cfg.providers.find((x) => x.id === req.params.id);
     if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
     res.setHeader('Cache-Control', 'no-store');
+    // An environment-backed key is intentionally never returned after
+    // resolution. The reference is safe to show and lets the UI explain how
+    // the credential is configured without disclosing its value.
+    if (isEnvReference(provider.api_key)) {
+      return res.json({
+        provider_id: provider.id,
+        api_key: redactSecretValue(provider.api_key),
+        api_key_source: 'environment',
+        api_key_variable: envReferenceName(provider.api_key),
+      });
+    }
     res.json({ provider_id: provider.id, api_key: provider.api_key || '' });
   });
 
   // 查询 provider 当前账户余额。各家余额接口形态不统一，balance.js 按统一结构归一；
   // 不支持余额查询的 provider（merge/1pkapi/nvidia）返回 not_supported，前端据此提示。
-  router.get('/providers/:id/balance', async (req, res) => {
+  router.get('/providers/:id/balance', guard(async (req, res) => {
     const provider = app.cfg.providers.find((x) => x.id === req.params.id);
     if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
 
@@ -213,13 +283,17 @@ export function createAdminRouter(app) {
       url: out.url,
       status: out.status,
     });
-  });
+  }));
 
-  // 从日志中按 provider 累计 usage.cost（不依赖 mgmt_ management key）。
+  // 从当前进程内存日志环中按 provider 累计 usage.cost（不依赖 mgmt_ management key）。
   // 只统计成功请求的 cost 字段；没有 cost 的条目（上游不返回或历史日志）跳过。
+  // 这不是持久化账单：网关重启或条目滚出日志环后，历史请求不再可见。
   router.get('/spend', (req, res) => {
-    const items = app.logs.list(2000); // 拉最近的日志做累计
-    const byProvider = {};
+    const maxEntries = Math.max(0, Number(app.cfg.gateway.max_log_entries) || 0);
+    const items = app.logs.list(maxEntries);
+    // provider id 来自配置且允许任意非路径字符串；null-prototype 避免
+    // "__proto__" / "constructor" 等合法 id 命中对象原型、破坏聚合。
+    const byProvider = Object.create(null);
     let totalCost = 0;
     let totalCalls = 0;
     for (const it of items) {
@@ -232,6 +306,10 @@ export function createAdminRouter(app) {
       totalCalls += 1;
     }
     res.json({
+      scope: 'current_process_log_ring',
+      retained_entries: items.length,
+      max_log_entries: maxEntries,
+      note: '仅统计当前进程内存日志环中保留的成功请求；网关重启或日志超出上限后不再计入',
       total_cost: Math.round(totalCost * 1e6) / 1e6, // 保留 6 位小数
       total_calls: totalCalls,
       providers: Object.entries(byProvider)
@@ -243,19 +321,20 @@ export function createAdminRouter(app) {
   router.delete('/providers/:id', (req, res) => {
     const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
-    app.cfg.providers.splice(idx, 1);
-    // 只清掉“因为这次删除而变空”的模型路由，绝不能动那些原本就是空数组的
-    // 占位模型（比如用户提前注册了模型名、还没来得及配 provider）。这里曾
-    // 经只按“过滤后长度是 0”判断是否删除整条路由，导致删除任意一个
-    // provider 时会误删所有跟它毫无关系的空路由条目。
-    for (const model of Object.keys(app.cfg.routes)) {
-      const before = app.cfg.routes[model];
-      if (before.length === 0) continue; // 本来就是空的，不是这次删除造成的
-      const after = before.filter((r) => r.provider_id !== req.params.id);
-      if (after.length === before.length) continue; // 没引用被删的 provider，不动
-      app.cfg.routes[model] = after;
-    }
-    app.saveConfig();
+    persistConfigMutation(() => {
+      app.cfg.providers.splice(idx, 1);
+      // 只清掉“因为这次删除而变空”的模型路由，绝不能动那些原本就是空数组的
+      // 占位模型（比如用户提前注册了模型名、还没来得及配 provider）。这里曾
+      // 经只按“过滤后长度是 0”判断是否删除整条路由，导致删除任意一个
+      // provider 时会误删所有跟它毫无关系的空路由条目。
+      for (const model of Object.keys(app.cfg.routes)) {
+        const before = app.cfg.routes[model];
+        if (before.length === 0) continue; // 本来就是空的，不是这次删除造成的
+        const after = before.filter((r) => r.provider_id !== req.params.id);
+        if (after.length === before.length) continue; // 没引用被删的 provider，不动
+        app.cfg.routes[model] = after;
+      }
+    });
     res.status(204).end();
   });
 
@@ -267,18 +346,33 @@ export function createAdminRouter(app) {
   router.put('/routes/:model', (req, res) => {
     const model = req.params.model;
     const list = req.body;
+    if (typeof model !== 'string' || !model.trim()) {
+      return res.status(400).json({ error: { type: 'invalid_model', message: '模型名不能为空' } });
+    }
     if (!Array.isArray(list)) {
       return res.status(400).json({ error: { type: 'invalid_body', message: '需要 [{provider_id,priority,enabled}] 数组' } });
     }
     for (const r of list) {
-      if (!r.provider_id || !app.cfg.providers.some((p) => p.id === r.provider_id)) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: '每条 route 必须是对象' } });
+      }
+      if (typeof r.provider_id !== 'string' || !app.cfg.providers.some((p) => p.id === r.provider_id)) {
         return res.status(400).json({ error: { type: 'unknown_provider', message: `未知 provider_id: ${r.provider_id}` } });
+      }
+      if (r.priority != null && (!Number.isFinite(r.priority) || r.priority <= 0)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'priority 必须是正数' } });
+      }
+      if (r.enabled != null && typeof r.enabled !== 'boolean') {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'enabled 必须是布尔值' } });
       }
       if (r.upstream_model != null && typeof r.upstream_model !== 'string') {
         return res.status(400).json({ error: { type: 'invalid_body', message: 'upstream_model 必须是字符串（缺省或空串表示与网关模型同 ID）' } });
       }
+      if (r.max_concurrency != null && (!Number.isInteger(r.max_concurrency) || r.max_concurrency <= 0)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'max_concurrency 必须是正整数' } });
+      }
     }
-    app.cfg.routes[model] = list.map((r, i) => {
+    const normalized = list.map((r, i) => {
       const entry = {
         provider_id: r.provider_id,
         priority: r.priority ?? i + 1,
@@ -287,15 +381,24 @@ export function createAdminRouter(app) {
       // 缺省/空串即"上游用网关同一个模型 ID"，不写字段，旧配置零迁移
       const upstream = r.upstream_model?.trim();
       if (upstream) entry.upstream_model = upstream;
+      if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
       return entry;
     });
-    app.saveConfig();
+    // __proto__ 等名字用普通赋值会改对象原型而不是新增路由；defineProperty
+    // 可让任意合法模型 ID 都成为普通、可枚举的自有属性。
+    persistConfigMutation(() => {
+      Object.defineProperty(app.cfg.routes, model, {
+        value: normalized,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      });
+    });
     res.json(app.cfg.routes[model]);
   });
 
   router.delete('/routes/:model', (req, res) => {
-    delete app.cfg.routes[req.params.model];
-    app.saveConfig();
+    persistConfigMutation(() => delete app.cfg.routes[req.params.model]);
     res.status(204).end();
   });
 
@@ -326,12 +429,20 @@ export function createAdminRouter(app) {
     res.status(204).end();
   });
 
+  router.get('/logs/status', (req, res) => {
+    res.json(app.logs.status());
+  });
+
   // ---- token 用量总账：跨重启持久累计，与易失的 /api/logs 不同 ----
   // ?since_days=N 只统计最近 N 天内有调用的组（按组级 updated_at 过滤），
   // 供面板在"活跃用量/全部累计"之间切换；不传返回全量。
   router.get('/usage', (req, res) => {
     const days = Number(req.query.since_days);
-    const sinceMs = Number.isFinite(days) && days > 0 ? Date.now() - days * 86400_000 : undefined;
+    // 日桶按日期完整统计；“近 7 天”含今天应正好是 7 个 UTC 日期，而不是
+    // 当前时刻往前 168 小时造成首尾两个半天、最多 8 个日期。
+    const sinceMs = Number.isFinite(days) && days > 0
+      ? Date.now() - (Math.max(1, Math.floor(days)) - 1) * 86400_000
+      : undefined;
     res.json(app.ledger.snapshot(sinceMs));
   });
 
@@ -341,9 +452,20 @@ export function createAdminRouter(app) {
   });
 
   // ---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----
-  router.post('/test', async (req, res) => {
+  router.post('/test', guard(async (req, res) => {
     const { model, provider_id, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
-    if (!model) return res.status(400).json({ error: { type: 'invalid_body', message: '需要 model' } });
+    if (typeof model !== 'string' || !model.trim()) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: 'model 必须是非空字符串' } });
+    }
+    if (!['chat', 'responses', 'messages'].includes(kind)) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: 'kind 必须是 chat / responses / messages' } });
+    }
+    if (typeof prompt !== 'string') {
+      return res.status(400).json({ error: { type: 'invalid_body', message: 'prompt 必须是字符串' } });
+    }
+    if (!Number.isFinite(max_tokens) || max_tokens <= 0) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: 'max_tokens 必须是正数' } });
+    }
     if (provider_id) {
       const route = Object.hasOwn(app.cfg.routes, model) ? app.cfg.routes[model] : null;
       if (!Array.isArray(route) || !route.some((entry) => entry?.provider_id === provider_id)) {
@@ -363,15 +485,43 @@ export function createAdminRouter(app) {
       canonical = chatRequestToCanonical({ model, messages: [{ role: 'user', content: prompt }], max_tokens, stream: false });
     }
     await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res, providerId: provider_id });
-  });
+  }));
 
   router.get('/config/gateway', (req, res) => {
-    const { local_api_key, ...rest } = app.cfg.gateway;
+    const { local_api_key, admin_api_key } = app.cfg.gateway;
+    const rest = Object.fromEntries([
+      'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
+      'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'health_ewma_alpha',
+      'persistent_logs', 'max_log_file_bytes', 'log_retention',
+    ].map((field) => [field, app.cfg.gateway[field]]));
     // is_default 供面板挂常驻告警条;本接口在本地鉴权之后,不构成信息泄露
     res.json({
       ...rest,
       local_api_key: maskKey(local_api_key),
       local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
+      admin_api_key: maskKey(admin_api_key),
+      admin_api_key_configured: !!admin_api_key,
+      admin_api_key_is_default: admin_api_key === DEFAULT_ADMIN_API_KEY,
+      admin_api_key_uses_local_fallback: !admin_api_key,
+    });
+  });
+
+  // Safe configuration export. This endpoint is deliberately the only export
+  // surface: values are either masked or represented by their ${ENV_VAR}
+  // reference, and the routes themselves contain no credentials.
+  router.get('/config/export/redacted', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(redactedConfig(app.cfg));
+  });
+
+  // Make accidental raw-export attempts explicit instead of leaving room for
+  // a future route to silently serialize app.cfg.
+  router.get('/config/export', (req, res) => {
+    res.status(403).json({
+      error: {
+        type: 'raw_export_disabled',
+        message: '出于安全原因不提供原始配置导出，请使用 /api/config/export/redacted',
+      },
     });
   });
 
@@ -403,48 +553,81 @@ export function createAdminRouter(app) {
   return router;
 }
 
-// 校验 PUT /providers/:id 的补丁。只检查"写进去会让网关起不来或路由不出去"
-// 的字段，其余（name/headers/paths 等）保持宽松，不给面板添无谓的限制。
-// 返回错误消息字符串，合法则返回 null。
-function validateProviderPatch(patch) {
-  if ('type' in patch && !PROVIDER_TYPES.includes(patch.type)) {
-    return `type 需是 ${PROVIDER_TYPES.join('/')} 之一，当前: ${patch.type}`;
-  }
-  if ('base_url' in patch) {
-    if (typeof patch.base_url !== 'string' || patch.base_url.trim() === '') {
-      return 'base_url 不能为空';
-    }
-    let u;
-    try {
-      u = new URL(patch.base_url);
-    } catch {
-      return `base_url 不是合法 URL: ${patch.base_url}`;
-    }
-    // 只允许 http/https：file:// 之类的协议 fetch 会直接抛错，写进配置只会
-    // 让这个 provider 每次调用都失败
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-      return `base_url 只支持 http/https，当前: ${u.protocol}`;
-    }
-  }
-  if ('timeout_ms' in patch) {
-    const n = Number(patch.timeout_ms);
-    if (!Number.isFinite(n) || n <= 0) return 'timeout_ms 必须是正数';
-  }
-  if ('headers' in patch && (typeof patch.headers !== 'object' || patch.headers === null || Array.isArray(patch.headers))) {
-    return 'headers 必须是对象';
-  }
-  if ('enabled' in patch && typeof patch.enabled !== 'boolean') {
-    return 'enabled 必须是布尔值';
-  }
-  return null;
-}
-
 function maskProvider(p) {
   return {
-    ...p,
-    api_key: maskKey(p.api_key),
+    id: p.id,
+    name: p.name,
+    type: p.type,
+    base_url: p.base_url,
+    api_key: isEnvReference(p.api_key) ? redactSecretValue(p.api_key) : maskKey(p.api_key),
     api_key_fingerprint: apiKeyFingerprint(p.api_key),
+    api_key_source: describeSecret(p.api_key).source,
+    api_key_variable: envReferenceName(p.api_key) || undefined,
+    enabled: p.enabled,
+    timeout_ms: p.timeout_ms,
+    max_concurrency: p.max_concurrency,
+    headers: maskProviderHeaders(p.headers),
+    paths: { ...(p.paths || {}) },
   };
+}
+
+function redactedConfig(cfg) {
+  const gateway = Object.fromEntries([
+    'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
+    'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'health_ewma_alpha',
+    'persistent_logs', 'max_log_file_bytes', 'log_retention', 'local_api_key', 'admin_api_key',
+  ].map((field) => [field, cfg.gateway[field]]));
+  for (const field of ['local_api_key', 'admin_api_key']) {
+    gateway[field] = redactSecretValue(gateway[field]);
+    gateway[`${field}_secret`] = describeSecret(cfg.gateway[field]);
+  }
+  const providers = cfg.providers.map((p) => ({
+    id: p.id,
+    name: p.name,
+    type: p.type,
+    base_url: p.base_url,
+    api_key: redactSecretValue(p.api_key),
+    api_key_secret: describeSecret(p.api_key),
+    enabled: p.enabled,
+    timeout_ms: p.timeout_ms,
+    headers: Object.fromEntries(Object.entries(p.headers || {}).map(([name, value]) => [name, {
+      value: typeof value === 'string' && isEnvReference(value) ? redactSecretValue(value) : '[REDACTED]',
+      secret: describeSecret(value),
+    }])),
+    paths: { ...(p.paths || {}) },
+  }));
+  return {
+    format: 'llm-local-config-redacted-v1',
+    redacted: true,
+    gateway,
+    providers,
+    routes: Object.fromEntries(Object.entries(cfg.routes || {}).map(([model, entries]) => [model,
+      (Array.isArray(entries) ? entries : []).map((entry) => Object.fromEntries([
+        'provider_id', 'upstream_model', 'priority', 'enabled', 'max_concurrency',
+      ].filter((field) => entry[field] !== undefined).map((field) => [field, entry[field]]))),
+    ])),
+  };
+}
+
+const HEADER_VALUE_MASK = '***';
+
+function maskProviderHeaders(headers) {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return {};
+  return Object.fromEntries(Object.keys(headers).map((name) => [name, HEADER_VALUE_MASK]));
+}
+
+function restoreMaskedHeaders(incoming, existing = {}) {
+  const previous = existing && typeof existing === 'object' && !Array.isArray(existing)
+    ? existing
+    : {};
+  const previousNames = new Map(Object.keys(previous).map((name) => [name.toLowerCase(), name]));
+  return Object.fromEntries(Object.entries(incoming).map(([name, value]) => {
+    const previousName = previousNames.get(name.toLowerCase());
+    if (value === HEADER_VALUE_MASK && previousName !== undefined) {
+      return [name, previous[previousName]];
+    }
+    return [name, value];
+  }));
 }
 
 function apiKeyFingerprint(key) {

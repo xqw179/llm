@@ -34,6 +34,8 @@ export class UsageLedger {
     this.filePath = filePath;
     this.now = now;
     this.groups = new Map(); // key: model::provider_id::agent
+    this.days = new Map(); // UTC date -> aggregate counters
+    this.dailyEstimated = false; // v2 账本只能把历史累计估算到最后活跃日
     this.dirty = false;
     this.flushTimer = null;
     this._load();
@@ -56,8 +58,22 @@ export class UsageLedger {
           output_tokens: Math.max(0, Number(g.output_tokens) || 0),
           cache_read_tokens: Math.max(0, Number(g.cache_read_tokens) || 0),
           cache_write_tokens: Math.max(0, Number(g.cache_write_tokens) || 0),
+          cost_usd: Math.max(0, Number(g.cost_usd ?? g.cost) || 0),
           updated_at: String(g.updated_at || ''),
         });
+      }
+      const persistedDays = raw.days || raw.daily;
+      if (Array.isArray(persistedDays)) {
+        for (const d of persistedDays) this._loadDay(d?.date || d?.day, d);
+        this.dailyEstimated = raw.daily_estimated === true;
+      } else if (raw.version == null || raw.version < 3) {
+        // Version 2 did not track days. Preserve its totals in the last-seen day;
+        // this is deliberately a compatibility estimate, not reconstructed history.
+        for (const g of this.groups.values()) {
+          const date = String(g.updated_at || '').slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(date)) this._addDay(date, g);
+        }
+        this.dailyEstimated = this.groups.size > 0;
       }
     } catch {
       // 首次启动没有文件 / 文件损坏：从零开始。损坏时旧文件由下次 flush 以
@@ -65,9 +81,32 @@ export class UsageLedger {
     }
   }
 
+  _loadDay(date, value = {}) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return;
+    const d = String(date);
+    this.days.set(d, {
+      date: d,
+      calls: Math.max(0, Number(value.calls) || 0),
+      input_tokens: Math.max(0, Number(value.input_tokens) || 0),
+      output_tokens: Math.max(0, Number(value.output_tokens) || 0),
+      cache_read_tokens: Math.max(0, Number(value.cache_read_tokens) || 0),
+      cache_write_tokens: Math.max(0, Number(value.cache_write_tokens) || 0),
+      cost_usd: Math.max(0, Number(value.cost_usd ?? value.cost) || 0),
+    });
+  }
+
+  _addDay(date, value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return;
+    if (!this.days.has(date)) this._loadDay(date);
+    const d = this.days.get(date);
+    for (const field of ['calls', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'cost_usd']) {
+      d[field] += Math.max(0, Number(value?.[field]) || 0);
+    }
+  }
+
   // 记一笔成功请求。usage 取 canonical 口径 { input, output, cache_read, cache_write }，
   // 数值缺失/非数字按 0 处理。
-  record(model, providerId, agent, usage, { at } = {}) {
+  record(model, providerId, agent, usage, { at, cost, cost_usd } = {}) {
     const m = String(model || '-');
     const p = String(providerId || '-');
     const a = String(agent || 'unknown');
@@ -80,6 +119,7 @@ export class UsageLedger {
         output_tokens: 0,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cost_usd: 0,
         updated_at: '',
       });
     }
@@ -90,7 +130,15 @@ export class UsageLedger {
     g.output_tokens += num(usage?.output);
     g.cache_read_tokens += num(usage?.cache_read);
     g.cache_write_tokens += num(usage?.cache_write);
+    const requestCost = num(cost_usd ?? cost ?? usage?.cost);
+    g.cost_usd += requestCost;
     g.updated_at = new Date(at ?? this.now()).toISOString();
+    this._addDay(g.updated_at.slice(0, 10), {
+      calls: 1,
+      input_tokens: num(usage?.input), output_tokens: num(usage?.output),
+      cache_read_tokens: num(usage?.cache_read), cache_write_tokens: num(usage?.cache_write),
+      cost_usd: requestCost,
+    });
     this.dirty = true;
     this._scheduleFlush();
   }
@@ -102,7 +150,13 @@ export class UsageLedger {
   // 不传或非法则返回全量，行为与旧版一致。
   snapshot(sinceMs) {
     const since = Number.isFinite(sinceMs) ? sinceMs : null;
-    let groups = [...this.groups.values()].map((g) => ({ ...g }));
+    let groups = [...this.groups.values()].map((g) => ({
+      ...g,
+      // 与 totals 使用同一口径：cache_read 是 input_tokens 的子集。
+      // 组明细此前没有这个字段，观测页只能显示 "-"。
+      cache_hit_rate: g.input_tokens > 0 ? g.cache_read_tokens / g.input_tokens : null,
+      cost_usd: g.cost_usd,
+    }));
     if (since != null) {
       groups = groups.filter((g) => {
         const t = Date.parse(g.updated_at);
@@ -112,13 +166,14 @@ export class UsageLedger {
     const agentMap = new Map();
     for (const g of groups) {
       if (!agentMap.has(g.agent)) {
-        agentMap.set(g.agent, { agent: g.agent, calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 });
+        agentMap.set(g.agent, { agent: g.agent, calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cost_usd: 0 });
       }
       const a = agentMap.get(g.agent);
       a.calls += g.calls;
       a.input_tokens += g.input_tokens;
       a.output_tokens += g.output_tokens;
       a.cache_read_tokens += g.cache_read_tokens;
+      a.cost_usd += g.cost_usd;
     }
     const totals = groups.reduce(
       (acc, g) => ({
@@ -126,17 +181,39 @@ export class UsageLedger {
         input_tokens: acc.input_tokens + g.input_tokens,
         output_tokens: acc.output_tokens + g.output_tokens,
         cache_read_tokens: acc.cache_read_tokens + g.cache_read_tokens,
+        cost_usd: acc.cost_usd + g.cost_usd,
       }),
-      { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 },
+      { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cost_usd: 0 },
     );
     totals.cache_hit_rate = totals.input_tokens > 0 ? totals.cache_read_tokens / totals.input_tokens : null;
     const byAgent = [...agentMap.values()].sort((a, b) => b.calls - a.calls || a.agent.localeCompare(b.agent));
     groups.sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model) || a.provider_id.localeCompare(b.provider_id) || a.agent.localeCompare(b.agent));
-    return { totals, groups, by_agent: byAgent };
+    const days = [...this.days.values()]
+      .filter((d) => since == null || Date.parse(`${d.date}T23:59:59.999Z`) >= since)
+      .map((d) => ({ ...d }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const periodTotals = days.reduce(
+      (acc, d) => {
+        for (const field of ['calls', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'cost_usd']) {
+          acc[field] += Number(d[field]) || 0;
+        }
+        return acc;
+      },
+      { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0 },
+    );
+    periodTotals.cache_hit_rate = periodTotals.input_tokens > 0
+      ? periodTotals.cache_read_tokens / periodTotals.input_tokens
+      : null;
+    return {
+      totals, period_totals: periodTotals, period_estimated: this.dailyEstimated,
+      groups, by_agent: byAgent, days, by_day: days,
+    };
   }
 
   clear() {
     this.groups = new Map();
+    this.days = new Map();
+    this.dailyEstimated = false;
     this.dirty = true;
     this._flushNow();
   }
@@ -160,7 +237,12 @@ export class UsageLedger {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.tmp`;
       // 先写临时文件再 rename，避免写一半被读到/断电产生半截 JSON
-      fs.writeFileSync(tmp, JSON.stringify({ version: 2, groups: [...this.groups.values()] }, null, 2));
+      fs.writeFileSync(tmp, JSON.stringify({
+        version: 3,
+        daily_estimated: this.dailyEstimated,
+        groups: [...this.groups.values()],
+        days: [...this.days.values()],
+      }, null, 2));
       fs.renameSync(tmp, this.filePath);
     } catch (err) {
       // 落盘失败不阻断请求路径，内存态仍在，下笔请求会再尝试

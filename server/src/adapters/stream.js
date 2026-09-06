@@ -49,27 +49,28 @@ export function parseChatChunk(dataStr) {
   const delta = choice?.delta || {};
   const finish = choice?.finish_reason ?? null;
 
+  const out = [];
+
   // 思考增量(DeepSeek 风格 reasoning_content / OpenRouter 风格 reasoning 字符串):
   // 早期实现完全不认识这个字段,parse 后被当成空 text 丢弃。reasoning 可能是
-  // 对象形状(个别供应商),只放行字符串。
+  // 对象形状(个别供应商),只放行字符串。不要在这里提前 return:少数上游会在
+  // 同一个 chunk 同时带 reasoning 和 tool_calls,两者都必须保留。
   const reasoning = delta.reasoning_content ?? (typeof delta.reasoning === 'string' ? delta.reasoning : null);
-  if (reasoning) {
-    return { type: 'thinking', thinking: reasoning, thinking_from: 'chat', raw: json };
-  }
+  if (reasoning) out.push({ type: 'thinking', thinking: reasoning, thinking_from: 'chat', raw: json });
 
-  // OpenAI 每个 chunk 的 delta.tool_calls 实际上总是单元素数组（每次只推进
-  // 一个工具调用的一小步）；即使理论上可能出现多元素，这里只取第一个，
-  // 多余的会被丢弃——这是已知的简化，真实 API 观察到的行为都是单元素。
+  // OpenAI 通常每个 chunk 只有一个 tool_call 增量，但协议允许同一 chunk
+  // 携带多个并行工具调用。逐个转成 canonical delta，不能静默丢掉后面的项。
   if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
-    const tc = delta.tool_calls[0];
-    return {
-      type: 'tool_call_delta',
-      index: tc.index ?? 0,
-      id: tc.id,
-      name: ensureToolNameDelta(tc.function?.name),
-      arguments_delta: tc.function?.arguments,
-      raw: json,
-    };
+    for (const tc of delta.tool_calls) {
+      out.push({
+        type: 'tool_call_delta',
+        index: tc.index ?? 0,
+        id: tc.id,
+        name: ensureToolNameDelta(tc.function?.name),
+        arguments_delta: tc.function?.arguments,
+        raw: json,
+      });
+    }
   }
 
   const text = delta.content ?? '';
@@ -80,18 +81,20 @@ export function parseChatChunk(dataStr) {
   // 而这正是我们特意透传 stream_options 想拿到的东西。带 usage 的 noop 帧要
   // 改判成 'usage' 事件走 stashUsage 暂存。
   if (kind === 'noop' && json.usage) {
-    return { type: 'usage', usage: json.usage, usage_from: 'openai', model: json.model, id: json.id, raw: json };
+    out.push({ type: 'usage', usage: json.usage, usage_from: 'openai', model: json.model, id: json.id, raw: json });
+  } else if (kind === 'text') {
+    out.push({
+      type: 'text', text, finish_reason: finish,
+      usage: json.usage || null, usage_from: 'openai', model: json.model, id: json.id, raw: json,
+    });
+  } else if (kind === 'finish') {
+    out.push({
+      type: 'finish', text: '', finish_reason: finish,
+      usage: json.usage || null, usage_from: 'openai', model: json.model, id: json.id, raw: json,
+    });
   }
-  return {
-    type: kind,
-    text,
-    finish_reason: finish,
-    usage: json.usage || null,
-    usage_from: 'openai',
-    model: json.model,
-    id: json.id,
-    raw: json,
-  };
+  if (out.length === 0) out.push({ type: 'noop', text: '', raw: json });
+  return out.length === 1 ? out[0] : out;
 }
 
 export function parseMessagesEvent(dataStr) {

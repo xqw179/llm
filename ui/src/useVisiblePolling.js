@@ -5,11 +5,24 @@ import { useEffect } from 'react';
 export function useVisiblePolling(fn, intervalMs, deps = []) {
   useEffect(() => {
     if (intervalMs == null) return undefined; // null = 暂停轮询
-    const tick = () => { if (!document.hidden) fn(); };
+    let active = true;
+    let inFlight = false;
+    const tick = async () => {
+      if (!active || document.hidden || inFlight) return;
+      inFlight = true;
+      try {
+        await fn();
+      } catch {
+        // 页面自己的加载函数负责展示错误；轮询器只保证不会产生未处理 rejection。
+      } finally {
+        inFlight = false;
+      }
+    };
     const t = setInterval(tick, intervalMs);
-    const onVis = () => { if (!document.hidden) fn(); };
+    const onVis = () => { void tick(); };
     document.addEventListener('visibilitychange', onVis);
     return () => {
+      active = false;
       clearInterval(t);
       document.removeEventListener('visibilitychange', onVis);
     };

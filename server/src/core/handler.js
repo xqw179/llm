@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import { pickCandidates } from './router.js';
 import { callProvider } from '../upstreams/request.js';
 import { iterateSSE, sseFrame, sseDone } from './sse.js';
-import { summarizeBody } from './logger.js';
 import { classifyAgent } from './usageLedger.js';
+import { ConcurrencyLimiter, concurrencyLimits } from './concurrency.js';
 import {
   canonicalToChatRequest, canonicalToResponsesRequest, canonicalToMessagesRequest,
   chatResponseToCanonical, responsesResponseToCanonical, messagesResponseToCanonical,
@@ -62,7 +62,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
     const route = Object.hasOwn(cfg.routes, model)
       ? (cfg.routes[model] || []).find((r) => r.provider_id === providerId)
       : null;
-    candidates = [{ provider, upstreamModel: route?.upstream_model || model }];
+    candidates = [{ provider, route, upstreamModel: route?.upstream_model || model }];
   } else {
     candidates = pickCandidates(cfg, health, model);
   }
@@ -76,6 +76,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
   const traceId = crypto.randomUUID();
   const attempts = [];
+  let concurrencySkipped = false;
   const startedAt = Date.now();
   // body 读取阶段的空闲超时(见 readJsonWithIdleTimeout / aggregateStreamToCanonical)
   const bodyIdleMs = Number(app.cfg.gateway.body_idle_ms) || IDLE_TIMEOUT_MS;
@@ -95,11 +96,42 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
   try {
     for (let i = 0; i < candidates.length; i++) {
-      const { provider, upstreamModel } = candidates[i];
+      const { provider, route, upstreamModel } = candidates[i];
       const isLast = i === candidates.length - 1;
       const attemptStart = Date.now();
 
       if (clientGone.signal.aborted) return; // 客户端已走，没必要再试下一个
+
+      // Optional non-blocking limits. Lazily attach the limiter so existing app
+      // construction remains compatible and uncapped routes incur no queue.
+      const limiter = app.concurrencyLimiter || (app.concurrencyLimiter = new ConcurrencyLimiter());
+      const lease = limiter.acquire({
+        providerId: provider.id,
+        routeKey: `${model}::${provider.id}`,
+        ...concurrencyLimits(provider, route),
+      });
+      if (!lease) {
+        concurrencySkipped = true;
+        attempts.push({ provider_id: provider.id, status: null, kind: 'concurrency_limit' });
+        continue;
+      }
+      // 记录真正取得并发租约、实际准备请求的候选。放在 router 排序阶段会把
+      // 因并发上限被跳过的第一名误记为已选中，长期扭曲 adaptive 公平性分数。
+      if (cfg.gateway?.routing_strategy === 'adaptive') {
+        health.recordSelection?.(provider.id, model, attemptStart);
+      }
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        res.off('close', release);
+        res.off('finish', release);
+        lease.release();
+      };
+      // 最后的保险：未来新增的 decoder/encoder 若在显式 release 之前抛错，
+      // Express 的错误响应完成或连接关闭时也会归还租约，避免并发槽永久泄漏。
+      res.once('close', release);
+      res.once('finish', release);
 
       let result;
       try {
@@ -112,18 +144,18 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         const upstreamBody = encode(upstreamModel === model ? canonical : { ...canonical, model: upstreamModel });
         result = await callProvider(provider, upstreamBody, { signal: clientGone.signal });
       } catch (err) {
-        if (clientGone.signal.aborted) return; // 是客户端主动断开，不是上游故障
+        if (clientGone.signal.aborted) { release(); return; } // 是客户端主动断开，不是上游故障
         result = { ok: false, network: true, errorInfo: { kind: 'unexpected', retriable: true }, error: err };
       }
 
       if (!result.ok) {
         // 客户端主动断开：不是上游故障，不记健康度、不转移、不写响应
-        if (result.aborted || clientGone.signal.aborted) return;
+        if (result.aborted || clientGone.signal.aborted) { release(); return; }
         // 客户端自己造成的错误（上游 400：请求字段非法等）同样不计入健康度：
         // 记了会把一个健康的 provider 推进指数冷却，把同模型的正常流量挤去
         // 故障转移。错误本身仍照常返回给客户端。
         if (!result.errorInfo?.clientCaused) {
-          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown');
+          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown', { duration_ms: Date.now() - attemptStart });
         }
         attempts.push({
           provider_id: provider.id,
@@ -132,6 +164,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           duration_ms: Date.now() - attemptStart,
         });
         if (isLast || !result.errorInfo?.retriable) {
+          release();
           logs.add({
             trace_id: traceId,
             client_kind: clientKind, client_agent: clientAgent,
@@ -140,7 +173,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
             final_status: result.status ?? 502,
             duration_ms: Date.now() - startedAt,
             error: result.errorInfo?.kind,
-            body_summary: summarizeBody(result.bodyText),
+            // 上游错误正文不具备可信结构，可能逐字回显任意格式的凭据。
+            // 固定省略比猜测 key 形状更安全，状态/分类/attempts 已足够诊断。
+            body_summary: result.bodyText ? '[redacted] upstream error body omitted' : null,
           });
           res.status(mapStatusForClient(result.status, result.errorInfo)).json({
             error: {
@@ -151,6 +186,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           });
           return;
         }
+        release();
         continue; // 尝试下一个 provider
       }
 
@@ -163,28 +199,37 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
       if (result.isStream && !wantStream) {
         // 上游多给了流：读完聚合成一个完整响应再按非流式返回
+        let aggregateError = null;
         const c = await aggregateStreamToCanonical({
           providerType: provider.type, upstreamRes: result.res, clientGone,
           idleMs: bodyIdleMs, upstreamAbort: result.abort,
-        }).catch(() => null);
+        }).catch((err) => {
+          aggregateError = err;
+          return null;
+        });
         result.abort?.();
+        if (clientGone.signal.aborted) { release(); return; }
         if (!c) {
-          health.recordFailure(provider.id, model, 'stream_aggregate_failed');
-          attempts.push({ provider_id: provider.id, status: result.status, kind: 'stream_aggregate_failed' });
+          const kind = typeof aggregateError?.code === 'string'
+            ? aggregateError.code
+            : 'stream_aggregate_failed';
+          health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart });
+          attempts.push({ provider_id: provider.id, status: result.status, kind });
+          release();
           continue;
         }
-        if (clientGone.signal.aborted) return;
-        health.recordSuccess(provider.id, model);
+        health.recordSuccess(provider.id, model, { duration_ms: Date.now() - attemptStart });
         c.model = model; // 回显网关 ID，与非流式路径一致
-        ledger?.record(model, provider.id, clientAgent, c.usage);
+        ledger?.record(model, provider.id, clientAgent, c.usage, { cost: c.usage?.cost });
         logs.add({
           trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: provider.id,
           upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt,
           stream_mismatch: 'upstream_stream_client_json',
           ...usageLogFields(c.usage),
-          body_summary: summarizeBody({ content: c.content?.slice?.(0, 200) }),
+          text_length: (c.content || '').length,
         });
+        release();
         res.status(200).json(encodeClientResponse(clientKind, c));
         return;
       }
@@ -194,6 +239,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           app, clientKind, providerType: provider.type, providerId: provider.id, model, upstreamModel,
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
           clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs, clientAgent,
+          onRelease: release,
         });
         return;
       }
@@ -209,7 +255,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           result.abort?.();
         });
       } catch (err) {
-        if (clientGone.signal.aborted) return; // 客户端断开导致的读失败,不是上游故障
+        if (clientGone.signal.aborted) { release(); return; } // 客户端断开导致的读失败,不是上游故障
         json = null;
         jsonError = err;
       }
@@ -217,11 +263,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (!json) {
         const kind = jsonError?.code === 'BODY_TOO_LARGE' ? 'body_too_large'
           : bodyIdleTimedOut ? 'body_idle_timeout' : 'invalid_json';
-        health.recordFailure(provider.id, model, kind);
+        health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart });
         attempts.push({ provider_id: provider.id, status: result.status, kind });
+        release();
         continue;
       }
-      health.recordSuccess(provider.id, model);
+      health.recordSuccess(provider.id, model, { duration_ms: Date.now() - attemptStart });
       const c = RESPONSE_DECODERS[provider.type](json);
       // 上游响应里的 model 是它自己的真名（配了 upstream_model 时和客户端请求的
       // ID 不同），客户端只认识网关统一 ID，回显网关 ID 保持流式/非流式一致。
@@ -233,7 +280,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (wantStream) {
         // 上游少给了流：把完整响应拆成合法的流式事件发给客户端
         writeSyntheticStream({ clientKind, model, canonicalResponse: c, res });
-        ledger?.record(model, provider.id, clientAgent, c.usage);
+        ledger?.record(model, provider.id, clientAgent, c.usage, { cost });
         logs.add({
           trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: provider.id,
           upstream_model: upstreamModel,
@@ -242,10 +289,11 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           text_length: (c.content || '').length,
           ...usageLogFields(c.usage),
         });
+        release();
         return;
       }
 
-      ledger?.record(model, provider.id, clientAgent, c.usage);
+      ledger?.record(model, provider.id, clientAgent, c.usage, { cost });
       logs.add({
         trace_id: traceId,
         client_kind: clientKind, client_agent: clientAgent,
@@ -257,8 +305,9 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         duration_ms: Date.now() - startedAt,
         cost,
         ...usageLogFields(c.usage),
-        body_summary: summarizeBody({ content: c.content?.slice?.(0, 200) }),
+        text_length: (c.content || '').length,
       });
+      release();
       res.status(200).json(encodeClientResponse(clientKind, c));
       return;
     }
@@ -268,6 +317,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
     // 一直吊到客户端自己超时，且请求日志里连一条记录都没有，面板上完全
     // 看不到这次请求。必须显式收尾。
     if (res.headersSent) return;
+    if (concurrencySkipped && attempts.length > 0 && attempts.every((a) => a.kind === 'concurrency_limit')) {
+      logs.add({ trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model,
+        attempts, final_status: 429, duration_ms: Date.now() - startedAt, error: 'concurrency_limit' });
+      res.status(429).json({ error: { type: 'concurrency_limit', message: `模型 "${model}" 当前并发已达上限，请稍后重试`, attempts } });
+      return;
+    }
     logs.add({
       trace_id: traceId,
       client_kind: clientKind, client_agent: clientAgent,
@@ -325,7 +380,7 @@ const IDLE_TIMEOUT_MS = 120000;
 
 async function forwardStream({
   app, clientKind, providerType, providerId, model, upstreamModel, upstreamRes, req, res,
-  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs, clientAgent,
+  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs, clientAgent, onRelease,
 }) {
   const { health, logs, ledger } = app;
   idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
@@ -365,51 +420,57 @@ async function forwardStream({
         break;
       }
 
-      const delta = parse(dataStr);
-      if (!delta) continue;
-
-      // 上游明确报错（Anthropic 的 {"type":"error"}、Responses 的 response.failed
-      // 等）。早期实现把这些归到 noop 直接跳过，然后按成功收尾——客户端拿到一个
-      // 语法完整但内容被截断的 200 流，失败的 provider 健康度还被刷成成功。
-      const errKind = detectStreamError(delta, providerType);
-      if (errKind) {
-        upstreamError = errKind;
-        break;
-      }
-
-      if (delta.type === 'noop') continue;
-      textLength += delta.text?.length || 0;
-
-      // finish delta 带 usage（含 cost），非流式路径在上游 JSON 里拿，流式在这里拿
-      if (delta.type === 'finish' && delta.usage?.cost != null) {
-        cost = delta.usage.cost;
-      }
-
-      // 只报告 usage 的事件（Anthropic message_start 的输入侧 + 缓存明细，
-      // OpenAI finish 之后补发的 usage 帧）：暂存合并，不产生客户端事件。
-      if (delta.type === 'usage') {
-        stashUsage(delta, ctx);
-        continue;
-      }
-
-      if (delta.type === 'done') {
-        // OpenAI Chat 客户端期望字面量 "data: [DONE]"，不是一段 JSON body；
-        // Responses/Messages 客户端则通过各自的 encode 得到收尾事件（如 message_stop）。
-        if (clientKind === 'chat') {
-          writeChatUsageTail(res, ctx);
-          res.write(sseDone());
-        } else {
-          const encoded = encode(delta, ctx);
-          if (encoded) writeEncoded(res, encoded);
+      const parsed = parse(dataStr);
+      if (!parsed) continue;
+      const deltas = Array.isArray(parsed) ? parsed : [parsed];
+      let stopReading = false;
+      for (const delta of deltas) {
+        // 上游明确报错（Anthropic 的 {"type":"error"}、Responses 的 response.failed
+        // 等）。早期实现把这些归到 noop 直接跳过，然后按成功收尾——客户端拿到一个
+        // 语法完整但内容被截断的 200 流，失败的 provider 健康度还被刷成成功。
+        const errKind = detectStreamError(delta, providerType);
+        if (errKind) {
+          upstreamError = errKind;
+          stopReading = true;
+          break;
         }
-        doneSent = true; // 非 chat 分支也要标记，否则 finalizeStream 会重复发一遍收尾
-        break;
-      }
 
-      const encoded = encode(delta, ctx);
-      if (encoded == null) continue;
-      if (delta.type === 'finish') finishSent = true;
-      writeEncoded(res, encoded);
+        if (delta.type === 'noop') continue;
+        textLength += delta.text?.length || 0;
+
+        // finish delta 带 usage（含 cost），非流式路径在上游 JSON 里拿，流式在这里拿
+        if (delta.type === 'finish' && delta.usage?.cost != null) {
+          cost = delta.usage.cost;
+        }
+
+        // 只报告 usage 的事件（Anthropic message_start 的输入侧 + 缓存明细，
+        // OpenAI finish 之后补发的 usage 帧）：暂存合并，不产生客户端事件。
+        if (delta.type === 'usage') {
+          stashUsage(delta, ctx);
+          continue;
+        }
+
+        if (delta.type === 'done') {
+          // OpenAI Chat 客户端期望字面量 "data: [DONE]"，不是一段 JSON body；
+          // Responses/Messages 客户端则通过各自的 encode 得到收尾事件（如 message_stop）。
+          if (clientKind === 'chat') {
+            writeChatUsageTail(res, ctx);
+            res.write(sseDone());
+          } else {
+            const encoded = encode(delta, ctx);
+            if (encoded) writeEncoded(res, encoded);
+          }
+          doneSent = true; // 非 chat 分支也要标记，否则 finalizeStream 会重复发一遍收尾
+          stopReading = true;
+          break;
+        }
+
+        const encoded = encode(delta, ctx);
+        if (encoded == null) continue;
+        if (delta.type === 'finish') finishSent = true;
+        writeEncoded(res, encoded);
+      }
+      if (stopReading) break;
     }
     clearTimeout(idleTimer);
 
@@ -429,7 +490,7 @@ async function forwardStream({
       // 头已经发出去了，没法改状态码，但至少给客户端一个合法的收尾，
       // 否则 OpenAI SDK 会报 "Stream ended without finish_reason" 或干等超时
       finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'error' });
-      health.recordFailure(providerId, model, upstreamError);
+      health.recordFailure(providerId, model, upstreamError, { duration_ms: Date.now() - startedAt });
       logs.add({
         trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 599, duration_ms: Date.now() - startedAt,
@@ -446,8 +507,8 @@ async function forwardStream({
     // 表现为"Stream ended without finish_reason"——即使网关已经正确写出
     // 了带 finish_reason 的最后一个 chunk。
     finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'ok' });
-    health.recordSuccess(providerId, model);
-    ledger?.record(model, providerId, clientAgent, ctx._finalUsage);
+    health.recordSuccess(providerId, model, { duration_ms: Date.now() - startedAt });
+    ledger?.record(model, providerId, clientAgent, ctx._finalUsage, { cost });
     logs.add({
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       upstream_model: upstreamModel,
@@ -471,7 +532,7 @@ async function forwardStream({
     // idle 超时通过 abort 触发,异常会落进这个 catch:用 upstreamError 区分
     // "空闲超时"和一般的中断,面板上才分得清"上游卡死"和"连接被掐断"。
     const kind = upstreamError || 'stream_interrupted';
-    health.recordFailure(providerId, model, kind);
+    health.recordFailure(providerId, model, kind, { duration_ms: Date.now() - startedAt });
     logs.add({
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,
@@ -481,6 +542,7 @@ async function forwardStream({
   } finally {
     clearTimeout(idleTimer);
     upstreamAbort?.();
+    onRelease?.();
     if (!res.writableEnded) res.end();
   }
 }
@@ -608,6 +670,7 @@ async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGon
   let finishReason = null;
   let id = null;
   let model = null;
+  let normalEnd = false;
   const toolCalls = new Map(); // index -> { id, name, arguments }
   let idleTimer = null;
   const armIdle = () => {
@@ -620,30 +683,59 @@ async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGon
     for await (const dataStr of iterateSSE(upstreamRes.body)) {
       armIdle();
       if (clientGone?.signal.aborted) break;
-      const delta = parse(dataStr);
-      if (!delta) continue;
-      if (delta.id && !id) id = delta.id;
-      if (delta.model && !model) model = delta.model;
+      const parsed = parse(dataStr);
+      if (!parsed) {
+        const err = new Error('上游 SSE 事件不是合法 JSON');
+        err.code = 'stream_malformed_event';
+        throw err;
+      }
+      const deltas = Array.isArray(parsed) ? parsed : [parsed];
+      for (const delta of deltas) {
+        // 这里不能只依赖 forwardStream 的错误检查：聚合路径也必须在发出
+        // 客户端响应前识别 response.failed / Anthropic error 等显式失败事件。
+        const errKind = detectStreamError(delta, providerType);
+        if (errKind) {
+          const err = new Error(`上游流式事件报告失败: ${errKind}`);
+          err.code = errKind;
+          throw err;
+        }
+        if (delta.id && !id) id = delta.id;
+        if (delta.model && !model) model = delta.model;
 
-      if (delta.type === 'usage') { stashUsage(delta, ctx); continue; }
-      if (delta.type === 'text') { content += delta.text || ''; continue; }
-      if (delta.type === 'tool_call_delta') {
-        const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
-        if (delta.id) cur.id = delta.id;
-        if (delta.name != null) cur.name = delta.name;
-        cur.arguments += delta.arguments_delta || '';
-        toolCalls.set(delta.index, cur);
-        continue;
+        if (delta.type === 'usage') { stashUsage(delta, ctx); continue; }
+        if (delta.type === 'text') { content += delta.text || ''; continue; }
+        if (delta.type === 'tool_call_delta') {
+          const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
+          if (delta.id) cur.id = delta.id;
+          if (delta.name != null) cur.name = delta.name;
+          cur.arguments += delta.arguments_delta || '';
+          toolCalls.set(delta.index, cur);
+          continue;
+        }
+        if (delta.type === 'finish') {
+          finishReason = delta.finish_reason ?? finishReason;
+          if (delta.usage) stashUsage(delta, ctx);
+          // Responses 的 response.completed 本身就是终止事件；Chat/Anthropic
+          // 仍要求后续 [DONE]/message_stop，不能仅凭 finish 判定成功。
+          if (providerType === 'openai-responses' && delta.raw?.type === 'response.completed') normalEnd = true;
+          continue;
+        }
+        if (delta.type === 'done') {
+          normalEnd = true;
+          break;
+        }
       }
-      if (delta.type === 'finish') {
-        finishReason = delta.finish_reason ?? finishReason;
-        if (delta.usage) stashUsage(delta, ctx);
-        continue;
-      }
-      if (delta.type === 'done') break;
+      if (normalEnd) break;
     }
   } finally {
     clearTimeout(idleTimer);
+  }
+
+  if (clientGone?.signal.aborted) return null;
+  if (!normalEnd) {
+    const err = new Error('上游 SSE 在正常结束事件前关闭');
+    err.code = 'stream_incomplete';
+    throw err;
   }
 
   const tc = [...toolCalls.values()]

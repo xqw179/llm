@@ -45,15 +45,21 @@ function Read-GatewayPort {
     return $port
 }
 
-function Get-Listeners([int]$Port) {
-    return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+function Test-TcpListening([int]$Port) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync('127.0.0.1', $Port)
+        return $task.Wait(1500) -and $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
 }
 
 function Assert-GatewayPortFree([int]$Port) {
-    $listeners = @(Get-Listeners $Port)
-    if ($listeners.Count -gt 0) {
-        $owners = ($listeners | ForEach-Object OwningProcess | Select-Object -Unique) -join ', '
-        throw "gateway 端口 $Port 已被占用 (pid $owners)；未启动第二个实例"
+    if (Test-TcpListening $Port) {
+        throw "gateway 端口 $Port 已被占用；未启动第二个实例"
     }
 }
 
@@ -86,10 +92,10 @@ try {
     $readyDeadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
         if ($nodeProcess.HasExited) { throw "local-llm-gateway 启动失败 (exit $($nodeProcess.ExitCode)); see $gatewayErrorLog" }
-        if ((Get-Listeners $gatewayPort).Count -gt 0) { break }
+        if (Test-TcpListening $gatewayPort) { break }
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $readyDeadline)
-    if ((Get-Listeners $gatewayPort).Count -eq 0) { throw "gateway 端口 $gatewayPort 在 15s 内未开始监听; see $gatewayErrorLog" }
+    if (-not (Test-TcpListening $gatewayPort)) { throw "gateway 端口 $gatewayPort 在 15s 内未开始监听; see $gatewayErrorLog" }
 
     # 临界区到此结束；Node 常驻本身不持锁，stop/restart 可以正常获取锁。
     if ($ownsLock -and $mutex) { $mutex.ReleaseMutex() | Out-Null; $ownsLock = $false }
