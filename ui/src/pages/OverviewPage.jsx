@@ -7,6 +7,10 @@ export default function OverviewPage() {
   const [data, setData] = useState(EMPTY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [routingSaving, setRoutingSaving] = useState(false);
+  const [catalogSaving, setCatalogSaving] = useState(false);
+  const [catalogDraft, setCatalogDraft] = useState({ enabled: false, intervalMinutes: 360 });
+  const [scanning, setScanning] = useState(false);
   const load = useCallback(async () => {
     setLoading(true);
     try { setData(await api.overview()); setError(''); }
@@ -16,6 +20,44 @@ export default function OverviewPage() {
   useEffect(() => { load(); }, [load]);
   const c = data.counts || {};
   const sidecar = data.sidecar;
+  const scheduler = data.runtime?.catalog_scheduler;
+  useEffect(() => {
+    if (catalogSaving || !scheduler) return;
+    setCatalogDraft({
+      enabled: scheduler.enabled === true,
+      intervalMinutes: scheduler.interval_minutes || 360,
+    });
+  }, [catalogSaving, scheduler?.enabled, scheduler?.interval_minutes]);
+  const routingValue = data.runtime?.routing_strategy === 'adaptive'
+    ? `adaptive:${data.runtime?.routing_profile || 'balanced'}` : 'priority';
+  async function saveRouting(value) {
+    const [strategy, profile = 'balanced'] = value.split(':');
+    setRoutingSaving(true);
+    try {
+      await api.setRoutingSettings({
+        strategy, profile,
+        exploration_interval: data.runtime?.routing_exploration_interval ?? 20,
+      });
+      await load();
+    } catch (e) { setError(e.message); }
+    finally { setRoutingSaving(false); }
+  }
+  async function saveCatalog(enabled, intervalMinutes = scheduler?.interval_minutes || 360) {
+    const next = { enabled, intervalMinutes: Number(intervalMinutes) };
+    setCatalogDraft(next);
+    setCatalogSaving(true);
+    try { await api.setCatalogSettings({ enabled, interval_minutes: next.intervalMinutes }); await load(); }
+    catch (e) {
+      setCatalogDraft({ enabled: scheduler?.enabled === true, intervalMinutes: scheduler?.interval_minutes || 360 });
+      setError(e.message);
+    } finally { setCatalogSaving(false); }
+  }
+  async function scanNow() {
+    setScanning(true);
+    try { await api.scanCatalog(); await load(); }
+    catch (e) { setError(e.message); }
+    finally { setScanning(false); }
+  }
   const sidecarLabel = !sidecar ? '未知' : sidecar.status === 'online' ? '在线' : sidecar.status === 'not_required' ? '未需要' : sidecar.status === 'blocked' ? '身份阻塞' : '离线';
   return (
     <div>
@@ -31,13 +73,88 @@ export default function OverviewPage() {
         <Stat label="健康可用模型" value={c.healthy_models ?? 0} hint="至少一个健康路由" tone="ok" />
       </div>
       <div className="card compact overview-card">
-        <div className="row between"><strong>模型目录</strong><span className="observe-hint">最近扫描：{data.catalog?.last_scanned_at ? new Date(data.catalog.last_scanned_at).toLocaleString() : '尚未扫描'}</span></div>
+        <div className="row between overview-control-row">
+          <div><strong>模型目录</strong><div className="observe-hint">最近扫描：{data.catalog?.last_scanned_at ? new Date(data.catalog.last_scanned_at).toLocaleString() : '尚未扫描'}</div></div>
+          <div className="row">
+            <label className="overview-inline-control"><input type="checkbox" checked={catalogDraft.enabled} disabled={catalogSaving} onChange={(e) => saveCatalog(e.target.checked, catalogDraft.intervalMinutes)} /> 自动扫描</label>
+            <select aria-label="自动扫描周期" value={catalogDraft.intervalMinutes} disabled={catalogSaving} onChange={(e) => saveCatalog(catalogDraft.enabled, e.target.value)}>
+              <option value="15">每 15 分钟</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option>
+            </select>
+            <button className="btn secondary" disabled={catalogSaving || scanning || scheduler?.running} onClick={scanNow}>{scanning || scheduler?.running ? '扫描中…' : '立即扫描'}</button>
+          </div>
+        </div>
+        {scheduler?.enabled && <div className="observe-hint overview-reason">下次扫描：{scheduler.next_run_at ? new Date(scheduler.next_run_at).toLocaleString() : '正在安排'}；自动与手动扫描共享同一运行锁。</div>}
         <div className="overview-model-columns">
           <ModelGroup title="已注册路由模型" models={data.registered_models} />
           <ModelGroup title="上游声明模型" models={data.upstream_models} />
           <ModelGroup title="当前健康可用" models={data.healthy_models} tone="ok" />
         </div>
+        <div className="catalog-legend" aria-label="模型可信等级">
+          <span><b>已验证</b>：完成过真实推理</span><span><b>上游声明</b>：模型列表中存在</span><span><b>仅注册</b>：只有本地路由配置</span>
+        </div>
+        <div className="trust-list">
+          {(data.model_trust || []).slice(0, 100).map((item) => <span key={item.model} className={`trust-chip ${item.trust_level}`} title={item.recent_failure ? '最近有失败记录' : ''}><code>{item.model}</code> · {trustLabel(item)}{item.recent_failure ? ' · 最近失败' : ''}</span>)}
+        </div>
       </div>
+      <div className="card compact overview-card">
+        <div className="row between overview-control-row">
+          <div><strong>智能路由决策</strong><div className="observe-hint">评分只使用成功率、延迟、成本与优先级，不包含请求内容。</div></div>
+          <select aria-label="路由策略" value={routingValue} disabled={routingSaving} onChange={(e) => saveRouting(e.target.value)}>
+            <option value="priority">固定优先级（兼容模式）</option>
+            <option value="adaptive:balanced">自适应 · 均衡</option>
+            <option value="adaptive:reliability">自适应 · 稳定优先</option>
+            <option value="adaptive:latency">自适应 · 速度优先</option>
+            <option value="adaptive:cost">自适应 · 成本优先</option>
+          </select>
+        </div>
+        <div className="routing-preview-list">
+          {(data.routing_previews || []).map((preview) => {
+            const selected = preview.candidates?.find((candidate) => candidate.selected);
+            const candidates = [...(preview.candidates || [])].sort(compareCandidates);
+            return (
+              <div className="routing-preview-row" key={preview.model}>
+                <div className="routing-preview-model-head">
+                  <div className="routing-preview-model-name">
+                    <code>{preview.model}</code>
+                    <span className="observe-hint">{preview.strategy === 'adaptive' ? `自适应 · ${preview.profile || 'balanced'}` : '固定优先级'}</span>
+                  </div>
+                  <div className="routing-preview-selected">
+                    {selected ? <><b>{selected.provider_name}</b> <span className="badge ok">当前首选</span></> : <span className="observe-hint">暂无可用候选</span>}
+                  </div>
+                </div>
+                <div className="routing-preview-candidates" aria-label={`${preview.model} 的路由候选`}>
+                  <div className="routing-preview-candidate routing-preview-candidate-header" aria-hidden="true">
+                    <span>候选 Provider</span><span>状态</span><span>评分</span><span>性能与成本</span><span>选择原因</span>
+                  </div>
+                  {candidates.map((candidate) => {
+                    const status = candidate.available
+                      ? (candidate.selected ? { className: 'ok', label: '当前首选' } : { className: 'muted', label: '可用候选' })
+                      : { className: 'warn', label: '冷却/不可用' };
+                    return (
+                      <div className={`routing-preview-candidate${candidate.selected ? ' selected' : ''}`} key={candidate.provider_id}>
+                        <span className="routing-preview-provider">
+                          <b>{candidate.rank ? `P${candidate.rank} ` : ''}{candidate.provider_name}</b>
+                          <code>{candidate.provider_id}</code>
+                        </span>
+                        <span><span className={`badge ${status.className}`}>{status.label}</span></span>
+                        <span className="routing-preview-score">{candidate.score == null ? '—' : candidate.score} <small>安全 {candidate.safety_score ?? '—'}/100</small></span>
+                        <span className="routing-preview-metrics">
+                          <span>{formatMilliseconds(candidate.ewma_latency_ms)}</span>
+                          <span>{formatCost(candidate.ewma_cost_usd)}</span>
+                          <small>{candidate.attempts ?? 0} 次样本</small>
+                        </span>
+                        <span className="routing-preview-reason">{candidate.selection_reason || '暂无原因'}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+          {(data.routing_previews || []).length === 0 && <span className="empty-state">暂无已注册模型。</span>}
+        </div>
+      </div>
+      {(data.catalog?.events || []).length > 0 && <div className="card compact overview-card"><strong>最近模型变化</strong><div className="catalog-events">{data.catalog.events.slice(0, 12).map((event, index) => <div key={`${event.time}-${event.provider_id}-${event.model_id || ''}-${index}`}><span className="observe-hint">{new Date(event.time).toLocaleString()}</span><code>{event.provider_id}</code><span>{eventLabel(event)}</span>{event.model_id && <code>{event.model_id}</code>}</div>)}</div></div>}
       <div className="card compact overview-card">
         <div className="row between"><strong>运行状态</strong><span className={`badge ${sidecar?.status === 'online' || sidecar?.status === 'not_required' ? 'ok' : 'warn'}`}>Merge sidecar：{sidecarLabel}</span></div>
         {sidecar?.reason && <div className="observe-hint overview-reason">{sidecar.reason}</div>}
@@ -59,6 +176,32 @@ export default function OverviewPage() {
       </div>
     </div>
   );
+}
+
+function trustLabel(item) {
+  if (item.trust_level === 'verified') return '已验证';
+  if (item.trust_level === 'declared') return '上游声明';
+  if (item.trust_level === 'registered') return '仅注册';
+  return '未知';
+}
+
+function eventLabel(event) {
+  return ({ model_added: '新增模型', model_removed: '模型下线', scan_failed: '扫描失败', scan_recovered: '扫描恢复' })[event.type] || event.type;
+}
+
+function formatMilliseconds(value) {
+  return value == null ? '延迟 —' : `延迟 ${Math.round(Number(value))} ms`;
+}
+
+function formatCost(value) {
+  return value == null ? '成本 —' : `成本 $${Number(value).toFixed(6)}`;
+}
+
+function compareCandidates(a, b) {
+  if (a.rank == null && b.rank == null) return String(a.provider_name || '').localeCompare(String(b.provider_name || ''));
+  if (a.rank == null) return 1;
+  if (b.rank == null) return -1;
+  return a.rank - b.rank;
 }
 
 function Stat({ label, value, hint, tone }) {

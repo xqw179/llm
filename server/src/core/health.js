@@ -26,6 +26,11 @@ export class HealthStore {
         successes: 0,
         failures: 0,
         ewma_latency_ms: null,
+        // 只记录数值型、非负的上游 usage.cost；不保存请求内容或凭据。
+        cost_samples: 0,
+        total_cost_usd: 0,
+        ewma_cost_usd: null,
+        last_cost_usd: null,
         selections: 0,
         last_selected_at: null,
       });
@@ -43,6 +48,7 @@ export class HealthStore {
     e.last_success_at = now;
     e.successes += 1;
     this._observeLatency(e, durationMs);
+    this._observeCost(e, meta && typeof meta === 'object' ? (meta.cost_usd ?? meta.cost) : null);
   }
 
   recordFailure(providerId, model, kind, meta = {}) {
@@ -67,10 +73,28 @@ export class HealthStore {
       : this.ewmaAlpha * durationMs + (1 - this.ewmaAlpha) * e.ewma_latency_ms;
   }
 
+  _observeCost(e, cost) {
+    const value = Number(cost);
+    if (!Number.isFinite(value) || value < 0) return;
+    e.cost_samples += 1;
+    // 成本是美元小数；固定到 12 位，避免 0.1 + 0.2 之类的二进制尾差
+    // 逐请求累积后污染 cost profile 的排序和管理面板显示。
+    e.total_cost_usd = Math.round((e.total_cost_usd + value) * 1e12) / 1e12;
+    e.last_cost_usd = value;
+    e.ewma_cost_usd = e.ewma_cost_usd == null
+      ? value : Math.round((this.ewmaAlpha * value + (1 - this.ewmaAlpha) * e.ewma_cost_usd) * 1e12) / 1e12;
+  }
+
   recordSelection(providerId, model, at = this.now()) {
     const e = this.entry(providerId, model);
     e.selections += 1;
     e.last_selected_at = at;
+  }
+
+  selectionCount(model) {
+    let total = 0;
+    for (const e of this.map.values()) if (e.model === model) total += Number(e.selections) || 0;
+    return total;
   }
 
   stats(providerId, model) {
@@ -78,6 +102,7 @@ export class HealthStore {
     return e ? { ...e } : {
       provider_id: providerId, model, consecutive_failures: 0, cooldown_until: 0,
       successes: 0, failures: 0, ewma_latency_ms: null, selections: 0,
+      cost_samples: 0, total_cost_usd: 0, ewma_cost_usd: null, last_cost_usd: null,
       last_success_at: null, last_failure_at: null, last_selected_at: null,
     };
   }

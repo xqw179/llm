@@ -10,6 +10,7 @@ import { createV1Router } from './routes/v1.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createCatalogRouter } from './routes/catalog.js';
 import { createModelCatalog } from './core/modelCatalog.js';
+import { createModelCatalogScheduler } from './core/modelCatalogScheduler.js';
 import { adminAuth, localAuth } from './middleware/auth.js';
 
 // 创建应用实例。app.cfg / app.health / app.logs 是三个可变运行态。
@@ -38,6 +39,20 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   // 测试可传临时 ledgerPath，避免 fake upstream 数据写进开发机的真实总账。
   app.ledger = new UsageLedger(ledgerPath || path.join(ROOT, 'logs', 'usage-ledger.json'));
   app.modelCatalog = createModelCatalog(catalogPath || path.join(ROOT, 'logs', 'model-catalog.json'));
+  app.catalogScheduler = createModelCatalogScheduler({
+    catalog: app.modelCatalog,
+    providers: () => app.cfg.providers,
+    config: () => app.cfg.gateway,
+    onScan: ({ results, automatic }) => {
+      const failed = (results || []).filter((item) => !item.ok).length;
+      app.logs.add({
+        type: 'catalog_scan', source: automatic ? 'scheduled' : 'manual',
+        provider_count: results?.length || 0, failed_providers: failed,
+        final_status: failed > 0 ? 207 : 200,
+      });
+    },
+  });
+  app.catalogScheduler.start();
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
@@ -56,6 +71,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
         maxFileBytes: app.cfg.gateway.max_log_file_bytes,
         retention: app.cfg.gateway.log_retention,
       });
+      app.catalogScheduler?.updateConfig();
     }
     return changed;
   };

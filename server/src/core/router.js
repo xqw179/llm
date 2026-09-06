@@ -1,88 +1,234 @@
-// 同模型多 provider 的选择：priority 升序，跳过禁用和冷却中的。
-// 返回 { provider, upstreamModel }：upstream_model 缺省时上游拿到的就是网关模型 ID，
-// 配了则把统一 ID 翻译成该 provider 认识的上游真名（每条路由可以不同）。
+// 同模型多 provider 的选择。priority 是默认策略，adaptive 才会使用健康度、
+// 延迟、成本和确定性的探索。返回值不携带 provider key/header，可安全用于日志。
+
+const PROFILES = new Set(['balanced', 'reliability', 'latency', 'cost']);
+
+function routingOptions(cfg = {}) {
+  const gateway = cfg.gateway || {};
+  const profile = gateway.routing_profile || cfg.routing_profile;
+  return {
+    strategy: gateway.routing_strategy || cfg.routing_strategy || 'priority',
+    profile: PROFILES.has(profile) ? profile : 'balanced',
+    explorationInterval: Number.isInteger(gateway.routing_exploration_interval)
+      ? gateway.routing_exploration_interval : 20,
+  };
+}
+
+function routeEntries(cfg, model) {
+  const route = typeof model === 'string' && Object.hasOwn(cfg.routes || {}, model)
+    ? cfg.routes[model] : null;
+  const entries = (Array.isArray(route) ? route : [])
+    .filter((r) => r && r.enabled !== false)
+    .map((r) => ({ route: r, provider: (cfg.providers || []).find((p) => p.id === r.provider_id) }))
+    .filter((x) => x.provider && x.provider.enabled !== false);
+  entries.sort((a, b) => Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
+    || a.provider.id.localeCompare(b.provider.id));
+  const seen = new Set();
+  return entries.filter((x) => {
+    if (seen.has(x.provider.id)) return false;
+    seen.add(x.provider.id);
+    return true;
+  });
+}
+
+function safeNumber(value, fallback = null) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function attemptsOf(stats) {
+  return (Number(stats?.successes) || 0) + (Number(stats?.failures) || 0);
+}
+
+function configuredCost(candidate) {
+  const route = candidate.route || {};
+  const provider = candidate.provider || {};
+  const pricing = route.pricing || provider.pricing || {};
+  for (const value of [route.cost_usd, route.cost, provider.cost_usd, provider.cost,
+    route.cost_per_request_usd, provider.cost_per_request_usd,
+    pricing.cost_per_request_usd, pricing.cost_per_request]) {
+    const n = safeNumber(value);
+    if (n != null) return n;
+  }
+  return null;
+}
+
+function costOf(candidate, stats) {
+  return safeNumber(stats?.ewma_cost_usd, null)
+    ?? safeNumber(stats?.average_cost_usd, null)
+    ?? configuredCost(candidate);
+}
+
+function scoreParts(candidate, health, model, available = true) {
+  const stats = health?.stats?.(candidate.provider.id, model) || {};
+  const attempts = attemptsOf(stats);
+  const successes = Number(stats.successes) || 0;
+  const failures = Number(stats.failures) || 0;
+  const reliability = (successes + 1) / (attempts + 2);
+  const confidence = Math.min(1, attempts / 5);
+  const latency = safeNumber(stats.ewma_latency_ms, null);
+  const cost = costOf(candidate, stats);
+  const safetyScore = Math.round(100 * Math.max(0, Math.min(1,
+    (available ? 0.1 : 0) + reliability * 0.65 + confidence * 0.25)));
+  return { stats, attempts, successes, failures, reliability, confidence, latency, cost, safetyScore };
+}
+
+function normalized(value, values, fallback = 0.5) {
+  if (value == null) return fallback;
+  const finite = values.filter((v) => v != null && Number.isFinite(v));
+  if (finite.length < 2) return fallback;
+  const min = Math.min(...finite); const max = Math.max(...finite);
+  return max === min ? 0.5 : (value - min) / (max - min);
+}
+
+function profileWeights(profile) {
+  switch (profile) {
+    case 'reliability': return { reliability: 0.65, latency: 0.1, cost: 0.05, priority: 0.2 };
+    case 'latency': return { reliability: 0.2, latency: 0.6, cost: 0.05, priority: 0.15 };
+    case 'cost': return { reliability: 0.2, latency: 0.1, cost: 0.55, priority: 0.15 };
+    default: return { reliability: 0.35, latency: 0.25, cost: 0.15, priority: 0.25 };
+  }
+}
+
+function reasonFor(profile, parts, { exploration = false, coldStart = false } = {}) {
+  if (exploration) return `探索：优先抽样当前样本最少的可用 provider（${profile}）`;
+  if (coldStart) return `冷启动：当前没有历史样本，按 priority=${parts.priority} 确定性选择`;
+  const labels = {
+    reliability: `可靠性 ${Math.round(parts.reliability * 100)}%`,
+    latency: parts.latency == null ? '延迟暂无样本' : `EWMA 延迟 ${Math.round(parts.latency)}ms`,
+    cost: parts.cost == null ? '成本暂无样本' : `估算成本 ${Number(parts.cost.toFixed(6))} USD`,
+  };
+  return `${profile} profile：${labels[profile] || labels.reliability}，安全评分 ${parts.safetyScore}/100`;
+}
+
+function decorate(entries, health, model, options, availableIds) {
+  const parts = entries.map((x) => scoreParts(x, health, model, availableIds.has(x.provider.id)));
+  const latencyValues = parts.map((s) => s.latency);
+  const costValues = parts.map((s) => s.cost);
+  const weights = profileWeights(options.profile);
+  const maxPriority = Math.max(1, ...entries.map((x) => Number(x.route.priority ?? 999)));
+  const totalSelections = typeof health?.selectionCount === 'function'
+    ? health.selectionCount(model) : parts.reduce((n, s) => n + (Number(s.stats.selections) || 0), 0);
+  const coldStart = parts.some((s) => s.attempts === 0);
+  const explorationDue = options.explorationInterval >= 2
+    && (totalSelections + 1) % options.explorationInterval === 0;
+  const leastSampledIndex = parts.reduce((best, p, i) => {
+    if (best < 0) return i;
+    const b = parts[best];
+    return p.attempts < b.attempts
+      || (p.attempts === b.attempts && (Number(entries[i].route.priority ?? 999) < Number(entries[best].route.priority ?? 999)
+        || (Number(entries[i].route.priority ?? 999) === Number(entries[best].route.priority ?? 999)
+          && entries[i].provider.id.localeCompare(entries[best].provider.id) < 0))) ? i : best;
+  }, -1);
+  return entries.map((candidate, index) => {
+    const p = parts[index];
+    const priorityNorm = Number(candidate.route.priority ?? 999) / maxPriority;
+    const reliabilityLoss = 1 - p.reliability;
+    const latencyNorm = normalized(p.latency, latencyValues);
+    const costNorm = normalized(p.cost, costValues);
+    const score = weights.reliability * reliabilityLoss + weights.latency * latencyNorm
+      + weights.cost * costNorm + weights.priority * priorityNorm;
+    const forcedExplore = explorationDue && index === leastSampledIndex;
+    const forcedCold = !explorationDue && coldStart && p.attempts === 0;
+    return {
+      provider: candidate.provider,
+      route: candidate.route,
+      upstreamModel: candidate.route.upstream_model || model,
+      score: Number(score.toFixed(8)),
+      safety_score: p.safetyScore,
+      selection_reason: reasonFor(options.profile, { ...p, priority: candidate.route.priority ?? 999 }, {
+        exploration: forcedExplore, coldStart: forcedCold,
+      }),
+      routing_profile: options.profile,
+      exploration: forcedExplore,
+      cold_start: forcedCold,
+      available: availableIds.has(candidate.provider.id),
+      stats: p.stats,
+    };
+  });
+}
+
 export function pickCandidates(cfg, health, model, now) {
   const observedAt = Number.isFinite(now) ? now : (typeof health?.now === 'function' ? health.now() : Date.now());
-  // 必须用 hasOwn 取 routes：model 直接来自客户端请求体，写成 "constructor"
-  // 或 "toString" 时 cfg.routes[model] 会命中 Object.prototype 上的函数，
-  // 后面的 .filter 立刻同步抛错。
-  const route = typeof model === 'string' && Object.hasOwn(cfg.routes, model)
-    ? cfg.routes[model]
-    : null;
-  const entries = (Array.isArray(route) ? route : [])
-    .filter((r) => r.enabled !== false)
-    .map((r) => ({ route: r, provider: cfg.providers.find((p) => p.id === r.provider_id) }))
-    .filter((x) => x.provider && x.provider.enabled);
-
-  entries.sort((a, b) => {
-    const pa = a.route.priority ?? 999;
-    const pb = b.route.priority ?? 999;
-    if (pa !== pb) return pa - pb;
-    return a.provider.id.localeCompare(b.provider.id);
-  });
-
-  // 同一个 provider 在 routes 里配了多条时会重复出现（而且是同一个对象引用），
-  // 这会让 handler 的"是否最后一个候选"判断失准，也没有重试价值：同一个上游
-  // 连续打两次几乎必然同样失败。按 id 去重，保留 priority 最靠前的那条。
-  const seen = new Set();
-  const unique = [];
-  for (const x of entries) {
-    if (seen.has(x.provider.id)) continue;
-    seen.add(x.provider.id);
-    unique.push(x);
-  }
-
-  const available = unique.filter((x) => health.isAvailable(x.provider.id, model, observedAt));
+  const unique = routeEntries(cfg, model);
+  const available = unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt) !== false);
+  const options = routingOptions(cfg);
   if (available.length > 0) {
-    // Priority remains the default and is intentionally byte-for-byte equivalent
-    // in ordering. Adaptive routing is opt-in to avoid surprising existing users.
-    if (cfg.gateway?.routing_strategy === 'adaptive' || cfg.routing_strategy === 'adaptive') {
-      const ranked = available.slice().sort((a, b) => adaptiveScore(a, health, model) - adaptiveScore(b, health, model)
-        || (a.route.priority ?? 999) - (b.route.priority ?? 999)
-        || a.provider.id.localeCompare(b.provider.id));
-      return ranked.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
+    if (options.strategy !== 'adaptive') {
+      return available.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
     }
-    return available.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
+    const decorated = decorate(available, health, model, options, new Set(available.map((x) => x.provider.id)));
+    const forced = decorated.find((x) => x.exploration || x.cold_start);
+    return decorated.slice().sort((a, b) => (a === forced ? -1 : 0) - (b === forced ? -1 : 0)
+      || a.score - b.score || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
+      || a.provider.id.localeCompare(b.provider.id));
   }
-
-  // 全部冷却中：宁可再试一次也强过直接失败，但只放行"最快能恢复"的那一个。
-  // 早期实现退化为全量重试，上游整站故障时客户端要串行等 N × timeout
-  // （默认 120s）才拿到错误，延迟放大是线性的且冷却期内每个请求都要付。
-  const soonest = unique
-    .slice()
-    .sort((a, b) => health.cooldownUntil(a.provider.id, model) - health.cooldownUntil(b.provider.id, model))[0];
-  return soonest
-    ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: soonest.route.upstream_model || model }]
-    : [];
+  const soonest = unique.slice().sort((a, b) => (health?.cooldownUntil?.(a.provider.id, model) ?? 0)
+    - (health?.cooldownUntil?.(b.provider.id, model) ?? 0)
+    || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
+    || a.provider.id.localeCompare(b.provider.id))[0];
+  return soonest ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: soonest.route.upstream_model || model,
+    selection_reason: '所有候选均在冷却中：选择最早恢复的 provider', safety_score: 0, available: false }] : [];
 }
 
-// Lower is better. The score deliberately combines route priority with observed
-// reliability, latency and a small fairness term. Cooldown candidates are removed
-// before scoring, so a recovering provider cannot steal traffic prematurely.
-function adaptiveScore(candidate, health, model) {
-  const priority = Number(candidate.route.priority ?? 999);
-  const stats = health.stats?.(candidate.provider.id, model) || {};
-  const attempts = (Number(stats.successes) || 0) + (Number(stats.failures) || 0);
-  const failureRate = attempts > 0 ? (Number(stats.failures) || 0) / attempts : 0;
-  const latencySeconds = Math.min(30, Math.max(0, Number(stats.ewma_latency_ms) || 0) / 1000);
-  const selectionPenalty = Math.min(10, Math.max(0, Number(stats.selections) || 0) * 0.01);
-  return priority + failureRate * 5 + latencySeconds * 2 + selectionPenalty;
+// 只读路由预览：不返回 key、headers 或 URL，可直接作为管理 API 的响应数据。
+export function previewRoute(cfg, health, model, now) {
+  const options = routingOptions(cfg);
+  const unique = routeEntries(cfg, model);
+  const observedAt = Number.isFinite(now) ? now : (typeof health?.now === 'function' ? health.now() : Date.now());
+  const availableIds = new Set(unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt) !== false)
+    .map((x) => x.provider.id));
+  const availableEntries = unique.filter((x) => availableIds.has(x.provider.id));
+  // 与实际请求完全共用 pickCandidates 的冷却兜底：全部不可用时，预览也要
+  // 标出最早恢复的那个候选，而不能把 priority 第一项虚标为 selected。
+  const actualCandidates = pickCandidates(cfg, health, model, observedAt);
+  const actual = actualCandidates[0];
+  // adaptive 的 decorate() 先保留配置顺序，真正排序发生在 pickCandidates；
+  // 预览必须使用同一排序后的候选，尤其探索时 selected 的 rank 必须是 1。
+  const decorated = options.strategy === 'adaptive'
+    ? decorate(availableEntries, health, model, options, availableIds)
+    : availableEntries.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model,
+      available: true, safety_score: scoreParts(x, health, model, true).safetyScore,
+      selection_reason: 'priority 模式：按配置 priority 顺序', score: Number(x.route.priority ?? 999) }));
+  const decoratedById = new Map(decorated.map((x) => [x.provider.id, x]));
+  const ranked = actualCandidates
+    .filter((x) => availableIds.has(x.provider.id))
+    .map((x) => decoratedById.get(x.provider.id) || x);
+  const selectedId = actual?.provider?.id || null;
+  const order = new Map(ranked.map((x, i) => [x.provider.id, i]));
+  if (selectedId && !order.has(selectedId)) order.set(selectedId, 0);
+  return {
+    model, strategy: options.strategy, profile: options.profile,
+    candidates: unique.map((x) => {
+      const item = ranked.find((r) => r.provider.id === x.provider.id);
+      const stats = item?.stats || health?.stats?.(x.provider.id, model) || {};
+      return {
+        provider_id: x.provider.id, provider_name: x.provider.name || x.provider.id,
+        upstream_model: x.route.upstream_model || model, priority: x.route.priority ?? 999,
+        available: availableIds.has(x.provider.id), selected: x.provider.id === selectedId,
+        rank: order.has(x.provider.id) ? order.get(x.provider.id) + 1 : null,
+        score: item?.score ?? null, safety_score: item?.safety_score ?? 0,
+        attempts: attemptsOf(stats), successes: Number(stats.successes) || 0,
+        failures: Number(stats.failures) || 0, ewma_latency_ms: stats.ewma_latency_ms ?? null,
+        ewma_cost_usd: stats.ewma_cost_usd ?? null,
+        selection_reason: item?.selection_reason || (actual?.provider?.id === x.provider.id
+          ? (actual.selection_reason || '所有候选均在冷却中：选择最早恢复的 provider') : '当前不可用'),
+      };
+    }),
+  };
 }
 
-// 按 provider 类型拼接上游请求 URL
+export const routePreview = previewRoute;
+export const previewCandidates = previewRoute;
+
 export function upstreamRequestPath(provider) {
   const base = (provider.base_url || '').replace(/\/+$/, '');
   switch (provider.type) {
-    case 'openai-chat':
-      return base + (provider.paths?.chat || '/chat/completions');
-    case 'openai-responses':
-      return base + (provider.paths?.responses || '/responses');
-    case 'anthropic-messages': {
+    case 'openai-chat': return base + (provider.paths?.chat || '/chat/completions');
+    case 'openai-responses': return base + (provider.paths?.responses || '/responses');
+    case 'anthropic-messages':
       if (provider.paths?.messages) return base + provider.paths.messages;
-      // Anthropic SDK 约定：向 host 追加 /v1/messages；若 base 已含 /v1 则只追加 /messages
       return base + (base.endsWith('/v1') ? '/messages' : '/v1/messages');
-    }
-    default:
-      throw new Error(`未知 provider type: ${provider.type}`);
+    default: throw new Error(`未知 provider type: ${provider.type}`);
   }
 }

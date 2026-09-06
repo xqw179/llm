@@ -9,6 +9,7 @@ import { fetchProviderModels } from '../upstreams/request.js';
 // category.  Never put a URL, response body, headers, or credentials here.
 export const DEFAULT_CATALOG_PATH = path.join(ROOT, 'logs', 'model-catalog.json');
 const MAX_ENTRIES = 10000;
+const MAX_EVENTS = 10000;
 const SAFE_ERROR_KINDS = new Set([
   'network', 'network_error', 'timeout', 'auth_failed', 'rate_limit', 'rate_limited',
   'upstream_5xx', 'upstream_error', 'cloudflare_block', 'not_found', 'bad_request',
@@ -22,9 +23,25 @@ function safeError(out) {
   return status ? `${kind} (HTTP ${status})` : kind;
 }
 
+function safeFixedError(value) {
+  if (typeof value !== 'string') return 'unknown_error';
+  const match = value.match(/^([A-Za-z0-9_]+)(?: \(HTTP (\d{3})\))?$/);
+  if (!match || !SAFE_ERROR_KINDS.has(match[1])) return 'unknown_error';
+  return match[2] ? `${match[1]} (HTTP ${match[2]})` : match[1];
+}
+
 function cleanModelIds(models) {
   return [...new Set((Array.isArray(models) ? models : [])
     .filter((m) => typeof m === 'string' && m.length > 0 && m.length <= 512))].sort();
+}
+
+const SAFE_SOURCES = new Set(['provider_models', 'manual', 'scheduled', 'unknown']);
+const SAFE_EVENT_TYPES = new Set(['model_added', 'model_removed', 'scan_failed', 'scan_recovered']);
+
+function safeSource(source) {
+  if (typeof source !== 'string' || !source.trim()) return 'unknown';
+  const value = source.trim().slice(0, 64);
+  return SAFE_SOURCES.has(value) ? value : 'unknown';
 }
 
 function safeEntry(entry) {
@@ -38,41 +55,141 @@ function safeEntry(entry) {
     status: entry.status,
     scanned_at: entry.scanned_at,
   };
-  if (entry.status === 'error' && typeof entry.error === 'string') result.error = entry.error.slice(0, 80);
+  if (Object.hasOwn(entry, 'source')) result.source = safeSource(entry.source);
+  if (entry.status === 'error') result.error = safeFixedError(entry.error);
   return result;
 }
 
-export function loadCatalog(catalogPath = DEFAULT_CATALOG_PATH) {
+function safeEvent(event) {
+  if (!event || typeof event !== 'object') return null;
+  if (!SAFE_EVENT_TYPES.has(event.type)
+      || typeof event.provider_id !== 'string'
+      || !event.provider_id.length
+      || typeof event.time !== 'string'
+      || !Number.isFinite(Date.parse(event.time))) return null;
+  const result = {
+    type: event.type,
+    provider_id: event.provider_id.slice(0, 128),
+    time: event.time,
+    source: safeSource(event.source),
+  };
+  if (typeof event.model_id === 'string' && event.model_id.length <= 512) {
+    result.model_id = event.model_id;
+  }
+  if (typeof event.error === 'string') result.error = safeFixedError(event.error);
+  return result;
+}
+
+function loadCatalogDocument(catalogPath) {
   try {
     const data = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+    // v0 was a bare array and v1 was { version: 1, entries }. Both remain
+    // readable so upgrading never discards an existing inventory.
     const entries = Array.isArray(data) ? data : data?.entries;
-    if (!Array.isArray(entries)) return [];
-    return entries.map(safeEntry).filter(Boolean).slice(-MAX_ENTRIES);
+    if (!Array.isArray(entries)) return { entries: [], events: [], version: 0 };
+    const events = Array.isArray(data) ? [] : data.events;
+    return {
+      entries: entries.map(safeEntry).filter(Boolean).slice(-MAX_ENTRIES),
+      events: (Array.isArray(events) ? events : []).map(safeEvent).filter(Boolean).slice(-MAX_EVENTS),
+      version: Number.isInteger(data?.version) ? data.version : 0,
+    };
   } catch {
-    return [];
+    return { entries: [], events: [], version: 0 };
   }
 }
 
-export function saveCatalog(entries, catalogPath = DEFAULT_CATALOG_PATH) {
+export function loadCatalog(catalogPath = DEFAULT_CATALOG_PATH) {
+  return loadCatalogDocument(catalogPath).entries;
+}
+
+export function saveCatalog(entries, catalogPath = DEFAULT_CATALOG_PATH, { events = [] } = {}) {
   const clean = entries.map(safeEntry).filter(Boolean).slice(-MAX_ENTRIES);
+  const cleanEvents = events.map(safeEvent).filter(Boolean).slice(-MAX_EVENTS);
   fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
   const tmp = `${catalogPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: clean }, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify({ version: 2, entries: clean, events: cleanEvents }, null, 2) + '\n', 'utf8');
   fs.renameSync(tmp, catalogPath);
 }
 
 export function createModelCatalog(catalogPath = DEFAULT_CATALOG_PATH) {
-  let entries = loadCatalog(catalogPath);
+  const document = loadCatalogDocument(catalogPath);
+  let entries = document.entries;
+  let events = document.events;
+  // Keep the last known successful inventory across a failed scan. This is
+  // important for recovery: a transient outage must not report every model as
+  // newly added when the provider comes back.
+  const successfulModels = new Map();
+  function latestProviderState(providerId) {
+    const rows = entries.filter((entry) => entry.provider_id === providerId);
+    if (!rows.length) return { models: new Set(), failed: false };
+    const scannedAt = rows.reduce((latest, row) => (row.scanned_at > latest ? row.scanned_at : latest), '');
+    const current = rows.filter((row) => row.scanned_at === scannedAt);
+    return {
+      models: new Set(current.filter((row) => row.status === 'available' && row.model_id).map((row) => row.model_id)),
+      failed: current.some((row) => row.status === 'error'),
+    };
+  }
+  for (const entry of entries) {
+    if (entry.status !== 'available' || !entry.model_id) continue;
+    if (!successfulModels.has(entry.provider_id)) successfulModels.set(entry.provider_id, new Set());
+    successfulModels.get(entry.provider_id).add(entry.model_id);
+  }
+  for (const event of events) {
+    if (!successfulModels.has(event.provider_id)) successfulModels.set(event.provider_id, new Set());
+    const models = successfulModels.get(event.provider_id);
+    if (event.type === 'model_added' && event.model_id) models.add(event.model_id);
+    if (event.type === 'model_removed' && event.model_id) models.delete(event.model_id);
+  }
+  function appendEvent(event) {
+    const clean = safeEvent(event);
+    if (clean) events.push(clean);
+  }
   return {
     path: catalogPath,
     entries: () => entries.slice(),
-    replaceForProviders(results) {
-      const ids = new Set(results.map((r) => r.provider_id));
+    events: () => events.slice(),
+    replaceForProviders(results, { source = 'manual', scannedAt } = {}) {
+      const safeResults = Array.isArray(results) ? results.filter((result) => result && typeof result.provider_id === 'string') : [];
+      const ids = new Set(safeResults.map((r) => r.provider_id));
+      const eventTime = typeof scannedAt === 'string' && Number.isFinite(Date.parse(scannedAt))
+        ? scannedAt : new Date().toISOString();
+      for (const result of safeResults) {
+        const previous = latestProviderState(result.provider_id);
+        const previousModels = successfulModels.get(result.provider_id) || previous.models;
+        const nextModels = new Set(Array.isArray(result.models) ? cleanModelIds(result.models) : []);
+        if (result.ok) {
+          for (const model_id of nextModels) {
+            if (!previousModels.has(model_id)) appendEvent({ type: 'model_added', provider_id: result.provider_id, model_id, time: eventTime, source });
+          }
+          for (const model_id of previousModels) {
+            if (!nextModels.has(model_id)) appendEvent({ type: 'model_removed', provider_id: result.provider_id, model_id, time: eventTime, source });
+          }
+          if (previous.failed) appendEvent({ type: 'scan_recovered', provider_id: result.provider_id, time: eventTime, source });
+          successfulModels.set(result.provider_id, nextModels);
+        } else if (!previous.failed) {
+          appendEvent({ type: 'scan_failed', provider_id: result.provider_id, time: eventTime, source, error: result.error });
+        }
+      }
       entries = entries.filter((e) => !ids.has(e.provider_id));
-      for (const result of results) entries.push(...result.entries);
+      for (const result of safeResults) {
+        const resultEntries = Array.isArray(result.entries) ? result.entries : [];
+        entries.push(...resultEntries.map((entry) => {
+          const decorated = entry?.source || (source !== 'manual' && source !== 'unknown')
+            ? { ...entry, source: entry?.source || source }
+            : entry;
+          const clean = safeEntry(decorated);
+          // A scan result belongs to exactly one provider. Do this check
+          // before mutating the in-memory catalog, not only at save time.
+          return clean?.provider_id === result.provider_id ? clean : null;
+        }).filter(Boolean));
+      }
       entries = entries.slice(-MAX_ENTRIES);
-      saveCatalog(entries, catalogPath);
+      events = events.map(safeEvent).filter(Boolean).slice(-MAX_EVENTS);
+      saveCatalog(entries, catalogPath, { events });
       return entries.slice();
+    },
+    replaceForScan(results, options) {
+      return this.replaceForProviders(results, options);
     },
   };
 }
@@ -106,7 +223,7 @@ export async function scanProviders(providers, { fetcher = fetchProviderModels, 
     const entries = out?.ok
       ? (models.length ? models : ['']).map((model_id) => ({ provider_id: provider.id, model_id, status: 'available', scanned_at: scannedAt }))
       : [{ provider_id: provider.id, model_id: '', status: 'error', scanned_at: scannedAt, error: safeError(out) }];
-    return { provider_id: provider.id, ok: !!out?.ok, models, entries, error: out?.ok ? null : safeError(out) };
+    return { provider_id: provider.id, ok: !!out?.ok, models, entries, error: out?.ok ? null : safeError(out), scanned_at: scannedAt, source: 'provider_models' };
   });
 }
 

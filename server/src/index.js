@@ -93,6 +93,7 @@ async function shutdown(signal) {
       // process.exit() 不会等待 finally；强退前逐项 best-effort 清理，避免
       // UsageLedger 尚未落盘、sidecar 孤儿和陈旧 runtime 文件残留。
       try { app.ledger.flush(); } catch {}
+      try { app.catalogScheduler?.stop(); } catch {}
       try { stopMgwProxy(); } catch {}
       try { fs.unlinkSync(runtimePath); } catch {}
       try { fs.unlinkSync(runtimeTmpPath); } catch {}
@@ -101,6 +102,8 @@ async function shutdown(signal) {
     forceTimer.unref?.();
     let closeError = null;
     try {
+      // 停止后续目录扫描调度；正在执行的扫描仍可随当前请求自然结束。
+      app.catalogScheduler?.stop();
       await new Promise((resolve) => {
         server.close((err) => {
           closeError = err || null;

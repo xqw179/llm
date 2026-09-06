@@ -62,7 +62,13 @@ export const api = {
   gatewayConfig: () => request('/api/config/gateway'),
   overview: () => request('/api/overview'),
   catalog: () => request('/api/catalog'),
+  catalogHistory: (limit = 50) => request(`/api/catalog/history?limit=${limit}`),
+  catalogSettings: () => request('/api/catalog/settings'),
+  setCatalogSettings: (settings) => request('/api/catalog/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   scanCatalog: () => request('/api/catalog/scan', { method: 'POST', timeoutMs: 180000 }),
+  routingSettings: () => request('/api/routing/settings'),
+  setRoutingSettings: (settings) => request('/api/routing/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+  routingPreview: (model) => request(`/api/routing/preview?model=${encodeURIComponent(model)}`),
 
   listProviders: () => request('/api/providers'),
   createProvider: (p) => request('/api/providers', { method: 'POST', body: JSON.stringify(p) }),

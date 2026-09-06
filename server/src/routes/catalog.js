@@ -1,5 +1,6 @@
 import express from 'express';
-import { catalogView, scanProviders, sidecarStatus } from '../core/modelCatalog.js';
+import { catalogView, sidecarStatus } from '../core/modelCatalog.js';
+import { previewRoute } from '../core/router.js';
 
 // Read-only inventory and aggregate status for the dashboard. The route does
 // not return provider objects, URLs, headers, or any credential material.
@@ -26,17 +27,34 @@ export function createCatalogRouter(app) {
     for (const list of Object.values(routes)) for (const r of (Array.isArray(list) ? list : [])) {
       routeCount.set(r.provider_id, (routeCount.get(r.provider_id) || 0) + 1);
     }
+    const registeredModels = Object.keys(routes).sort();
+    const upstream = new Set(catalog.models);
+    const allModels = [...new Set([...registeredModels, ...catalog.models, ...healthy])].sort();
+    const modelTrust = allModels.map((model) => {
+      const modelHealth = health.filter((entry) => entry.model === model);
+      const recentFailure = modelHealth.some((entry) => entry.last_failure_at
+        && (!entry.last_success_at || entry.last_failure_at > entry.last_success_at));
+      const trustLevel = healthy.has(model) ? 'verified'
+        : upstream.has(model) ? 'declared'
+          : registeredModels.includes(model) ? 'registered' : 'unknown';
+      return {
+        model, trust_level: trustLevel, registered: registeredModels.includes(model),
+        declared: upstream.has(model), verified: healthy.has(model), recent_failure: recentFailure,
+      };
+    });
     return {
       counts: {
         providers: providers.length,
         enabled_providers: providers.filter((p) => p.enabled !== false).length,
-        registered_models: Object.keys(routes).length,
+        registered_models: registeredModels.length,
         upstream_models: catalog.models.length,
         healthy_models: healthy.size,
       },
-      registered_models: Object.keys(routes).sort(),
+      registered_models: registeredModels,
       upstream_models: catalog.models,
       healthy_models: [...healthy].sort(),
+      model_trust: modelTrust,
+      routing_previews: registeredModels.map((model) => previewRoute(app.cfg, app.health, model)),
       provider_status: providers.map((p) => ({
         id: p.id, name: p.name || p.id, type: p.type, enabled: p.enabled !== false,
         route_count: routeCount.get(p.id) || 0,
@@ -44,6 +62,9 @@ export function createCatalogRouter(app) {
       })),
       runtime: {
         routing_strategy: app.cfg.gateway.routing_strategy || 'priority',
+        routing_profile: app.cfg.gateway.routing_profile || 'balanced',
+        routing_exploration_interval: app.cfg.gateway.routing_exploration_interval ?? 20,
+        catalog_scheduler: app.catalogScheduler?.status?.() || null,
         health_ewma_alpha: app.cfg.gateway.health_ewma_alpha ?? 0.2,
         concurrency: app.concurrencyLimiter?.snapshot?.() || { providers: {}, routes: {} },
         logs: app.logs.status(),
@@ -55,18 +76,71 @@ export function createCatalogRouter(app) {
   router.get('/catalog', (req, res) => {
     const active = new Set(app.cfg.providers.filter((p) => p.enabled !== false).map((p) => p.id));
     const catalog = catalogView(app.modelCatalog.entries().filter((entry) => active.has(entry.provider_id)));
-    res.json({ ...catalog, overview: overviewFrom(catalog) });
+    res.json({
+      ...catalog,
+      events: app.modelCatalog.events?.().slice(-100).reverse() || [],
+      scheduler: app.catalogScheduler?.status?.() || null,
+      overview: overviewFrom(catalog),
+    });
+  });
+
+  router.get('/catalog/history', (req, res) => {
+    const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const providerId = typeof req.query.provider_id === 'string' ? req.query.provider_id : null;
+    const active = new Set(app.cfg.providers.map((provider) => provider.id));
+    const events = (app.modelCatalog.events?.() || [])
+      .filter((event) => active.has(event.provider_id) && (!providerId || event.provider_id === providerId))
+      .slice(-limit).reverse();
+    res.json({ events, count: events.length });
+  });
+
+  router.get('/catalog/settings', (req, res) => {
+    res.json({
+      enabled: app.cfg.gateway.catalog_auto_scan_enabled === true,
+      interval_minutes: app.cfg.gateway.catalog_scan_interval_minutes ?? 360,
+      scheduler: app.catalogScheduler?.status?.() || null,
+    });
+  });
+
+  router.put('/catalog/settings', (req, res) => {
+    const enabled = req.body?.enabled;
+    const intervalMinutes = req.body?.interval_minutes;
+    if (typeof enabled !== 'boolean' || !Number.isInteger(intervalMinutes)
+        || intervalMinutes < 5 || intervalMinutes > 10080) {
+      return res.status(400).json({
+        error: { type: 'invalid_catalog_settings', message: 'enabled 必须是布尔值，interval_minutes 必须是 5-10080 的整数' },
+      });
+    }
+    const previous = {
+      enabled: app.cfg.gateway.catalog_auto_scan_enabled,
+      interval: app.cfg.gateway.catalog_scan_interval_minutes,
+    };
+    try {
+      app.cfg.gateway.catalog_auto_scan_enabled = enabled;
+      app.cfg.gateway.catalog_scan_interval_minutes = intervalMinutes;
+      app.saveConfig();
+      app.catalogScheduler?.updateConfig?.();
+      res.json({ enabled, interval_minutes: intervalMinutes, scheduler: app.catalogScheduler?.status?.() || null });
+    } catch (error) {
+      app.cfg.gateway.catalog_auto_scan_enabled = previous.enabled;
+      app.cfg.gateway.catalog_scan_interval_minutes = previous.interval;
+      app.catalogScheduler?.updateConfig?.();
+      throw error;
+    }
   });
 
   router.post('/catalog/scan', async (req, res, next) => {
     try {
-      const results = await scanProviders(app.cfg.providers);
+      const run = await app.catalogScheduler.runNow({ automatic: false });
+      const results = run.results || [];
       const active = new Set(app.cfg.providers.filter((p) => p.enabled !== false).map((p) => p.id));
-      const catalog = catalogView(app.modelCatalog.replaceForProviders(results).filter((entry) => active.has(entry.provider_id)));
+      const catalog = catalogView(app.modelCatalog.entries().filter((entry) => active.has(entry.provider_id)));
       res.json({
         scanned_at: results[0]?.entries[0]?.scanned_at || new Date().toISOString(),
         providers: results.map(({ provider_id, ok, models, error }) => ({ provider_id, ok, models, error })),
         ...catalog,
+        events: app.modelCatalog.events?.().slice(-100).reverse() || [],
+        scheduler: app.catalogScheduler.status(),
         overview: overviewFrom(catalog),
       });
     } catch (error) { next(error); }
@@ -76,8 +150,23 @@ export function createCatalogRouter(app) {
     try {
       const active = new Set(app.cfg.providers.filter((p) => p.enabled !== false).map((p) => p.id));
       const catalog = catalogView(app.modelCatalog.entries().filter((entry) => active.has(entry.provider_id)));
-      res.json({ ...overviewFrom(catalog), sidecar: await sidecarStatus(app.cfg.providers) });
+      res.json({
+        ...overviewFrom(catalog),
+        catalog: {
+          ...catalog,
+          events: app.modelCatalog.events?.().slice(-50).reverse() || [],
+        },
+        sidecar: await sidecarStatus(app.cfg.providers),
+      });
     } catch (error) { next(error); }
+  });
+
+  router.get('/routing/preview', (req, res) => {
+    const model = typeof req.query.model === 'string' ? req.query.model : '';
+    if (!model || !Object.hasOwn(app.cfg.routes || {}, model)) {
+      return res.status(404).json({ error: { type: 'model_not_found', message: '请选择已注册的模型' } });
+    }
+    res.json(previewRoute(app.cfg, app.health, model));
   });
 
   return router;

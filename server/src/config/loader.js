@@ -21,7 +21,12 @@ const GATEWAY_DEFAULTS = {
   cooldown_auth_ms: 300000,
   max_log_entries: 500,
   routing_strategy: 'priority',
+  routing_profile: 'balanced',
+  // 0 关闭探索；正整数 N 表示智能路由每 N 次选择优先尝试样本最少的可用候选。
+  routing_exploration_interval: 20,
   health_ewma_alpha: 0.2,
+  catalog_auto_scan_enabled: false,
+  catalog_scan_interval_minutes: 360,
   persistent_logs: true,
   max_log_file_bytes: 10 * 1024 * 1024,
   log_retention: 5,
@@ -110,6 +115,20 @@ function validateGateway(gateway) {
   }
   if (!['priority', 'adaptive'].includes(gateway.routing_strategy)) {
     throw new Error('gateway.routing_strategy 必须是 priority 或 adaptive');
+  }
+  if (!['balanced', 'reliability', 'latency', 'cost'].includes(gateway.routing_profile)) {
+    throw new Error('gateway.routing_profile 必须是 balanced、reliability、latency 或 cost');
+  }
+  if (!Number.isInteger(gateway.routing_exploration_interval) || gateway.routing_exploration_interval < 0
+      || gateway.routing_exploration_interval === 1) {
+    throw new Error('gateway.routing_exploration_interval 必须是 0 或不小于 2 的整数');
+  }
+  if (typeof gateway.catalog_auto_scan_enabled !== 'boolean') {
+    throw new Error('gateway.catalog_auto_scan_enabled 必须是布尔值');
+  }
+  if (!Number.isInteger(gateway.catalog_scan_interval_minutes)
+      || gateway.catalog_scan_interval_minutes < 5 || gateway.catalog_scan_interval_minutes > 10080) {
+    throw new Error('gateway.catalog_scan_interval_minutes 必须是 5-10080 的整数');
   }
   if (typeof gateway.persistent_logs !== 'boolean') throw new Error('gateway.persistent_logs 必须是布尔值');
   if (!Number.isInteger(gateway.max_log_file_bytes) || gateway.max_log_file_bytes <= 0) {

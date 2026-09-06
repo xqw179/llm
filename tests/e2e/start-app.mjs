@@ -57,7 +57,11 @@ export async function startE2EApp(gatewayPort = 0) {
     cooldown_auth_ms: 100,
     max_log_entries: 100,
     routing_strategy: 'priority',
+    routing_profile: 'balanced',
+    routing_exploration_interval: 20,
     health_ewma_alpha: 0.2,
+    catalog_auto_scan_enabled: false,
+    catalog_scan_interval_minutes: 360,
     persistent_logs: false,
     max_log_file_bytes: 4096,
     log_retention: 2,
@@ -95,6 +99,7 @@ export async function startE2EApp(gatewayPort = 0) {
   return {
     baseURL: `http://127.0.0.1:${actualGatewayPort}`,
     close: async () => {
+      app.catalogScheduler.stop();
       fs.unwatchFile(configPath);
       gateway.closeIdleConnections?.();
       upstream.closeIdleConnections?.();

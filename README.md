@@ -17,7 +17,8 @@ Anthropic Messages 三种客户端协议归一到同一套模型路由，并支�
 - 内置 React 管理面板，用于管理 provider、路由、探活、测试和观测。
 - 首页区分已注册、上游声明和已实际验证健康的模型；扫描结果跨重启保留。
 - 用量总账会写入 `logs/usage-ledger.json`，按 UTC 日聚合 token/cost；请求日志可按大小轮转落盘。
-- 默认保持优先级路由，也可启用基于健康、延迟和错误率的自适应路由；provider 与单路由均可设置并发上限。
+- 默认保持优先级路由，也可启用按均衡、可靠性、延迟或成本优化的自适应路由；首页会展示当前选择及原因，provider 与单路由均可设置并发上限。
+- 模型目录支持安全持久化、手动/定时扫描及新增、移除、失败、恢复历史；定时扫描默认关闭。
 
 ## 环境要求
 
@@ -108,7 +109,11 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
     "cooldown_auth_ms": 300000,
     "max_log_entries": 500,
     "routing_strategy": "priority",
+    "routing_profile": "balanced",
+    "routing_exploration_interval": 20,
     "health_ewma_alpha": 0.2,
+    "catalog_auto_scan_enabled": false,
+    "catalog_scan_interval_minutes": 360,
     "persistent_logs": true,
     "max_log_file_bytes": 10485760,
     "log_retention": 5
@@ -145,7 +150,12 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
 与 `port` 的修改需要重启进程。
 
 `routing_strategy` 默认为 `priority`，设为 `adaptive` 后会综合优先级、成功/失败、
-EWMA 延迟和选择次数排序。`max_concurrency` 可分别写在 provider 或 route 条目上；
+EWMA 延迟、已观测成本和选择次数排序。`routing_profile` 可选 `balanced`、
+`reliability`、`latency`、`cost`；`routing_exploration_interval` 控制确定性探索频率，
+设为 `0` 可关闭探索。成本 profile 在尚无成本样本时仍会结合可靠性和优先级安全回退。
+`catalog_auto_scan_enabled` 控制定时目录扫描，默认关闭；开启后按
+`catalog_scan_interval_minutes`（5–10080 分钟）运行，扫描互斥且不会保存 URL、header
+或凭据。`max_concurrency` 可分别写在 provider 或 route 条目上；
 达到上限的候选会立即跳过并尝试下一条路由，全部繁忙时返回 429。日志默认写入
 `logs/gateway.jsonl`，达到 `max_log_file_bytes` 后轮转并保留 `log_retention` 份；
 首页会显示当前文件、轮转数量与磁盘余量告警。配置热重载可更新这些运行参数。
@@ -189,7 +199,9 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 - `/api/providers`：provider 查询与增删改。
 - `/api/providers/:id/models`：读取该凭据可见的上游模型。
 - `/api/routes`：模型路由管理。
-- `/api/overview`、`/api/catalog`、`/api/catalog/scan`：首页状态、持久模型目录与手动扫描。
+- `/api/overview`、`/api/catalog`、`/api/catalog/scan`：首页状态、模型可信度、持久目录与手动扫描。
+- `/api/catalog/settings`、`/api/catalog/history`：定时扫描设置与安全的目录变化历史。
+- `/api/routing/settings`、`/api/routing/preview`：路由策略设置与不含凭据的决策预览。
 - `/api/health`：provider 健康状态与冷却重置。
 - `/api/logs`：当前进程请求日志环；`/api/logs/status` 返回安全的落盘/磁盘状态。
 - `/api/usage`：持久化 token 总账；`since_days` 返回精确日桶窗口总量。

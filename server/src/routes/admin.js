@@ -39,6 +39,7 @@ export function createAdminRouter(app) {
   // 配置更新必须保持“内存态与磁盘态同时成功”。此前先改 app.cfg 再落盘，
   // 一旦磁盘只读/已满，接口虽返回 500，当前进程却继续使用未持久化的新配置。
   function persistConfigMutation(mutate) {
+    const previousGateway = structuredClone(app.cfg.gateway);
     const previousProviders = structuredClone(app.cfg.providers);
     const previousRoutes = structuredClone(app.cfg.routes);
     try {
@@ -46,6 +47,7 @@ export function createAdminRouter(app) {
       app.saveConfig();
       return result;
     } catch (err) {
+      app.cfg.gateway = previousGateway;
       app.cfg.providers = previousProviders;
       app.cfg.routes = previousRoutes;
       throw err;
@@ -491,7 +493,9 @@ export function createAdminRouter(app) {
     const { local_api_key, admin_api_key } = app.cfg.gateway;
     const rest = Object.fromEntries([
       'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
-      'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'health_ewma_alpha',
+      'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'routing_profile',
+      'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
+      'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
     ].map((field) => [field, app.cfg.gateway[field]]));
     // is_default 供面板挂常驻告警条;本接口在本地鉴权之后,不构成信息泄露
@@ -504,6 +508,35 @@ export function createAdminRouter(app) {
       admin_api_key_is_default: admin_api_key === DEFAULT_ADMIN_API_KEY,
       admin_api_key_uses_local_fallback: !admin_api_key,
     });
+  });
+
+  router.get('/routing/settings', (req, res) => {
+    res.json({
+      strategy: app.cfg.gateway.routing_strategy,
+      profile: app.cfg.gateway.routing_profile,
+      exploration_interval: app.cfg.gateway.routing_exploration_interval,
+    });
+  });
+
+  router.put('/routing/settings', (req, res) => {
+    const strategy = req.body?.strategy;
+    const profile = req.body?.profile;
+    const explorationInterval = req.body?.exploration_interval;
+    if (!['priority', 'adaptive'].includes(strategy)) {
+      return res.status(400).json({ error: { type: 'invalid_routing_settings', message: 'strategy 必须是 priority 或 adaptive' } });
+    }
+    if (!['balanced', 'reliability', 'latency', 'cost'].includes(profile)) {
+      return res.status(400).json({ error: { type: 'invalid_routing_settings', message: 'profile 必须是 balanced、reliability、latency 或 cost' } });
+    }
+    if (!Number.isInteger(explorationInterval) || explorationInterval < 0 || explorationInterval === 1) {
+      return res.status(400).json({ error: { type: 'invalid_routing_settings', message: 'exploration_interval 必须是 0 或不小于 2 的整数' } });
+    }
+    persistConfigMutation(() => {
+      app.cfg.gateway.routing_strategy = strategy;
+      app.cfg.gateway.routing_profile = profile;
+      app.cfg.gateway.routing_exploration_interval = explorationInterval;
+    });
+    res.json({ strategy, profile, exploration_interval: explorationInterval });
   });
 
   // Safe configuration export. This endpoint is deliberately the only export
@@ -574,7 +607,9 @@ function maskProvider(p) {
 function redactedConfig(cfg) {
   const gateway = Object.fromEntries([
     'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
-    'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'health_ewma_alpha',
+    'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'routing_profile',
+    'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
+    'catalog_scan_interval_minutes',
     'persistent_logs', 'max_log_file_bytes', 'log_retention', 'local_api_key', 'admin_api_key',
   ].map((field) => [field, cfg.gateway[field]]));
   for (const field of ['local_api_key', 'admin_api_key']) {

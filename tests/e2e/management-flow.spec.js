@@ -25,6 +25,12 @@ test('查看 provider、扫描模型、配置路由并完成测试请求', async
   await expect(page.getByRole('heading', { name: '首页总览' })).toBeVisible();
   await expect(page.getByText('已注册路由模型', { exact: true })).toBeVisible();
   await expect(page.getByText('路由策略：')).toBeVisible();
+  await expect(page.getByLabel('路由策略')).toHaveValue('priority');
+  await page.getByLabel('路由策略').selectOption('adaptive:latency');
+  await expect(page.getByLabel('路由策略')).toHaveValue('adaptive:latency');
+  await page.getByLabel('自动扫描周期').selectOption('15');
+  await page.getByRole('checkbox', { name: '自动扫描' }).check();
+  await expect(page.getByText(/下次扫描/)).toBeVisible();
 
   await page.getByRole('button', { name: 'Providers', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Providers' })).toBeVisible();
@@ -57,4 +63,12 @@ test('查看 provider、扫描模型、配置路由并完成测试请求', async
   await page.getByRole('button', { name: '发送测试请求' }).click();
   await expect(page.getByText('请求成功')).toBeVisible();
   await expect(page.locator('.test-result-card')).toContainText('E2E OK');
+
+  await page.getByRole('button', { name: '首页总览' }).click();
+  await expect(page.locator('.trust-chip.verified', { hasText: 'demo-model' })).toBeVisible();
+  await expect(page.locator('.routing-preview-row', { hasText: 'demo-model' })).toContainText('当前首选');
+    const demoPreview = page.locator('.routing-preview-row', { hasText: 'demo-model' });
+    await expect(demoPreview.getByText('候选 Provider')).toBeVisible();
+    await expect(demoPreview.locator('.routing-preview-candidate', { hasText: 'Demo Provider' })).toContainText('安全');
+    await expect(demoPreview.locator('.routing-preview-candidate', { hasText: 'Demo Provider' })).toContainText('样本');
 });
