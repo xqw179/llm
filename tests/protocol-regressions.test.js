@@ -164,3 +164,45 @@ test("tool_choice='none' 转 Anthropic 时不发送 tools", () => {
   assert.equal(Object.hasOwn(out, 'tools'), false);
   assert.equal(Object.hasOwn(out, 'tool_choice'), false);
 });
+
+// Responses 出口曾经误用 Chat 字段名（prompt_tokens/completion_tokens）填 usage，
+// Responses 客户端只认 input_tokens/output_tokens，读不到就把用量落成空对象。
+test('Responses 出口的 usage 必须是 Responses 字段名（流式 completed 与非流式）', async (t) => {
+  const usage = { input_tokens: 304, output_tokens: 11, input_tokens_details: { cached_tokens: 250 } };
+  const gateway = await startGateway((req, res) => {
+    if (req.url !== '/responses') return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    writeSse(res, { type: 'response.output_text.delta', delta: 'hi' });
+    writeSse(res, { type: 'response.completed', response: { id: 'up-1', model: 'm', status: 'completed', usage } });
+    return res.end();
+  }, { 'usage-shape-model': [{ provider_id: 'primary', priority: 1 }] });
+  t.after(() => gateway.stop());
+
+  // 流式：读完整 SSE，找 response.completed 帧校验字段名
+  const streamRes = await fetch(`${gateway.url}/v1/responses`, {
+    method: 'POST',
+    headers: responseHeaders(),
+    body: JSON.stringify({ model: 'usage-shape-model', stream: true, input: 'hello' }),
+  });
+  const sseText = await streamRes.text();
+  const completedLine = sseText.split('\n').find((l) => l.startsWith('data: ') && l.includes('"response.completed"'));
+  assert.ok(completedLine, '应收到 response.completed 帧');
+  const completedUsage = JSON.parse(completedLine.slice('data: '.length)).response.usage;
+  assert.equal(completedUsage.input_tokens, 304);
+  assert.equal(completedUsage.output_tokens, 11);
+  assert.equal(completedUsage.total_tokens, 315);
+  assert.equal(completedUsage.input_tokens_details.cached_tokens, 250);
+  assert.equal(Object.hasOwn(completedUsage, 'prompt_tokens'), false);
+
+  // 非流式：直接校验 JSON 响应的 usage 字段名
+  const { res, json } = await fetch(`${gateway.url}/v1/responses`, {
+    method: 'POST',
+    headers: responseHeaders(),
+    body: JSON.stringify({ model: 'usage-shape-model', input: 'hello' }),
+  }).then(async (r) => ({ res: r, json: await r.json() }));
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(json.usage.input_tokens, 304);
+  assert.equal(json.usage.output_tokens, 11);
+  assert.equal(json.usage.input_tokens_details.cached_tokens, 250);
+  assert.equal(Object.hasOwn(json.usage, 'prompt_tokens'), false);
+});

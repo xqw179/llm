@@ -608,7 +608,7 @@ export function canonicalToResponsesResponse(c) {
     status: 'completed',
     output_text: c.content,
     output,
-    usage: toOpenAIUsage(c.usage),
+    usage: usageToResponsesShape(c.usage),
   };
 }
 
@@ -631,6 +631,16 @@ export function normalizeUsageFrom(usage, from) {
 
 export function usageToOpenAIShape(u) {
   return toOpenAIUsage(u);
+}
+
+// Responses 协议自己的 usage 字段名（input_tokens/output_tokens），与 Chat 的
+// prompt_tokens/completion_tokens 不同。曾误用 toOpenAIUsage 填 response.completed
+// / 非流式 response，字段名对不上导致 Responses 客户端（如 ZCode）读成空对象。
+export function usageToResponsesShape(u) {
+  if (!u) return undefined;
+  const out = { input_tokens: u.input || 0, output_tokens: u.output || 0, total_tokens: u.total ?? (u.input || 0) + (u.output || 0) };
+  if (u.cache_read) out.input_tokens_details = { cached_tokens: u.cache_read };
+  return out;
 }
 
 export function usageToAnthropicShape(u) {

@@ -34,7 +34,7 @@
 import crypto from 'node:crypto';
 import {
   ensureToolNameDelta, mapFinishReason,
-  normalizeUsageFrom, usageToOpenAIShape, usageToAnthropicShape,
+  normalizeUsageFrom, usageToOpenAIShape, usageToAnthropicShape, usageToResponsesShape,
 } from './normalize.js';
 
 export function parseChatChunk(dataStr) {
@@ -727,7 +727,7 @@ export function encodeAsResponsesEvent(delta, ctx) {
           model: ctx.model,
           status: 'completed',
           output: ctx._responsesOutputItems,
-          usage: usageToOpenAIShape(resolveUsage(delta, ctx)),
+          usage: usageToResponsesShape(resolveUsage(delta, ctx)),
         },
       }),
     });
