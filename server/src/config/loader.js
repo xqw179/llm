@@ -30,6 +30,10 @@ const GATEWAY_DEFAULTS = {
   persistent_logs: true,
   max_log_file_bytes: 10 * 1024 * 1024,
   log_retention: 5,
+  // 客户端未指定 max_tokens 时，发给 Anthropic Messages 上游的默认输出上限。
+  // 上限只在没值时兜底；设大不会多计费。仅影响 anthropic-messages 上游，
+  // 不影响 OpenAI/Responses 路径。可在路由级用 default_max_tokens 覆盖。
+  default_max_tokens: 8192,
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
@@ -137,6 +141,9 @@ function validateGateway(gateway) {
   if (!Number.isInteger(gateway.log_retention) || gateway.log_retention <= 0) {
     throw new Error('gateway.log_retention 必须是正整数');
   }
+  if (!Number.isInteger(gateway.default_max_tokens) || gateway.default_max_tokens <= 0) {
+    throw new Error('gateway.default_max_tokens 必须是正整数');
+  }
   if (!Number.isFinite(gateway.health_ewma_alpha) || gateway.health_ewma_alpha <= 0 || gateway.health_ewma_alpha > 1) {
     throw new Error('gateway.health_ewma_alpha 必须大于 0 且不超过 1');
   }
@@ -166,6 +173,9 @@ function validateRoutes(routes, providerIds) {
       }
       if (entry.max_concurrency != null && (!Number.isInteger(entry.max_concurrency) || entry.max_concurrency <= 0)) {
         throw new Error(`route ${model}[${index}].max_concurrency 必须是正整数`);
+      }
+      if (entry.default_max_tokens != null && (!Number.isInteger(entry.default_max_tokens) || entry.default_max_tokens <= 0)) {
+        throw new Error(`route ${model}[${index}].default_max_tokens 必须是正整数`);
       }
     }
   }

@@ -63,6 +63,11 @@ export const FILE_PURPOSE = {
   'tests/e2e/start-app.mjs': '端到端测试的网关与假上游启动器',
   'tests/manual-smoke/run-fake-upstream.js': '手工冒烟用假上游启动脚本',
   'scripts/cliproxy.ps1': 'CLIProxyAPI sidecar 启动/停止管理',
+  'scripts/docs-index/file-purposes.mjs': 'docs-index 数据：文件/模块用途映射',
+  'scripts/docs-index/route-descriptions.mjs': 'docs-index 数据：HTTP 端点描述映射',
+  'scripts/docs-index/scan.mjs': 'docs-index 静态扫描：符号/路由/import 提取',
+  'scripts/docs-index/render.mjs': 'docs-index 渲染：生成项目索引与接口规范 markdown',
+  'scripts/docs-index.mjs': 'docs-index 入口：装配扫描与渲染并写盘',
   'scripts/health-check.ps1': '网关、Merge 反代与 CLIProxyAPI 健康检查',
   'scripts/hooks/pre-push': '推送前运行全量测试的 git hook',
   'scripts/mgw_proxy_start.vbs.disabled': '已停用的 Merge 反代后台启动脚本',
@@ -81,6 +86,7 @@ export const FILE_PURPOSE = {
 };
 
 export const MODULE_PURPOSE = {
+  'server/src': '网关源码根（app.js 组装、index.js 入口）',
   'server/src/adapters': '协议适配层：OpenAI Chat / Responses / Anthropic Messages 与内部 canonical 格式互转',
   'server/src/config': '配置加载/校验/持久化，root 与路径常量',
   'server/src/core': '网关核心：路由选择、请求处理、健康、日志、目录、并发、账本、sidecar',
@@ -92,10 +98,12 @@ export const MODULE_PURPOSE = {
   'tests/e2e': 'Playwright 端到端测试',
   'tests/manual-smoke': '手工冒烟辅助脚本',
   'ui/src': 'React 管理面板（页面、组件、API 封装、工具）',
+  'ui': '管理面板应用（vite 构建、源码在 ui/src）',
   'ui/src/pages': '管理面板各页面',
   'ui/src/components': '可复用 UI 组件',
   'scripts': 'Windows 启动/停止/健康检查与 git hook 脚本',
   'vendor': '随仓库携带的第三方 sidecar 源码',
   'config': '运行时配置（providers.json，不入库）',
   'docs': '项目文档；带“由 scripts/docs-index.mjs 生成”标记的文件请勿手改',
+  '根目录': '仓库根级单文件（README、package.json、config.example.yaml 等）',
 };

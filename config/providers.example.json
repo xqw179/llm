@@ -17,7 +17,8 @@
     "catalog_scan_interval_minutes": 360,
     "persistent_logs": true,
     "max_log_file_bytes": 10485760,
-    "log_retention": 5
+    "log_retention": 5,
+    "default_max_tokens": 8192
   },
   "providers": [
     {

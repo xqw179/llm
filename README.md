@@ -210,8 +210,9 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 - `/api/test`：从管理面板发起单次协议测试。
 - `/api/reload`：从磁盘立即热重载配置。
 
-更完整的结构说明见 `docs/项目索引.md` 与 `docs/接口规范.md`。这两份自动扫描文档
-可能滞后于源码；遇到差异时以 `server/src/routes` 下的实现和测试为准。
+更完整的结构说明见 `docs/项目索引.md` 与 `docs/接口规范.md`。这两份文档由
+`scripts/docs-index.mjs` 静态扫描源码生成；源码改动后运行 `npm run docs:index` 刷新，
+不要手工编辑。遇到差异时以 `server/src/routes` 下的实现和测试为准。
 
 ## Merge 本地反代
 

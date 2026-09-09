@@ -1,306 +1,568 @@
 {
-  "root": "D:\\workspace\\llm-local",
-  "file_count": 32,
-  "route_count": 36,
-  "symbol_count": 203,
+  "root": "D:\\workspace\\local-llm-gateway",
+  "commit": "5e9c75e",
+  "generated_at": "2026-09-07",
+  "file_count": 60,
+  "route_count": 41,
+  "symbol_count": 286,
   "routes": [
     {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 195,
-      "method": "GET",
-      "path": "${providerId}::${model}",
-      "framework": "js-express",
-      "snippet": "const e = healthMap.get(`${providerId}::${model}`);"
-    },
-    {
-      "file": "server/src/app.js",
-      "line": 48,
-      "method": "GET",
-      "path": "*",
-      "framework": "js-express",
-      "snippet": "app.get('*', (req, res, next) => {"
-    },
-    {
-      "file": "server/src/app.js",
-      "line": 53,
-      "method": "GET",
-      "path": "/",
-      "framework": "js-express",
-      "snippet": "app.get('/', (req, res) => {"
-    },
-    {
-      "file": "server/src/app.js",
-      "line": 36,
-      "method": "GET",
-      "path": "/api/ping",
-      "framework": "js-express",
-      "snippet": "app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway', boot_id: app.logs.bootId }));"
+      "file": "server/src/routes/v1.js",
+      "line": 78,
+      "method": "POST",
+      "path": "/chat/completions",
+      "params": [],
+      "source": "router.post('/chat/completions', guard(async (req, res) => {",
+      "comment": "",
+      "fullPath": "/v1/chat/completions",
+      "group": "v1"
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 32,
+      "line": 92,
       "method": "POST",
-      "path": "/chat/completions",
-      "framework": "js-express",
-      "snippet": "router.post('/chat/completions', guard(async (req, res) => {"
+      "path": "/messages",
+      "params": [],
+      "source": "router.post('/messages', guard(async (req, res) => {",
+      "comment": "",
+      "fullPath": "/v1/messages",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 115,
+      "method": "POST",
+      "path": "/messages/count_tokens",
+      "params": [],
+      "source": "router.post('/messages/count_tokens', guard(async (req, res) => {",
+      "comment": "字符长度估算（按 ~4 字符/token 的经验值），保证端点永远有合理答案。",
+      "fullPath": "/v1/messages/count_tokens",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 103,
+      "method": "GET",
+      "path": "/models",
+      "params": [],
+      "source": "router.get('/models', (req, res) => {",
+      "comment": "同一份响应两边都能解析，避免按客户端协议再分叉一个端点。",
+      "fullPath": "/v1/models",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 85,
+      "method": "POST",
+      "path": "/responses",
+      "params": [],
+      "source": "router.post('/responses', guard(async (req, res) => {",
+      "comment": "",
+      "fullPath": "/v1/responses",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 76,
+      "method": "GET",
+      "path": "/catalog",
+      "params": [],
+      "source": "router.get('/catalog', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/catalog",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 87,
+      "method": "GET",
+      "path": "/catalog/history",
+      "params": [],
+      "source": "router.get('/catalog/history', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/catalog/history",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 132,
+      "method": "POST",
+      "path": "/catalog/scan",
+      "params": [],
+      "source": "router.post('/catalog/scan', async (req, res, next) => {",
+      "comment": "",
+      "fullPath": "/api/catalog/scan",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 97,
+      "method": "GET",
+      "path": "/catalog/settings",
+      "params": [],
+      "source": "router.get('/catalog/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/catalog/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 105,
+      "method": "PUT",
+      "path": "/catalog/settings",
+      "params": [],
+      "source": "router.put('/catalog/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/catalog/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 552,
+      "method": "GET",
+      "path": "/config/export",
+      "params": [],
+      "source": "router.get('/config/export', (req, res) => {",
+      "comment": "a future route to silently serialize app.cfg.",
+      "fullPath": "/api/config/export",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 545,
+      "method": "GET",
+      "path": "/config/export/redacted",
+      "params": [],
+      "source": "router.get('/config/export/redacted', (req, res) => {",
+      "comment": "reference, and the routes themselves contain no credentials.",
+      "fullPath": "/api/config/export/redacted",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 492,
+      "method": "GET",
+      "path": "/config/gateway",
+      "params": [],
+      "source": "router.get('/config/gateway', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/config/gateway",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 408,
+      "method": "GET",
+      "path": "/health",
+      "params": [],
+      "source": "router.get('/health', (req, res) => {",
+      "comment": "---- health ----",
+      "fullPath": "/api/health",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 412,
+      "method": "POST",
+      "path": "/health/reset",
+      "params": [],
+      "source": "router.post('/health/reset', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/health/reset",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 429,
+      "method": "DELETE",
+      "path": "/logs",
+      "params": [],
+      "source": "router.delete('/logs', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 418,
+      "method": "GET",
+      "path": "/logs",
+      "params": [],
+      "source": "router.get('/logs', (req, res) => {",
+      "comment": "---- logs ----",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 434,
+      "method": "GET",
+      "path": "/logs/status",
+      "params": [],
+      "source": "router.get('/logs/status', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs/status",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 149,
+      "method": "GET",
+      "path": "/overview",
+      "params": [],
+      "source": "router.get('/overview', async (req, res, next) => {",
+      "comment": "",
+      "fullPath": "/api/overview",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 58,
+      "method": "GET",
+      "path": "/providers",
+      "params": [],
+      "source": "router.get('/providers', (req, res) => {",
+      "comment": "---- providers ----",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 62,
+      "method": "POST",
+      "path": "/providers",
+      "params": [],
+      "source": "router.post('/providers', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 323,
+      "method": "DELETE",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.delete('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 81,
+      "method": "PUT",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.put('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 264,
+      "method": "GET",
+      "path": "/providers/:id/balance",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/balance', guard(async (req, res) => {",
+      "comment": "不支持余额查询的 provider（merge/1pkapi/nvidia）返回 not_supported，前端据此提示。",
+      "fullPath": "/api/providers/:id/balance",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 123,
+      "method": "POST",
+      "path": "/providers/:id/duplicate",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/duplicate', (req, res) => {",
+      "comment": "带过去，只需要在前端改 id 和 type，真实 api_key 全程不经过浏览器。",
+      "fullPath": "/api/providers/:id/duplicate",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 244,
+      "method": "GET",
+      "path": "/providers/:id/key",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/key', (req, res) => {",
+      "comment": "no-store 避免浏览器或中间缓存持久化凭据。",
+      "fullPath": "/api/providers/:id/key",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 161,
+      "method": "POST",
+      "path": "/providers/:id/models",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/models', guard(async (req, res) => {",
+      "comment": "api_key 为空（匿名上游）同样允许拉取——buildAuthHeaders 会自动跳过鉴权头。",
+      "fullPath": "/api/providers/:id/models",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 183,
+      "method": "POST",
+      "path": "/providers/:id/probe-free",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/probe-free', guard(async (req, res) => {",
+      "comment": "“现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。",
+      "fullPath": "/api/providers/:id/probe-free",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 566,
+      "method": "POST",
+      "path": "/reload",
+      "params": [],
+      "source": "router.post('/reload', (req, res) => {",
+      "comment": "注意：gateway.host/port/listen 相关字段变化仍需重启（socket 已绑定）。",
+      "fullPath": "/api/reload",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 344,
+      "method": "GET",
+      "path": "/routes",
+      "params": [],
+      "source": "router.get('/routes', (req, res) => {",
+      "comment": "---- routes（模型 -> provider 优先级列表） ----",
+      "fullPath": "/api/routes",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 402,
+      "method": "DELETE",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.delete('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 348,
+      "method": "PUT",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.put('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 164,
+      "method": "GET",
+      "path": "/routing/preview",
+      "params": [],
+      "source": "router.get('/routing/preview', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/preview",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 513,
+      "method": "GET",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.get('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 521,
+      "method": "PUT",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.put('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 293,
+      "method": "GET",
+      "path": "/spend",
+      "params": [],
+      "source": "router.get('/spend', (req, res) => {",
+      "comment": "这不是持久化账单：网关重启或条目滚出日志环后，历史请求不再可见。",
+      "fullPath": "/api/spend",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 457,
+      "method": "POST",
+      "path": "/test",
+      "params": [],
+      "source": "router.post('/test', guard(async (req, res) => {",
+      "comment": "---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----",
+      "fullPath": "/api/test",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 451,
+      "method": "DELETE",
+      "path": "/usage",
+      "params": [],
+      "source": "router.delete('/usage', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 441,
+      "method": "GET",
+      "path": "/usage",
+      "params": [],
+      "source": "router.get('/usage', (req, res) => {",
+      "comment": "供面板在\"活跃用量/全部累计\"之间切换；不传返回全量。",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 170,
+      "method": "GET",
+      "path": "/",
+      "params": [],
+      "source": "app.get('/', (req, res) => {",
+      "comment": "",
+      "fullPath": "/",
+      "group": "other"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 151,
+      "method": "GET",
+      "path": "/api/ping",
+      "params": [],
+      "source": "app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway', boot_id: app.logs.bootId }));",
+      "comment": "boot_id 供观测页检测网关重启(日志 seq 会归零重计),同样不暴露敏感信息。",
+      "fullPath": "/api/ping",
+      "group": "other"
     },
     {
       "file": "tests/fake-upstream.js",
       "line": 18,
       "method": "POST",
       "path": "/chat/completions",
-      "framework": "js-express",
-      "snippet": "app.post('/chat/completions', async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 329,
-      "method": "GET",
-      "path": "/config/gateway",
-      "framework": "js-express",
-      "snippet": "router.get('/config/gateway', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 287,
-      "method": "GET",
-      "path": "/health",
-      "framework": "js-express",
-      "snippet": "router.get('/health', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 291,
-      "method": "POST",
-      "path": "/health/reset",
-      "framework": "js-express",
-      "snippet": "router.post('/health/reset', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 308,
-      "method": "DELETE",
-      "path": "/logs",
-      "framework": "js-express",
-      "snippet": "router.delete('/logs', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 297,
-      "method": "GET",
-      "path": "/logs",
-      "framework": "js-express",
-      "snippet": "router.get('/logs', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/v1.js",
-      "line": 42,
-      "method": "POST",
-      "path": "/messages",
-      "framework": "js-express",
-      "snippet": "router.post('/messages', guard(async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/v1.js",
-      "line": 48,
-      "method": "GET",
-      "path": "/models",
-      "framework": "js-express",
-      "snippet": "router.get('/models', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 14,
-      "method": "GET",
-      "path": "/providers",
-      "framework": "js-express",
-      "snippet": "router.get('/providers', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 18,
-      "method": "POST",
-      "path": "/providers",
-      "framework": "js-express",
-      "snippet": "router.post('/providers', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 236,
-      "method": "DELETE",
-      "path": "/providers/:id",
-      "framework": "js-express",
-      "snippet": "router.delete('/providers/:id', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 37,
-      "method": "PUT",
-      "path": "/providers/:id",
-      "framework": "js-express",
-      "snippet": "router.put('/providers/:id', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 185,
-      "method": "GET",
-      "path": "/providers/:id/balance",
-      "framework": "js-express",
-      "snippet": "router.get('/providers/:id/balance', async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 59,
-      "method": "POST",
-      "path": "/providers/:id/duplicate",
-      "framework": "js-express",
-      "snippet": "router.post('/providers/:id/duplicate', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 176,
-      "method": "GET",
-      "path": "/providers/:id/key",
-      "framework": "js-express",
-      "snippet": "router.get('/providers/:id/key', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 94,
-      "method": "POST",
-      "path": "/providers/:id/models",
-      "framework": "js-express",
-      "snippet": "router.post('/providers/:id/models', async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 116,
-      "method": "POST",
-      "path": "/providers/:id/probe-free",
-      "framework": "js-express",
-      "snippet": "router.post('/providers/:id/probe-free', async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/v1.js",
-      "line": 37,
-      "method": "POST",
-      "path": "/responses",
-      "framework": "js-express",
-      "snippet": "router.post('/responses', guard(async (req, res) => {"
+      "params": [],
+      "source": "app.post('/chat/completions', async (req, res) => {",
+      "comment": "",
+      "fullPath": "/chat/completions",
+      "group": "test-mock"
     },
     {
       "file": "tests/fake-upstream.js",
       "line": 66,
       "method": "POST",
       "path": "/responses",
-      "framework": "js-express",
-      "snippet": "app.post('/responses', async (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 256,
-      "method": "GET",
-      "path": "/routes",
-      "framework": "js-express",
-      "snippet": "router.get('/routes', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 280,
-      "method": "DELETE",
-      "path": "/routes/:model",
-      "framework": "js-express",
-      "snippet": "router.delete('/routes/:model', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 260,
-      "method": "PUT",
-      "path": "/routes/:model",
-      "framework": "js-express",
-      "snippet": "router.put('/routes/:model', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 213,
-      "method": "GET",
-      "path": "/spend",
-      "framework": "js-express",
-      "snippet": "router.get('/spend', (req, res) => {"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 314,
-      "method": "POST",
-      "path": "/test",
-      "framework": "js-express",
-      "snippet": "router.post('/test', async (req, res) => {"
+      "params": [],
+      "source": "app.post('/responses', async (req, res) => {",
+      "comment": "",
+      "fullPath": "/responses",
+      "group": "test-mock"
     },
     {
       "file": "tests/fake-upstream.js",
       "line": 91,
       "method": "POST",
       "path": "/v1/messages",
-      "framework": "js-express",
-      "snippet": "app.post('/v1/messages', async (req, res) => {"
+      "params": [],
+      "source": "app.post('/v1/messages', async (req, res) => {",
+      "comment": "",
+      "fullPath": "/v1/messages",
+      "group": "test-mock"
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 123,
+      "line": 122,
+      "method": "POST",
+      "path": "/v1/messages/count_tokens",
+      "params": [],
+      "source": "app.post('/v1/messages/count_tokens', (req, res) => {",
+      "comment": "Anthropic 精确计数端点(Claude Code 会调,网关 /v1/messages/count_tokens 转发到这里)",
+      "fullPath": "/v1/messages/count_tokens",
+      "group": "test-mock"
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 129,
       "method": "GET",
       "path": "/v1/models",
-      "framework": "js-express",
-      "snippet": "app.get('/v1/models', (req, res) => {"
-    },
-    {
-      "file": "tests/gateway.test.js",
-      "line": 407,
-      "method": "GET",
-      "path": "cache-control",
-      "framework": "js-express",
-      "snippet": "assert.equal(keyRes.headers.get('cache-control'), 'no-store');"
-    },
-    {
-      "file": "server/src/upstreams/request.js",
-      "line": 67,
-      "method": "GET",
-      "path": "content-type",
-      "framework": "js-express",
-      "snippet": "const contentType = res.headers.get('content-type') || '';"
-    },
-    {
-      "file": "server/src/upstreams/request.js",
-      "line": 123,
-      "method": "GET",
-      "path": "content-type",
-      "framework": "js-express",
-      "snippet": "const errorInfo = classifyUpstream(res.status, res.headers.get('content-type') || '', bodyText);"
-    },
-    {
-      "file": "tests/gateway.test.js",
-      "line": 1553,
-      "method": "GET",
-      "path": "content-type",
-      "framework": "js-express",
-      "snippet": "assert.match(res.headers.get('content-type') || '', /text\\/event-stream/, '客户端要流式就必须回 SSE');"
-    },
-    {
-      "file": "tests/gateway.test.js",
-      "line": 1572,
-      "method": "GET",
-      "path": "content-type",
-      "framework": "js-express",
-      "snippet": "assert.match(res.headers.get('content-type') || '', /application\\/json/, '客户端要非流式就必须回 JSON');"
+      "params": [],
+      "source": "app.get('/v1/models', (req, res) => {",
+      "comment": "/v1/models，两者都落在这里。记录鉴权头供测试断言\"用了哪把 key\"。",
+      "fullPath": "/v1/models",
+      "group": "test-mock"
     }
   ],
   "symbols": [
+    {
+      "file": "scripts/docs-index/file-purposes.mjs",
+      "line": 5,
+      "name": "FILE_PURPOSE",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/file-purposes.mjs",
+      "line": 88,
+      "name": "MODULE_PURPOSE",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/route-descriptions.mjs",
+      "line": 5,
+      "name": "ROUTE_DESC",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
     {
       "file": "server/src/adapters/normalize.js",
       "line": 56,
       "name": "ensureToolName",
       "kind": "function",
       "params": "name",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -308,7 +570,7 @@
       "name": "ensureToolNameDelta",
       "kind": "function",
       "params": "name",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -316,7 +578,7 @@
       "name": "collectExtra",
       "kind": "function",
       "params": "body, kind",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -324,7 +586,7 @@
       "name": "applyExtra",
       "kind": "function",
       "params": "out, c, targetKind",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -332,7 +594,7 @@
       "name": "normalizeStopValue",
       "kind": "function",
       "params": "targetKey, value",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -340,7 +602,7 @@
       "name": "extractCacheControl",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -348,7 +610,7 @@
       "name": "applyCacheControl",
       "kind": "function",
       "params": "blocks, cacheControl",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -356,7 +618,7 @@
       "name": "textContentWithCache",
       "kind": "function",
       "params": "text, cacheControl",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -364,7 +626,7 @@
       "name": "chatRequestToCanonical",
       "kind": "function",
       "params": "body",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -372,7 +634,7 @@
       "name": "canonicalToChatRequest",
       "kind": "function",
       "params": "c",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -380,7 +642,7 @@
       "name": "responsesRequestToCanonical",
       "kind": "function",
       "params": "body",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -388,7 +650,7 @@
       "name": "canonicalToResponsesRequest",
       "kind": "function",
       "params": "c",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -396,15 +658,7 @@
       "name": "messagesRequestToCanonical",
       "kind": "function",
       "params": "body",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/normalize.js",
-      "line": 361,
-      "name": "flushPending",
-      "kind": "function",
-      "params": "",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -412,287 +666,295 @@
       "name": "canonicalToMessagesRequest",
       "kind": "function",
       "params": "c",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 453,
+      "line": 457,
       "name": "chatResponseToCanonical",
       "kind": "function",
       "params": "json",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 474,
+      "line": 478,
       "name": "messagesResponseToCanonical",
       "kind": "function",
       "params": "json",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 496,
+      "line": 500,
       "name": "responsesResponseToCanonical",
       "kind": "function",
       "params": "json",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 529,
+      "line": 533,
       "name": "canonicalToChatResponse",
       "kind": "function",
       "params": "c",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 554,
+      "line": 558,
       "name": "canonicalToMessagesResponse",
       "kind": "function",
       "params": "c",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 583,
+      "line": 587,
       "name": "mapFinishReason",
       "kind": "function",
       "params": "reason, targetKind",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 590,
+      "line": 594,
       "name": "canonicalToResponsesResponse",
       "kind": "function",
       "params": "c",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/normalize.js",
-      "line": 624,
-      "name": "normalizeUsageFrom",
-      "kind": "function",
-      "params": "usage, from",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
       "line": 628,
-      "name": "usageToOpenAIShape",
+      "name": "normalizeUsageFrom",
       "kind": "function",
-      "params": "u",
-      "language": "js"
+      "params": "usage, from",
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
       "line": 632,
+      "name": "usageToOpenAIShape",
+      "kind": "function",
+      "params": "u",
+      "exported": true
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 639,
+      "name": "usageToResponsesShape",
+      "kind": "function",
+      "params": "u",
+      "exported": true
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 646,
       "name": "usageToAnthropicShape",
       "kind": "function",
       "params": "u",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 636,
+      "line": 650,
       "name": "normalizeUsage",
       "kind": "function",
       "params": "usage, from",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 660,
+      "line": 674,
       "name": "toOpenAIUsage",
       "kind": "function",
       "params": "u",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 667,
+      "line": 681,
       "name": "toAnthropicUsage",
       "kind": "function",
       "params": "u",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 690,
+      "line": 704,
       "name": "normalizeOpenAITools",
       "kind": "function",
       "params": "tools",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 705,
+      "line": 719,
       "name": "responsesToolsToCanonical",
       "kind": "function",
       "params": "tools",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/normalize.js",
-      "line": 709,
-      "name": "canonicalToResponsesTools",
-      "kind": "function",
-      "params": "tools",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
       "line": 723,
+      "name": "canonicalToResponsesTools",
+      "kind": "function",
+      "params": "tools",
+      "exported": false
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 737,
       "name": "anthropicToolsToCanonical",
       "kind": "function",
       "params": "tools",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 736,
+      "line": 750,
       "name": "canonicalToAnthropicTools",
       "kind": "function",
       "params": "tools",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 751,
+      "line": 765,
       "name": "stripToolCacheControl",
       "kind": "function",
       "params": "t",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 759,
+      "line": 773,
       "name": "canonicalToChatTools",
       "kind": "function",
       "params": "tools",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 769,
+      "line": 783,
       "name": "anthropicToolChoiceToCanonical",
       "kind": "function",
       "params": "tc",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 779,
+      "line": 793,
       "name": "canonicalToAnthropicToolChoice",
       "kind": "function",
       "params": "tc",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 788,
+      "line": 802,
       "name": "normalizeToolChoiceIn",
       "kind": "function",
       "params": "tc",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 795,
+      "line": 809,
       "name": "pushAssistantToolCall",
       "kind": "function",
       "params": "messages, toolCall",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 806,
+      "line": 820,
       "name": "flattenContent",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 831,
+      "line": 845,
       "name": "isTextBlock",
       "kind": "function",
       "params": "b",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 837,
+      "line": 851,
       "name": "blockText",
       "kind": "function",
       "params": "b",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 842,
+      "line": 856,
       "name": "normalizeContent",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 852,
+      "line": 866,
       "name": "canonicalizeBlock",
       "kind": "function",
       "params": "b",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 876,
+      "line": 890,
       "name": "imageBlockFromUrl",
       "kind": "function",
       "params": "url, detail",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/normalize.js",
-      "line": 884,
-      "name": "contentToChat",
-      "kind": "function",
-      "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
       "line": 898,
+      "name": "contentToChat",
+      "kind": "function",
+      "params": "content",
+      "exported": false
+    },
+    {
+      "file": "server/src/adapters/normalize.js",
+      "line": 912,
       "name": "contentToResponses",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 913,
+      "line": 927,
       "name": "contentToAnthropic",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 929,
+      "line": 943,
       "name": "contentToAnthropicBlocks",
       "kind": "function",
       "params": "content",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 938,
+      "line": 952,
       "name": "safeParseJSON",
       "kind": "function",
       "params": "s",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/stream.js",
@@ -700,199 +962,223 @@
       "name": "parseChatChunk",
       "kind": "function",
       "params": "dataStr",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 89,
+      "line": 100,
       "name": "parseMessagesEvent",
       "kind": "function",
       "params": "dataStr",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 135,
+      "line": 153,
       "name": "parseResponsesEvent",
       "kind": "function",
       "params": "dataStr",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 181,
+      "line": 207,
       "name": "encodeAsChatChunk",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 236,
+      "line": 281,
       "name": "encodeAsMessagesEvent",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 241,
-      "name": "ensureMessageStart",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 263,
-      "name": "ensureTextBlockOpen",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 276,
-      "name": "closeTextBlock",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 283,
-      "name": "closeOpenToolBlocks",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 389,
+      "line": 497,
       "name": "encodeAsResponsesEvent",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 393,
-      "name": "ensureCreated",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 408,
-      "name": "ensureMessageItem",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 422,
-      "name": "ensureContentPart",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 438,
-      "name": "closeMessageItem",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 464,
-      "name": "closeToolItem",
-      "kind": "function",
-      "params": "state",
-      "language": "js"
-    },
-    {
-      "file": "server/src/adapters/stream.js",
-      "line": 545,
+      "line": 739,
       "name": "newStreamContext",
       "kind": "function",
       "params": "model",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 583,
+      "line": 786,
       "name": "normalizeFinishReason",
       "kind": "function",
       "params": "reason, targetKind",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 599,
+      "line": 802,
       "name": "stashUsage",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 611,
+      "line": 814,
       "name": "resolveUsage",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 617,
+      "line": 820,
       "name": "mergeUsage",
       "kind": "function",
       "params": "delta, ctx",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/adapters/stream.js",
-      "line": 624,
+      "line": 827,
       "name": "mergeUsageValues",
       "kind": "function",
       "params": "head, tail",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/app.js",
-      "line": 16,
+      "line": 20,
       "name": "createApp",
       "kind": "function",
-      "params": "cfgOverride, { configPath = CONFIG_PATH } = {}",
-      "language": "js"
+      "params": "cfgOverride, { configPath = CONFIG_PATH, ledgerPath, cata...",
+      "exported": true
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 30,
-      "name": "loadConfig",
-      "kind": "function",
-      "params": "configPath = CONFIG_PATH",
-      "language": "js"
+      "line": 6,
+      "name": "ROOT",
+      "kind": "const",
+      "params": "",
+      "exported": true
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 54,
-      "name": "saveConfig",
+      "line": 7,
+      "name": "CONFIG_DIR",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 8,
+      "name": "CONFIG_PATH",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 35,
+      "name": "PROVIDER_TYPES",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 40,
+      "name": "DEFAULT_LOCAL_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 41,
+      "name": "DEFAULT_ADMIN_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 43,
+      "name": "isRecord",
       "kind": "function",
-      "params": "cfg, configPath = CONFIG_PATH",
-      "language": "js"
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 47,
+      "name": "validHttpUrl",
+      "kind": "function",
+      "params": "value",
+      "exported": false
     },
     {
       "file": "server/src/config/loader.js",
       "line": 60,
+      "name": "validateProviderConfig",
+      "kind": "function",
+      "params": "provider, { partial = false } = {}",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 104,
+      "name": "validateGateway",
+      "kind": "function",
+      "params": "gateway",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 148,
+      "name": "validateRoutes",
+      "kind": "function",
+      "params": "routes, providerIds",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 178,
+      "name": "loadConfig",
+      "kind": "function",
+      "params": "configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 210,
+      "name": "saveConfig",
+      "kind": "function",
+      "params": "cfg, configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 222,
+      "name": "mergeConfigInPlace",
+      "kind": "function",
+      "params": "cfg, fresh",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 244,
       "name": "maskKey",
       "kind": "function",
       "params": "key",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/classify.js",
@@ -900,7 +1186,7 @@
       "name": "classifyUpstream",
       "kind": "function",
       "params": "status, contentType, bodyText",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/classify.js",
@@ -908,231 +1194,519 @@
       "name": "classifyClientError",
       "kind": "function",
       "params": "err",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "server/src/core/concurrency.js",
+      "line": 4,
+      "name": "ConcurrencyLimiter",
+      "kind": "class",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/concurrency.js",
+      "line": 39,
+      "name": "finiteLimit",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/concurrency.js",
+      "line": 44,
+      "name": "decrement",
+      "kind": "function",
+      "params": "map, key",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/concurrency.js",
+      "line": 50,
+      "name": "concurrencyLimits",
+      "kind": "function",
+      "params": "provider, route",
+      "exported": true
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 42,
+      "line": 45,
       "name": "handleCanonicalRequest",
       "kind": "function",
-      "params": "{ app, clientKind, canonical, req, res }",
-      "language": "js"
+      "params": "{ app, clientKind, canonical, req, res, providerId }",
+      "exported": true
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 68,
-      "name": "onResClose",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/core/handler.js",
-      "line": 257,
+      "line": 361,
       "name": "usageLogFields",
       "kind": "function",
       "params": "usage",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 265,
+      "line": 369,
       "name": "encodeClientResponse",
       "kind": "function",
       "params": "clientKind, c",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 274,
+      "line": 378,
       "name": "mapStatusForClient",
       "kind": "function",
       "params": "upstreamStatus, errorInfo",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 288,
-      "name": "forwardStream",
-      "kind": "function",
-      "params": "{\n  app, clientKind, providerType, providerId, model, upstreamRes, req, res,\n  traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs,\n}",
-      "language": "js"
-    },
-    {
-      "file": "server/src/core/handler.js",
-      "line": 310,
-      "name": "armIdleTimer",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/core/handler.js",
-      "line": 447,
+      "line": 563,
       "name": "detectStreamError",
       "kind": "function",
       "params": "delta, providerType",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 460,
+      "line": 576,
       "name": "finalizeStream",
       "kind": "function",
-      "params": "res, clientKind, ctx, encode, { finishSent, doneSent, reason }",
-      "language": "js"
+      "params": "res, clientKind, ctx, encode, { finishSent, doneSent, rea...",
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 482,
+      "line": 601,
       "name": "writeEncoded",
       "kind": "function",
       "params": "res, encoded",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 504,
+      "line": 620,
+      "name": "writeChatUsageTail",
+      "kind": "function",
+      "params": "res, ctx",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 644,
       "name": "readJsonWithIdleTimeout",
       "kind": "function",
       "params": "upstreamRes, idleMs, onIdle",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 528,
+      "line": 676,
       "name": "aggregateStreamToCanonical",
       "kind": "function",
-      "params": "{ providerType, upstreamRes, clientGone, idleMs, upstreamAbort }",
-      "language": "js"
+      "params": "{ providerType, upstreamRes, clientGone, idleMs, upstream...",
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 538,
-      "name": "armIdle",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/core/handler.js",
-      "line": 589,
+      "line": 772,
       "name": "writeSyntheticStream",
       "kind": "function",
       "params": "{ clientKind, model, canonicalResponse: c, res }",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 632,
+      "line": 816,
       "name": "usageToUpstreamShape",
       "kind": "function",
       "params": "u",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/health.js",
       "line": 2,
       "name": "HealthStore",
       "kind": "class",
-      "params": "HealthStore",
-      "language": "js"
+      "params": "",
+      "exported": true
     },
     {
       "file": "server/src/core/logger.js",
-      "line": 4,
+      "line": 6,
       "name": "LogRing",
       "kind": "class",
-      "params": "LogRing",
-      "language": "js"
+      "params": "",
+      "exported": true
     },
     {
       "file": "server/src/core/logger.js",
-      "line": 53,
+      "line": 135,
+      "name": "escapeRegExp",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/logger.js",
+      "line": 141,
+      "name": "sanitizeEntry",
+      "kind": "function",
+      "params": "value, key = ''",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/logger.js",
+      "line": 165,
       "name": "redactSecrets",
       "kind": "function",
       "params": "text",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/logger.js",
-      "line": 61,
+      "line": 173,
       "name": "summarizeBody",
       "kind": "function",
       "params": "body, max = 800",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/logger.js",
-      "line": 69,
+      "line": 181,
       "name": "safeStringify",
       "kind": "function",
       "params": "obj",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 27,
+      "line": 33,
       "name": "isPortListening",
       "kind": "function",
       "params": "port, timeoutMs = 1500",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 37,
+      "line": 43,
       "name": "mgwPingOk",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 57,
+      "line": 70,
       "name": "scheduleRespawn",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 75,
+      "line": 89,
       "name": "spawnFirstAvailablePython",
       "kind": "function",
       "params": "logFd",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 96,
+      "line": 111,
       "name": "waitPortReady",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/mgw-proxy.js",
-      "line": 110,
+      "line": 126,
       "name": "ensureMgwProxy",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "server/src/core/mgw-proxy.js",
+      "line": 180,
+      "name": "stopMgwProxy",
+      "kind": "function",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/mgw-proxy.js",
+      "line": 192,
+      "name": "getMgwProxyPid",
+      "kind": "function",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 10,
+      "name": "DEFAULT_CATALOG_PATH",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 20,
+      "name": "safeError",
+      "kind": "function",
+      "params": "out",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 26,
+      "name": "safeFixedError",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 33,
+      "name": "cleanModelIds",
+      "kind": "function",
+      "params": "models",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 41,
+      "name": "safeSource",
+      "kind": "function",
+      "params": "source",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 47,
+      "name": "safeEntry",
+      "kind": "function",
+      "params": "entry",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 63,
+      "name": "safeEvent",
+      "kind": "function",
+      "params": "event",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 83,
+      "name": "loadCatalogDocument",
+      "kind": "function",
+      "params": "catalogPath",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 101,
+      "name": "loadCatalog",
+      "kind": "function",
+      "params": "catalogPath = DEFAULT_CATALOG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 105,
+      "name": "saveCatalog",
+      "kind": "function",
+      "params": "entries, catalogPath = DEFAULT_CATALOG_PATH, { events = [...",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 114,
+      "name": "createModelCatalog",
+      "kind": "function",
+      "params": "catalogPath = DEFAULT_CATALOG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 197,
+      "name": "mapWithConcurrency",
+      "kind": "function",
+      "params": "items, concurrency, worker",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 211,
+      "name": "scanProviders",
+      "kind": "function",
+      "params": "providers, { fetcher = fetchProviderModels, concurrency =...",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 230,
+      "name": "catalogView",
+      "kind": "function",
+      "params": "entries",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "line": 247,
+      "name": "sidecarStatus",
+      "kind": "function",
+      "params": "providers",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/modelCatalogScheduler.js",
+      "line": 10,
+      "name": "readGatewayConfig",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/modelCatalogScheduler.js",
+      "line": 15,
+      "name": "normalizeConfig",
+      "kind": "function",
+      "params": "value",
+      "exported": false
     },
     {
       "file": "server/src/core/router.js",
-      "line": 2,
+      "line": 6,
+      "name": "routingOptions",
+      "kind": "function",
+      "params": "cfg = {}",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 17,
+      "name": "routeEntries",
+      "kind": "function",
+      "params": "cfg, model",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 34,
+      "name": "safeNumber",
+      "kind": "function",
+      "params": "value, fallback = null",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 39,
+      "name": "attemptsOf",
+      "kind": "function",
+      "params": "stats",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 43,
+      "name": "configuredCost",
+      "kind": "function",
+      "params": "candidate",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 56,
+      "name": "costOf",
+      "kind": "function",
+      "params": "candidate, stats",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 62,
+      "name": "scoreParts",
+      "kind": "function",
+      "params": "candidate, health, model, available = true",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 76,
+      "name": "normalized",
+      "kind": "function",
+      "params": "value, values, fallback = 0.5",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 84,
+      "name": "profileWeights",
+      "kind": "function",
+      "params": "profile",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 93,
+      "name": "reasonFor",
+      "kind": "function",
+      "params": "profile, parts, { exploration = false, coldStart = false ...",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 104,
+      "name": "decorate",
+      "kind": "function",
+      "params": "entries, health, model, options, availableIds",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 151,
       "name": "pickCandidates",
       "kind": "function",
-      "params": "cfg, health, model, now = Date.now(",
-      "language": "js"
+      "params": "cfg, health, model, now",
+      "exported": true
     },
     {
       "file": "server/src/core/router.js",
-      "line": 45,
+      "line": 175,
+      "name": "previewRoute",
+      "kind": "function",
+      "params": "cfg, health, model, now",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 221,
+      "name": "routePreview",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 222,
+      "name": "previewCandidates",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 224,
       "name": "upstreamRequestPath",
       "kind": "function",
       "params": "provider",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/sse.js",
@@ -1140,7 +1714,7 @@
       "name": "indexOfEventBoundary",
       "kind": "function",
       "params": "buf",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/sse.js",
@@ -1148,7 +1722,7 @@
       "name": "extractData",
       "kind": "function",
       "params": "rawEvent",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/core/sse.js",
@@ -1156,7 +1730,7 @@
       "name": "sseFrame",
       "kind": "function",
       "params": "dataStr",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/core/sse.js",
@@ -1164,143 +1738,391 @@
       "name": "sseDone",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "server/src/core/usageLedger.js",
+      "line": 17,
+      "name": "classifyAgent",
+      "kind": "function",
+      "params": "userAgent",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/usageLedger.js",
+      "line": 32,
+      "name": "UsageLedger",
+      "kind": "class",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/index.js",
+      "line": 20,
+      "name": "usesManagedMgwProxy",
+      "kind": "function",
+      "params": "provider",
+      "exported": false
+    },
+    {
+      "file": "server/src/index.js",
+      "line": 58,
+      "name": "writeRuntime",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "server/src/index.js",
+      "line": 86,
+      "name": "shutdown",
+      "kind": "function",
+      "params": "signal",
+      "exported": false
     },
     {
       "file": "server/src/middleware/auth.js",
-      "line": 4,
+      "line": 14,
+      "name": "timingSafeEqualStr",
+      "kind": "function",
+      "params": "a, b",
+      "exported": false
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 24,
+      "name": "isLoopbackHost",
+      "kind": "function",
+      "params": "host",
+      "exported": true
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 30,
+      "name": "gatewayExposureError",
+      "kind": "function",
+      "params": "gateway",
+      "exported": true
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 45,
+      "name": "providedCredential",
+      "kind": "function",
+      "params": "req",
+      "exported": false
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 56,
+      "name": "authMiddleware",
+      "kind": "function",
+      "params": "cfg, resolvePolicy",
+      "exported": false
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 75,
       "name": "localAuth",
       "kind": "function",
       "params": "cfg",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "server/src/middleware/auth.js",
+      "line": 115,
+      "name": "adminAuth",
+      "kind": "function",
+      "params": "cfg",
+      "exported": true
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 10,
+      "line": 28,
       "name": "createAdminRouter",
       "kind": "function",
       "params": "app",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 134,
-      "name": "probeOne",
-      "kind": "function",
-      "params": "model",
-      "language": "js"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 340,
-      "name": "validateProviderPatch",
-      "kind": "function",
-      "params": "patch",
-      "language": "js"
-    },
-    {
-      "file": "server/src/routes/admin.js",
-      "line": 373,
+      "line": 589,
       "name": "maskProvider",
       "kind": "function",
       "params": "p",
-      "language": "js"
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 607,
+      "name": "redactedConfig",
+      "kind": "function",
+      "params": "cfg",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 649,
+      "name": "maskProviderHeaders",
+      "kind": "function",
+      "params": "headers",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 654,
+      "name": "restoreMaskedHeaders",
+      "kind": "function",
+      "params": "incoming, existing = {}",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 668,
+      "name": "apiKeyFingerprint",
+      "kind": "function",
+      "params": "key",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/catalog.js",
+      "line": 7,
+      "name": "createCatalogRouter",
+      "kind": "function",
+      "params": "app",
+      "exported": true
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 9,
+      "line": 12,
+      "name": "estimateTokens",
+      "kind": "function",
+      "params": "body",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 35,
+      "name": "validateRequestEnvelope",
+      "kind": "function",
+      "params": "body, { messages = false } = {}",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 51,
+      "name": "rejectInvalidEnvelope",
+      "kind": "function",
+      "params": "res, message",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 55,
       "name": "createV1Router",
       "kind": "function",
       "params": "app",
-      "language": "js"
+      "exported": true
     },
     {
-      "file": "server/src/routes/v1.js",
-      "line": 15,
-      "name": "guard",
+      "file": "server/src/security/secrets.js",
+      "line": 10,
+      "name": "SecretResolutionError",
+      "kind": "class",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 20,
+      "name": "envReferenceName",
       "kind": "function",
-      "params": "handler",
-      "language": "js"
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 25,
+      "name": "isEnvReference",
+      "kind": "function",
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 33,
+      "name": "resolveSecret",
+      "kind": "function",
+      "params": "value, { field = 'secret', env = process.env } = {}",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 44,
+      "name": "describeSecret",
+      "kind": "function",
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 50,
+      "name": "redactSecretValue",
+      "kind": "function",
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "line": 55,
+      "name": "resolveProviderSecrets",
+      "kind": "function",
+      "params": "provider",
+      "exported": true
     },
     {
       "file": "server/src/upstreams/balance.js",
-      "line": 15,
+      "line": 17,
       "name": "fetchJson",
       "kind": "function",
       "params": "url, provider, { method = 'GET' } = {}",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/upstreams/balance.js",
-      "line": 39,
+      "line": 47,
       "name": "fetchOpenAIBilling",
       "kind": "function",
       "params": "base, provider",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/upstreams/balance.js",
-      "line": 71,
+      "line": 79,
       "name": "fetchCredits",
       "kind": "function",
       "params": "base, provider",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "server/src/upstreams/balance.js",
-      "line": 91,
+      "line": 93,
+      "name": "secretAwareFailure",
+      "kind": "function",
+      "params": "result, fallbackMessage",
+      "exported": false
+    },
+    {
+      "file": "server/src/upstreams/balance.js",
+      "line": 111,
       "name": "fetchProviderBalance",
       "kind": "function",
       "params": "provider",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/upstreams/request.js",
-      "line": 7,
+      "line": 11,
+      "name": "positiveTimeout",
+      "kind": "function",
+      "params": "value, fallback",
+      "exported": false
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 16,
+      "name": "bodyReadErrorInfo",
+      "kind": "function",
+      "params": "err",
+      "exported": false
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 26,
+      "name": "bodyReadMessage",
+      "kind": "function",
+      "params": "err",
+      "exported": false
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 35,
+      "name": "readResponseTextBounded",
+      "kind": "function",
+      "params": "response, { timeoutMs, maxBytes, abort }",
+      "exported": false
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 79,
       "name": "buildAuthHeaders",
       "kind": "function",
       "params": "provider",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/upstreams/request.js",
-      "line": 29,
+      "line": 104,
       "name": "callProvider",
       "kind": "function",
       "params": "provider, upstreamBody, { signal } = {}",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/upstreams/request.js",
-      "line": 37,
-      "name": "onExternalAbort",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/upstreams/request.js",
-      "line": 45,
-      "name": "cleanupSignal",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "server/src/upstreams/request.js",
-      "line": 95,
+      "line": 204,
       "name": "modelsRequestPath",
       "kind": "function",
       "params": "provider",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "server/src/upstreams/request.js",
-      "line": 103,
+      "line": 213,
+      "name": "countTokensUpstream",
+      "kind": "function",
+      "params": "provider, body",
+      "exported": true
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "line": 240,
       "name": "fetchProviderModels",
       "kind": "function",
       "params": "provider",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "tests/adaptive-observability.test.js",
+      "line": 12,
+      "name": "temp",
+      "kind": "function",
+      "params": "name",
+      "exported": false
+    },
+    {
+      "file": "tests/e2e/start-app.mjs",
+      "line": 7,
+      "name": "listen",
+      "kind": "function",
+      "params": "server, port = 0",
+      "exported": false
+    },
+    {
+      "file": "tests/e2e/start-app.mjs",
+      "line": 14,
+      "name": "startE2EApp",
+      "kind": "function",
+      "params": "gatewayPort = 0",
+      "exported": true
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 8,
+      "name": "lastReceivedRequests",
+      "kind": "const",
+      "params": "",
+      "exported": true
     },
     {
       "file": "tests/fake-upstream.js",
@@ -1308,591 +2130,687 @@
       "name": "startFakeUpstream",
       "kind": "function",
       "params": "port",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 14,
-      "name": "behaviorFor",
-      "kind": "function",
-      "params": "req",
-      "language": "js"
-    },
-    {
-      "file": "tests/fake-upstream.js",
-      "line": 136,
+      "line": 142,
       "name": "maybeFail",
       "kind": "function",
       "params": "res, behavior, model",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 188,
+      "line": 201,
       "name": "lastUserText",
       "kind": "function",
       "params": "messages",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 195,
+      "line": 208,
       "name": "streamChat",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
-    },
-    {
-      "file": "tests/fake-upstream.js",
-      "line": 214,
-      "name": "streamChatCJK",
-      "kind": "function",
-      "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
       "line": 229,
+      "name": "streamChatCJK",
+      "kind": "function",
+      "params": "res, body",
+      "exported": false
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 244,
       "name": "streamChatUsageTail",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 256,
+      "line": 271,
       "name": "streamChatError",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 264,
+      "line": 279,
       "name": "streamResponses",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 277,
+      "line": 294,
       "name": "streamMessages",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 312,
+      "line": 331,
       "name": "behaviorHeader",
       "kind": "function",
       "params": "body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 318,
+      "line": 336,
+      "name": "streamChatReasoning",
+      "kind": "function",
+      "params": "res, body",
+      "exported": false
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 354,
       "name": "streamChatToolCall",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 350,
+      "line": 385,
+      "name": "streamMessagesThinking",
+      "kind": "function",
+      "params": "res, body",
+      "exported": false
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 413,
       "name": "streamMessagesToolCall",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 376,
+      "line": 438,
+      "name": "streamResponsesReasoning",
+      "kind": "function",
+      "params": "res, body",
+      "exported": false
+    },
+    {
+      "file": "tests/fake-upstream.js",
+      "line": 464,
       "name": "streamResponsesToolCall",
       "kind": "function",
       "params": "res, body",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/fake-upstream.js",
-      "line": 397,
+      "line": 485,
       "name": "writeSSEChunks",
       "kind": "function",
       "params": "res, parts, encodeText, encodeFinish, doneMarker",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/gateway.test.js",
-      "line": 204,
+      "line": 237,
       "name": "authHeaders",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/gateway.test.js",
-      "line": 859,
+      "line": 417,
+      "name": "rawRequest",
+      "kind": "function",
+      "params": "hostHeader, requestPath = '/api/ping'",
+      "exported": false
+    },
+    {
+      "file": "tests/gateway.test.js",
+      "line": 1149,
       "name": "parseSSEEvents",
       "kind": "function",
       "params": "rawText",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "tests/gateway.test.js",
-      "line": 872,
+      "line": 1162,
       "name": "parseSSEFrames",
       "kind": "function",
       "params": "rawText",
-      "language": "js"
+      "exported": false
     },
     {
-      "file": "tests/gateway.test.js",
-      "line": 1294,
-      "name": "ask",
+      "file": "tests/mgw-proxy-security.test.js",
+      "line": 14,
+      "name": "findPython",
       "kind": "function",
-      "params": "text",
-      "language": "js"
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/mgw-proxy-security.test.js",
+      "line": 25,
+      "name": "reservePort",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/mgw-proxy-security.test.js",
+      "line": 36,
+      "name": "waitForSidecar",
+      "kind": "function",
+      "params": "port",
+      "exported": false
+    },
+    {
+      "file": "tests/model-catalog-automation.test.js",
+      "line": 10,
+      "name": "tempPath",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/model-catalog.test.js",
+      "line": 9,
+      "name": "tempDir",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/observability-regressions.test.js",
+      "line": 9,
+      "name": "tempFile",
+      "kind": "function",
+      "params": "name",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 11,
+      "name": "listen",
+      "kind": "function",
+      "params": "server",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 17,
+      "name": "close",
+      "kind": "function",
+      "params": "server",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 21,
+      "name": "startGateway",
+      "kind": "function",
+      "params": "upstreamHandler, routes",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 57,
+      "name": "responseHeaders",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 61,
+      "name": "writeSse",
+      "kind": "function",
+      "params": "res, value",
+      "exported": false
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "line": 65,
+      "name": "requestChat",
+      "kind": "function",
+      "params": "url, model",
+      "exported": false
+    },
+    {
+      "file": "tests/routing-settings.test.js",
+      "line": 9,
+      "name": "tempDir",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/routing-v2.test.js",
+      "line": 15,
+      "name": "cfg",
+      "kind": "function",
+      "params": "profile, extra = {}",
+      "exported": false
+    },
+    {
+      "file": "tests/security-config-regressions.test.js",
+      "line": 14,
+      "name": "baseConfig",
+      "kind": "function",
+      "params": "overrides = {}",
+      "exported": false
+    },
+    {
+      "file": "tests/security-config-regressions.test.js",
+      "line": 33,
+      "name": "withGateway",
+      "kind": "function",
+      "params": "cfg, fn",
+      "exported": false
+    },
+    {
+      "file": "tests/security-config-regressions.test.js",
+      "line": 49,
+      "name": "bearer",
+      "kind": "function",
+      "params": "key",
+      "exported": false
+    },
+    {
+      "file": "tests/tokenUsage.test.js",
+      "line": 6,
+      "name": "ok",
+      "kind": "function",
+      "params": "over = {}",
+      "exported": false
+    },
+    {
+      "file": "tests/upstream-resilience.test.js",
+      "line": 6,
+      "name": "withServer",
+      "kind": "function",
+      "params": "handler, fn",
+      "exported": false
+    },
+    {
+      "file": "tests/usageLedger.test.js",
+      "line": 10,
+      "name": "tmpLedgerPath",
+      "kind": "function",
+      "params": "name",
+      "exported": false
     },
     {
       "file": "ui/src/App.jsx",
-      "line": 18,
+      "line": 22,
       "name": "pageFromHash",
       "kind": "function",
       "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/App.jsx",
-      "line": 23,
-      "name": "App",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/App.jsx",
-      "line": 33,
-      "name": "onHash",
-      "kind": "function",
-      "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "ui/src/api.js",
-      "line": 4,
-      "name": "getLocalKey",
+      "line": 6,
+      "name": "getAdminKey",
       "kind": "function",
       "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/api.js",
-      "line": 8,
-      "name": "setLocalKey",
-      "kind": "function",
-      "params": "key",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "ui/src/api.js",
       "line": 12,
+      "name": "setAdminKey",
+      "kind": "function",
+      "params": "key",
+      "exported": true
+    },
+    {
+      "file": "ui/src/api.js",
+      "line": 19,
       "name": "request",
       "kind": "function",
       "params": "path, options = {}",
-      "language": "js"
+      "exported": false
     },
     {
-      "file": "ui/src/components/CopyButton.jsx",
-      "line": 6,
-      "name": "CopyButton",
-      "kind": "function",
-      "params": "{ text, disabled, title = '复制' }",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/components/CopyButton.jsx",
-      "line": 9,
-      "name": "handleCopy",
-      "kind": "function",
-      "params": "e",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 8,
-      "name": "FreeRadarPage",
-      "kind": "function",
+      "file": "ui/src/api.js",
+      "line": 60,
+      "name": "api",
+      "kind": "const",
       "params": "",
-      "language": "js"
+      "exported": true
     },
     {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 32,
-      "name": "markRouted",
-      "kind": "function",
-      "params": "target, modelIds",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 40,
-      "name": "refreshRoutedFlags",
-      "kind": "function",
-      "params": "target, modelIds",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 47,
-      "name": "scan",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 65,
-      "name": "routeModel",
-      "kind": "function",
-      "params": "model, providerId",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 73,
-      "name": "addOne",
+      "file": "ui/src/nav.js",
+      "line": 4,
+      "name": "goTest",
       "kind": "function",
       "params": "model",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 81,
-      "name": "addAllFree",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/FreeRadarPage.jsx",
-      "line": 95,
-      "name": "isRouted",
-      "kind": "function",
-      "params": "m",
-      "language": "js"
+      "exported": true
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 11,
+      "line": 15,
       "name": "SpendCard",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 14,
-      "name": "load",
+      "line": 58,
+      "name": "UsageWindowSwitch",
+      "kind": "function",
+      "params": "{ windowDays, onChange }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/ObservePage.jsx",
+      "line": 88,
+      "name": "TokenUsageCard",
       "kind": "function",
       "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 52,
-      "name": "ObservePage",
+      "line": 267,
+      "name": "collapseSuccessfulLogs",
       "kind": "function",
-      "params": "",
-      "language": "js"
+      "params": "items",
+      "exported": false
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 105,
-      "name": "reset",
+      "line": 290,
+      "name": "logsOfRun",
       "kind": "function",
-      "params": "provider_id, model",
-      "language": "js"
+      "params": "items, run",
+      "exported": false
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 113,
-      "name": "clear",
+      "line": 299,
+      "name": "LogEntry",
       "kind": "function",
-      "params": "",
-      "language": "js"
+      "params": "{ log, expanded, onToggle }",
+      "exported": false
     },
     {
-      "file": "ui/src/pages/ObservePage.jsx",
-      "line": 124,
-      "name": "statusBadge",
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 181,
+      "name": "trustLabel",
       "kind": "function",
-      "params": "status",
-      "language": "js"
+      "params": "item",
+      "exported": false
     },
     {
-      "file": "ui/src/pages/ObservePage.jsx",
-      "line": 131,
-      "name": "cooldownLeft",
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 188,
+      "name": "eventLabel",
       "kind": "function",
-      "params": "e",
-      "language": "js"
+      "params": "event",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 192,
+      "name": "formatMilliseconds",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 196,
+      "name": "formatCost",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 200,
+      "name": "compareCandidates",
+      "kind": "function",
+      "params": "a, b",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 207,
+      "name": "Stat",
+      "kind": "function",
+      "params": "{ label, value, hint, tone }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 211,
+      "name": "ModelGroup",
+      "kind": "function",
+      "params": "{ title, models, tone }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "line": 215,
+      "name": "formatBytes",
+      "kind": "function",
+      "params": "value",
+      "exported": false
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 14,
+      "line": 13,
+      "name": "isHttpUrl",
+      "kind": "function",
+      "params": "s",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 29,
       "name": "formatBalance",
       "kind": "function",
       "params": "data",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 26,
+      "line": 41,
       "name": "BalanceDetail",
       "kind": "function",
       "params": "{ state }",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 33,
-      "name": "ProvidersPage",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 46,
-      "name": "fetchBalance",
-      "kind": "function",
-      "params": "id",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 56,
-      "name": "copyProviderKey",
-      "kind": "function",
-      "params": "id",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 81,
-      "name": "reload",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 93,
-      "name": "startEdit",
-      "kind": "function",
-      "params": "p",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 101,
-      "name": "cancelEdit",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 106,
-      "name": "submit",
-      "kind": "function",
-      "params": "e",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 125,
-      "name": "remove",
-      "kind": "function",
-      "params": "id",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 135,
-      "name": "toggleEnabled",
-      "kind": "function",
-      "params": "p",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 144,
-      "name": "startDuplicate",
-      "kind": "function",
-      "params": "p",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 150,
-      "name": "cancelDuplicate",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 155,
-      "name": "handleProviderAction",
-      "kind": "function",
-      "params": "action, provider, event",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 164,
-      "name": "submitDuplicate",
-      "kind": "function",
-      "params": "e",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 185,
-      "name": "toggleGrouped",
-      "kind": "function",
-      "params": "",
-      "language": "js"
+      "exported": false
     },
     {
       "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 9,
-      "name": "RoutesPage",
+      "line": 12,
+      "name": "providerSignature",
       "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 28,
-      "name": "reload",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 41,
-      "name": "toggleExpanded",
-      "kind": "function",
-      "params": "model",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 50,
-      "name": "addModel",
-      "kind": "function",
-      "params": "e",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 65,
-      "name": "removeModel",
-      "kind": "function",
-      "params": "model, e",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 76,
-      "name": "addProviderToModel",
-      "kind": "function",
-      "params": "model, providerId",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 89,
-      "name": "removeProviderFromModel",
-      "kind": "function",
-      "params": "model, providerId",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 99,
-      "name": "move",
-      "kind": "function",
-      "params": "model, index, dir",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 113,
-      "name": "toggleRouteEnabled",
-      "kind": "function",
-      "params": "model, providerId",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 125,
-      "name": "provider",
-      "kind": "function",
-      "params": "id",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 130,
-      "name": "startScan",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 165,
-      "name": "attachMissing",
-      "kind": "function",
-      "params": "model, missing",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 181,
-      "name": "registerModel",
-      "kind": "function",
-      "params": "model, supporters",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/pages/RoutesPage.jsx",
-      "line": 194,
-      "name": "healthInfo",
-      "kind": "function",
-      "params": "model, providerId",
-      "language": "js"
+      "params": "items",
+      "exported": false
     },
     {
       "file": "ui/src/pages/TestConsolePage.jsx",
       "line": 4,
-      "name": "TestConsolePage",
+      "name": "uniqueRouteEntries",
       "kind": "function",
-      "params": "",
-      "language": "js"
+      "params": "routes, model",
+      "exported": false
     },
     {
       "file": "ui/src/pages/TestConsolePage.jsx",
-      "line": 22,
-      "name": "run",
+      "line": 16,
+      "name": "resultText",
       "kind": "function",
+      "params": "item",
+      "exported": false
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 4,
+      "name": "PROVIDER_TYPES",
+      "kind": "const",
       "params": "",
-      "language": "js"
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 8,
+      "name": "TYPE_SUFFIX",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 14,
+      "name": "idForType",
+      "kind": "function",
+      "params": "baseId, type",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 19,
+      "name": "stripTypeSuffix",
+      "kind": "function",
+      "params": "id",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 27,
+      "name": "plannedCreates",
+      "kind": "function",
+      "params": "baseId, selectedTypes",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 36,
+      "name": "normalizeBaseUrl",
+      "kind": "function",
+      "params": "baseUrl",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 49,
+      "name": "siteKeyOf",
+      "kind": "function",
+      "params": "p",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 55,
+      "name": "credentialKeyOf",
+      "kind": "function",
+      "params": "p",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 59,
+      "name": "credentialLabelOf",
+      "kind": "function",
+      "params": "p",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 68,
+      "name": "sortMembers",
+      "kind": "function",
+      "params": "members",
+      "exported": false
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 76,
+      "name": "groupCredentials",
+      "kind": "function",
+      "params": "members",
+      "exported": false
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 97,
+      "name": "groupProviders",
+      "kind": "function",
+      "params": "providers",
+      "exported": true
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "line": 117,
+      "name": "missingTypes",
+      "kind": "function",
+      "params": "group",
+      "exported": true
+    },
+    {
+      "file": "ui/src/toast.jsx",
+      "line": 14,
+      "name": "dismiss",
+      "kind": "function",
+      "params": "id",
+      "exported": false
+    },
+    {
+      "file": "ui/src/toast.jsx",
+      "line": 18,
+      "name": "toast",
+      "kind": "function",
+      "params": "message, kind = 'ok', { action = null, duration = 5000 } ...",
+      "exported": true
+    },
+    {
+      "file": "ui/src/tokenUsage.js",
+      "line": 5,
+      "name": "num",
+      "kind": "function",
+      "params": "v",
+      "exported": false
+    },
+    {
+      "file": "ui/src/tokenUsage.js",
+      "line": 12,
+      "name": "aggregateTokenUsage",
+      "kind": "function",
+      "params": "logs",
+      "exported": true
+    },
+    {
+      "file": "ui/src/tokenUsage.js",
+      "line": 64,
+      "name": "formatTokens",
+      "kind": "function",
+      "params": "n",
+      "exported": true
+    },
+    {
+      "file": "ui/src/tokenUsage.js",
+      "line": 72,
+      "name": "formatHitRate",
+      "kind": "function",
+      "params": "rate",
+      "exported": true
     },
     {
       "file": "ui/src/useVisiblePolling.js",
@@ -1900,64 +2818,49 @@
       "name": "useVisiblePolling",
       "kind": "function",
       "params": "fn, intervalMs, deps = []",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/useVisiblePolling.js",
-      "line": 8,
-      "name": "tick",
-      "kind": "function",
-      "params": "",
-      "language": "js"
-    },
-    {
-      "file": "ui/src/useVisiblePolling.js",
-      "line": 10,
-      "name": "onVis",
-      "kind": "function",
-      "params": "",
-      "language": "js"
+      "exported": true
     }
   ],
   "imports": [
     {
-      "file": "server/src/app.js",
-      "language": "js",
-      "imports": [
-        "./config/loader.js",
-        "./core/health.js",
-        "./core/logger.js",
-        "./middleware/auth.js",
-        "./routes/admin.js",
-        "./routes/v1.js",
-        "express",
-        "node:fs",
-        "node:path"
-      ]
+      "file": "scripts/docs-index/file-purposes.mjs",
+      "imports": []
     },
     {
-      "file": "server/src/index.js",
-      "language": "js",
-      "imports": [
-        "./app.js",
-        "./core/mgw-proxy.js"
-      ]
+      "file": "scripts/docs-index/route-descriptions.mjs",
+      "imports": []
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "language": "js",
       "imports": []
     },
     {
       "file": "server/src/adapters/stream.js",
-      "language": "js",
       "imports": [
         "node:crypto"
       ]
     },
     {
+      "file": "server/src/app.js",
+      "imports": [
+        "express",
+        "node:path",
+        "node:fs",
+        "node:net",
+        "./config/loader.js",
+        "./core/health.js",
+        "./core/logger.js",
+        "./core/usageLedger.js",
+        "./routes/v1.js",
+        "./routes/admin.js",
+        "./routes/catalog.js",
+        "./core/modelCatalog.js",
+        "./core/modelCatalogScheduler.js",
+        "./middleware/auth.js"
+      ]
+    },
+    {
       "file": "server/src/config/loader.js",
-      "language": "js",
       "imports": [
         "node:fs",
         "node:path",
@@ -1966,222 +2869,461 @@
     },
     {
       "file": "server/src/core/classify.js",
-      "language": "js",
+      "imports": []
+    },
+    {
+      "file": "server/src/core/concurrency.js",
       "imports": []
     },
     {
       "file": "server/src/core/handler.js",
-      "language": "js",
       "imports": [
-        "../upstreams/request.js",
-        "./logger.js",
+        "node:crypto",
         "./router.js",
+        "../upstreams/request.js",
         "./sse.js",
-        "node:crypto"
+        "./usageLedger.js",
+        "./concurrency.js"
       ]
     },
     {
       "file": "server/src/core/health.js",
-      "language": "js",
       "imports": []
     },
     {
       "file": "server/src/core/logger.js",
-      "language": "js",
       "imports": [
-        "node:crypto"
-      ]
-    },
-    {
-      "file": "server/src/core/mgw-proxy.js",
-      "language": "js",
-      "imports": [
-        "../config/loader.js",
-        "node:child_process",
+        "node:crypto",
         "node:fs",
-        "node:net",
         "node:path"
       ]
     },
     {
+      "file": "server/src/core/mgw-proxy.js",
+      "imports": [
+        "node:child_process",
+        "node:crypto",
+        "node:fs",
+        "node:net",
+        "node:path",
+        "../config/loader.js"
+      ]
+    },
+    {
+      "file": "server/src/core/modelCatalog.js",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:net",
+        "../config/loader.js",
+        "../upstreams/request.js"
+      ]
+    },
+    {
+      "file": "server/src/core/modelCatalogScheduler.js",
+      "imports": [
+        "./modelCatalog.js"
+      ]
+    },
+    {
       "file": "server/src/core/router.js",
-      "language": "js",
       "imports": []
     },
     {
       "file": "server/src/core/sse.js",
-      "language": "js",
       "imports": []
+    },
+    {
+      "file": "server/src/core/usageLedger.js",
+      "imports": [
+        "node:fs",
+        "node:path"
+      ]
+    },
+    {
+      "file": "server/src/index.js",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "./app.js",
+        "./core/mgw-proxy.js",
+        "./config/loader.js",
+        "./middleware/auth.js"
+      ]
     },
     {
       "file": "server/src/middleware/auth.js",
-      "language": "js",
-      "imports": []
+      "imports": [
+        "node:crypto",
+        "../config/loader.js",
+        "../security/secrets.js"
+      ]
     },
     {
       "file": "server/src/routes/admin.js",
-      "language": "js",
       "imports": [
-        "../config/loader.js",
+        "node:crypto",
+        "express",
         "../core/handler.js",
-        "../upstreams/balance.js",
         "../upstreams/request.js",
-        "express"
+        "../upstreams/balance.js"
       ]
     },
     {
-      "file": "server/src/routes/v1.js",
-      "language": "js",
+      "file": "server/src/routes/catalog.js",
       "imports": [
-        "../core/handler.js",
-        "express"
-      ]
-    },
-    {
-      "file": "server/src/upstreams/balance.js",
-      "language": "js",
-      "imports": []
-    },
-    {
-      "file": "server/src/upstreams/request.js",
-      "language": "js",
-      "imports": [
-        "../core/classify.js",
+        "express",
+        "../core/modelCatalog.js",
         "../core/router.js"
       ]
     },
     {
+      "file": "server/src/routes/v1.js",
+      "imports": [
+        "express",
+        "../core/handler.js",
+        "../upstreams/request.js"
+      ]
+    },
+    {
+      "file": "server/src/security/secrets.js",
+      "imports": []
+    },
+    {
+      "file": "server/src/upstreams/balance.js",
+      "imports": [
+        "../security/secrets.js"
+      ]
+    },
+    {
+      "file": "server/src/upstreams/request.js",
+      "imports": [
+        "../core/router.js",
+        "../core/classify.js",
+        "../security/secrets.js"
+      ]
+    },
+    {
+      "file": "tests/adaptive-observability.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/usageLedger.js",
+        "../server/src/core/logger.js",
+        "../server/src/core/health.js",
+        "../server/src/core/concurrency.js",
+        "../server/src/core/router.js"
+      ]
+    },
+    {
+      "file": "tests/e2e/management-flow.spec.js",
+      "imports": [
+        "@playwright/test",
+        "./start-app.mjs"
+      ]
+    },
+    {
+      "file": "tests/e2e/start-app.mjs",
+      "imports": [
+        "node:fs",
+        "node:http",
+        "node:os",
+        "node:path",
+        "../../server/src/app.js"
+      ]
+    },
+    {
       "file": "tests/fake-upstream.js",
-      "language": "js",
       "imports": [
         "express"
       ]
     },
     {
       "file": "tests/gateway.test.js",
-      "language": "js",
       "imports": [
-        "../server/src/app.js",
-        "./fake-upstream.js",
-        "node:assert/strict",
-        "node:fs",
-        "node:os",
-        "node:path",
-        "node:test"
-      ]
-    },
-    {
-      "file": "tests/sdk-compat.test.js",
-      "language": "js",
-      "imports": [
-        "../server/src/app.js",
-        "./fake-upstream.js",
-        "node:assert/strict",
-        "node:fs",
-        "node:os",
-        "node:path",
         "node:test",
-        "openai"
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "node:http",
+        "../server/src/app.js",
+        "./fake-upstream.js"
       ]
     },
     {
       "file": "tests/manual-smoke/run-fake-upstream.js",
-      "language": "js",
       "imports": [
         "../fake-upstream.js"
       ]
     },
     {
-      "file": "ui/vite.config.js",
-      "language": "js",
+      "file": "tests/mgw-proxy-security.test.js",
       "imports": [
-        "@vitejs/plugin-react",
-        "vite"
+        "node:assert/strict",
+        "node:child_process",
+        "node:crypto",
+        "node:fs",
+        "node:http",
+        "node:path",
+        "node:test"
+      ]
+    },
+    {
+      "file": "tests/model-catalog-automation.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/modelCatalog.js",
+        "../server/src/core/modelCatalogScheduler.js",
+        "../server/src/app.js"
+      ]
+    },
+    {
+      "file": "tests/model-catalog.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/modelCatalog.js",
+        "../server/src/app.js"
+      ]
+    },
+    {
+      "file": "tests/observability-regressions.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/usageLedger.js",
+        "../server/src/app.js"
+      ]
+    },
+    {
+      "file": "tests/protocol-regressions.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:http",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/app.js",
+        "../server/src/adapters/stream.js",
+        "../server/src/adapters/normalize.js"
+      ]
+    },
+    {
+      "file": "tests/providerGroups.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict"
+      ]
+    },
+    {
+      "file": "tests/routing-settings.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/app.js",
+        "../server/src/config/loader.js"
+      ]
+    },
+    {
+      "file": "tests/routing-v2.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "../server/src/core/health.js",
+        "../server/src/core/router.js"
+      ]
+    },
+    {
+      "file": "tests/sdk-compat.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:os",
+        "node:path",
+        "node:fs",
+        "openai",
+        "../server/src/app.js",
+        "./fake-upstream.js"
+      ]
+    },
+    {
+      "file": "tests/security-config-regressions.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "node:http",
+        "../server/src/app.js",
+        "../server/src/config/loader.js",
+        "../server/src/middleware/auth.js",
+        "../server/src/upstreams/request.js",
+        "../server/src/security/secrets.js",
+        "../server/src/upstreams/balance.js"
+      ]
+    },
+    {
+      "file": "tests/tokenUsage.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "../ui/src/tokenUsage.js"
+      ]
+    },
+    {
+      "file": "tests/upstream-resilience.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:http",
+        "../server/src/upstreams/request.js"
+      ]
+    },
+    {
+      "file": "tests/usageLedger.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/usageLedger.js"
+      ]
+    },
+    {
+      "file": "ui/src/App.jsx",
+      "imports": [
+        "react",
+        "./api.js",
+        "./pages/ProvidersPage.jsx",
+        "./pages/RoutesPage.jsx",
+        "./pages/ObservePage.jsx",
+        "./pages/TestConsolePage.jsx",
+        "./pages/FreeRadarPage.jsx",
+        "./pages/OverviewPage.jsx",
+        "./components/CopyButton.jsx",
+        "./toast.jsx",
+        "./toast.jsx"
       ]
     },
     {
       "file": "ui/src/api.js",
-      "language": "js",
       "imports": []
     },
     {
-      "file": "ui/src/App.jsx",
-      "language": "js",
+      "file": "ui/src/components/CopyButton.jsx",
       "imports": [
-        "./api.js",
-        "./components/CopyButton.jsx",
-        "./pages/FreeRadarPage.jsx",
-        "./pages/ObservePage.jsx",
-        "./pages/ProvidersPage.jsx",
-        "./pages/RoutesPage.jsx",
-        "./pages/TestConsolePage.jsx",
         "react"
       ]
     },
     {
       "file": "ui/src/main.jsx",
-      "language": "js",
       "imports": [
-        "./App.jsx",
         "react",
-        "react-dom/client"
+        "react-dom/client",
+        "./App.jsx",
+        "./styles.css"
       ]
     },
     {
-      "file": "ui/src/useVisiblePolling.js",
-      "language": "js",
-      "imports": [
-        "react"
-      ]
-    },
-    {
-      "file": "ui/src/components/CopyButton.jsx",
-      "language": "js",
-      "imports": [
-        "react"
-      ]
+      "file": "ui/src/nav.js",
+      "imports": []
     },
     {
       "file": "ui/src/pages/FreeRadarPage.jsx",
-      "language": "js",
       "imports": [
-        "../api.js",
-        "react"
+        "react",
+        "../api.js"
       ]
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "language": "js",
       "imports": [
+        "react",
         "../api.js",
+        "../nav.js",
         "../useVisiblePolling.js",
-        "react"
+        "../tokenUsage.js"
+      ]
+    },
+    {
+      "file": "ui/src/pages/OverviewPage.jsx",
+      "imports": [
+        "react",
+        "../api.js"
       ]
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "language": "js",
       "imports": [
+        "react",
         "../api.js",
-        "../components/CopyButton.jsx",
-        "react"
+        "../toast.jsx",
+        "../components/CopyButton.jsx"
       ]
     },
     {
       "file": "ui/src/pages/RoutesPage.jsx",
-      "language": "js",
       "imports": [
+        "react",
         "../api.js",
-        "../useVisiblePolling.js",
-        "react"
+        "../providerGroups.js",
+        "../toast.jsx",
+        "../nav.js",
+        "../useVisiblePolling.js"
       ]
     },
     {
       "file": "ui/src/pages/TestConsolePage.jsx",
-      "language": "js",
       "imports": [
-        "../api.js",
+        "react",
+        "../api.js"
+      ]
+    },
+    {
+      "file": "ui/src/providerGroups.js",
+      "imports": []
+    },
+    {
+      "file": "ui/src/toast.jsx",
+      "imports": [
         "react"
+      ]
+    },
+    {
+      "file": "ui/src/tokenUsage.js",
+      "imports": []
+    },
+    {
+      "file": "ui/src/useVisiblePolling.js",
+      "imports": [
+        "react"
+      ]
+    },
+    {
+      "file": "ui/vite.config.js",
+      "imports": [
+        "vite",
+        "@vitejs/plugin-react"
       ]
     }
   ]

@@ -402,7 +402,10 @@ export function messagesRequestToCanonical(body) {
   };
 }
 
-export function canonicalToMessagesRequest(c) {
+// defaultMaxTokens 是网关侧给 Anthropic 上游的兜底：仅当客户端没有显式给出
+// max_tokens 时生效。Anthropic 强制要求该字段，必须给出一个值。可在
+// gateway.default_max_tokens 或路由级 default_max_tokens 配置。
+export function canonicalToMessagesRequest(c, { defaultMaxTokens = 8192 } = {}) {
   const messages = [];
   for (const m of c.messages) {
     const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
@@ -429,7 +432,7 @@ export function canonicalToMessagesRequest(c) {
   const out = {
     model: c.model,
     messages,
-    max_tokens: c.max_tokens ?? 1024, // Anthropic 强制要求该字段
+    max_tokens: c.max_tokens ?? defaultMaxTokens, // Anthropic 强制要求该字段
     stream: !!c.stream,
   };
   if (c.system) {

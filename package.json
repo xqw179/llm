@@ -14,7 +14,8 @@
     "test": "node --test tests/*.test.js",
     "test:e2e": "npm run ui:build && playwright test",
     "ui:dev": "npm --prefix ui run dev",
-    "ui:build": "npm --prefix ui run build"
+    "ui:build": "npm --prefix ui run build",
+    "docs:index": "node scripts/docs-index.mjs"
   },
   "dependencies": {
     "express": "^4.21.0"

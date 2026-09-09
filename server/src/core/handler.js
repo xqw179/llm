@@ -149,7 +149,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         // upstream_model，故障转移时第二个候选要带着自己的上游模型名发请求。
         const encode = REQUEST_ENCODERS[provider.type];
         if (!encode) throw new Error(`未知 provider type: ${provider.type}`);
-        const upstreamBody = encode(upstreamModel === model ? canonical : { ...canonical, model: upstreamModel });
+        // Anthropic Messages 的 canonicalToMessagesRequest 接受第二个可选参数，
+        // 用来覆盖网关/路由默认的 max_tokens 兜底。其它协议 encoder 忽略它。
+        const encodeOpts = {
+          defaultMaxTokens: route?.default_max_tokens ?? cfg.gateway?.default_max_tokens ?? 8192,
+        };
+        const upstreamBody = encode(upstreamModel === model ? canonical : { ...canonical, model: upstreamModel }, encodeOpts);
         result = await callProvider(provider, upstreamBody, { signal: clientGone.signal });
       } catch (err) {
         if (clientGone.signal.aborted) { release(); return; } // 是客户端主动断开，不是上游故障
@@ -238,6 +243,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           stream_mismatch: 'upstream_stream_client_json',
           cost: c.cost,
           ...usageLogFields(c.usage),
+          ...finishReasonLogFields(c.finish_reason),
           text_length: (c.content || '').length,
         });
         release();
@@ -299,6 +305,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           stream: true, stream_mismatch: 'upstream_json_client_stream',
           text_length: (c.content || '').length,
           ...usageLogFields(c.usage),
+          ...finishReasonLogFields(c.finish_reason),
         });
         release();
         return;
@@ -316,6 +323,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         duration_ms: Date.now() - startedAt,
         cost,
         ...usageLogFields(c.usage),
+        ...finishReasonLogFields(c.finish_reason),
         text_length: (c.content || '').length,
       });
       release();
@@ -366,6 +374,19 @@ function usageLogFields(usage) {
   return out;
 }
 
+// 输出因 max_tokens 用尽被截断是"沉默的质量下降"事件——内容不完整但状态码
+// 和成功一模一样，不单独标记的话在面板上根本分不出来。finish_reason 取
+// canonical 值（各协议原始值已在 normalize/stream 里归一），同时给布尔
+// truncated 方便前端聚合统计。
+function finishReasonLogFields(finishReason) {
+  if (!finishReason) return {};
+  const out = { finish_reason: finishReason };
+  // canonical 终结原因集合：stop/end_turn/complete('complete' 等一般已归一为 stop)、
+  // length/max_tokens、tool_calls。后两类中 length/max_tokens 代表被输出上限截断。
+  if (finishReason === 'length' || finishReason === 'max_tokens') out.truncated = true;
+  return out;
+}
+
 function encodeClientResponse(clientKind, c) {
   if (clientKind === 'chat') return canonicalToChatResponse(c);
   if (clientKind === 'responses') return canonicalToResponsesResponse(c);
@@ -409,6 +430,7 @@ async function forwardStream({
   let textLength = 0;
   let doneSent = false;
   let finishSent = false;   // 是否已写出带 finish_reason 的收尾帧
+  let finishReason = null;  // 上游真正报告的收尾原因（截取则写日志标 truncated）
   let cost = null;
   let upstreamError = null; // 上游在流中途明确报告的错误
   let idleTimer = null;
@@ -478,7 +500,10 @@ async function forwardStream({
 
         const encoded = encode(delta, ctx);
         if (encoded == null) continue;
-        if (delta.type === 'finish') finishSent = true;
+        if (delta.type === 'finish') {
+          finishSent = true;
+          finishReason = delta.finish_reason || finishReason;
+        }
         writeEncoded(res, encoded);
       }
       if (stopReading) break;
@@ -526,6 +551,7 @@ async function forwardStream({
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
       stream: true, text_length: textLength, cost,
       ...usageLogFields(ctx._finalUsage),
+      ...finishReasonLogFields(finishReason),
     });
   } catch (err) {
     clearTimeout(idleTimer);

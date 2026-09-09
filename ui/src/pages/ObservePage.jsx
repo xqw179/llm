@@ -396,6 +396,10 @@ function LogEntry({ log, expanded, onToggle }) {
           <strong>{log.model}</strong>{' '}
           <span className="meta">via {log.client_kind}</span>{' '}
           {log.provider_id && <span className="meta">→ {log.provider_id}</span>}
+          {/* 上游因 max_tokens 截断是"成功但内容不完整"，行首亮出避免被当成正常成功 */}
+          {log.truncated && (
+            <span className="badge warn" title={`输出被 max_tokens 截断（finish_reason=${log.finish_reason || 'length'}），回复不完整；可检查 max_tokens/网关 default_max_tokens 配置`}>已截断</span>
+          )}
           {log.client_agent && log.client_agent !== 'unknown' && (
             <span className="badge muted" title="下游客户端类型（按 User-Agent 识别）">{log.client_agent}</span>
           )}
