@@ -89,6 +89,9 @@ export function createV1Router(app) {
     await handleCanonicalRequest({ app, clientKind: 'responses', canonical, req, res });
   }));
 
+  // Anthropic Messages 兼容入口。注意 max_tokens 是 Anthropic 的必填字段：
+  // 客户端未给出时，网关会用 gateway.default_max_tokens（路由级
+  // default_max_tokens 优先）兜底。上下文窗口不由网关管理，超限由上游报错。
   router.post('/messages', guard(async (req, res) => {
     const invalid = validateRequestEnvelope(req.body, { messages: true });
     if (invalid) return rejectInvalidEnvelope(res, invalid);

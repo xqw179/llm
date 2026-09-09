@@ -89,6 +89,11 @@ test.before(async () => {
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'cache-hit' },
       },
       {
+        id: 'anth-trunc', name: 'Anthropic Truncation Fake', type: 'anthropic-messages',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k17', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'max-tokens-stop' },
+      },
+      {
         id: 'html-200', name: 'HTML 200 Fake', type: 'openai-chat',
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k11', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'html-200' },
@@ -172,6 +177,7 @@ test.before(async () => {
       'resp-tool-model': [{ provider_id: 'resp-tool', priority: 1, enabled: true }],
       'anth-tool-model': [{ provider_id: 'anth-tool', priority: 1, enabled: true }],
       'anth-cache-model': [{ provider_id: 'anth-cache', priority: 1, enabled: true }],
+      'anth-trunc-model': [{ provider_id: 'anth-trunc', priority: 1, enabled: true }],
       'chat-cache-model': [{ provider_id: 'chat-cache', priority: 1, enabled: true }],
       'html-200-model': [{ provider_id: 'html-200', priority: 1, enabled: true }],
       'key-echo-model': [{ provider_id: 'key-echo', priority: 1, enabled: true }],
@@ -299,6 +305,54 @@ test('messages: 非流式请求应返回 content block', async () => {
   assert.equal(res.status, 200);
   const json = await res.json();
   assert.equal(json.content[0].text, 'echo:yo');
+});
+
+test('default_max_tokens：未指定时用 gateway 兜底，路由级可覆盖', async () => {
+  // 未传 max_tokens：网关必须给 Anthropic 上游补默认值（gateway.default_max_tokens）。
+  // 这里没显式配置，走 GATEWAY_DEFAULTS 的 8192。
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', messages: [{ role: 'user', content: 'yo' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(lastReceivedRequests.messages.max_tokens, 8192, '未指定时应用 gateway 默认 8192');
+
+  // 路由级 default_max_tokens 覆盖网关默认。
+  app.cfg.routes['anth-model'] = [{ provider_id: 'anth', priority: 1, enabled: true, default_max_tokens: 1234 }];
+  try {
+    const res2 = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ model: 'anth-model', messages: [{ role: 'user', content: 'yo' }] }),
+    });
+    assert.equal(res2.status, 200);
+    assert.equal(lastReceivedRequests.messages.max_tokens, 1234, '路由级 default_max_tokens 应覆盖网关默认');
+  } finally {
+    // app 是整个套件共享的实例，改完路由必须放回去，避免污染后续用例。
+    app.cfg.routes['anth-model'] = [{ provider_id: 'anth', priority: 1, enabled: true }];
+  }
+
+  // 客户端显式给出的值永远优先，不被任何默认值顶掉。
+  const res3 = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-model', max_tokens: 42, messages: [{ role: 'user', content: 'yo' }] }),
+  });
+  assert.equal(res3.status, 200);
+  assert.equal(lastReceivedRequests.messages.max_tokens, 42, '客户端显式 max_tokens 必须透传');
+});
+
+test('截断标记：上游 stop_reason=max_tokens 时请求日志应带 finish_reason 与 truncated=true', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'anth-trunc-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+
+  // 等内存日志刚写入这一条。请求完成后第一个日志 entry 必是当前这次（同一个进程内）。
+  const logs = await (await fetch(`${baseUrl}/api/logs?limit=5`, { headers: authHeaders() })).json();
+  const entry = logs.find((l) => l.model === 'anth-trunc-model' && l.final_status === 200);
+  assert.ok(entry, '应当能找到 anth-trunc-model 的 200 日志');
+  assert.equal(entry.finish_reason, 'max_tokens', 'canonical finish_reason 应记为 max_tokens');
+  assert.equal(entry.truncated, true, 'max_tokens 截断必须在日志里被标记成 truncated');
 });
 
 test('chat 客户端请求 messages 模型：网关内部适配协议', async () => {

@@ -116,7 +116,8 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
     "catalog_scan_interval_minutes": 360,
     "persistent_logs": true,
     "max_log_file_bytes": 10485760,
-    "log_retention": 5
+    "log_retention": 5,
+    "default_max_tokens": 8192
   },
   "providers": [
     {
@@ -148,6 +149,16 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
 `upstream_model` 可省略；省略时，上游收到的模型名与网关模型名相同。配置文件在
 运行中被外部修改后会自动热重载，也可调用 `POST /api/reload` 立即重载。`host`
 与 `port` 的修改需要重启进程。
+
+**上下文与输出上限的边界**：网关不管理模型的上下文窗口，不会按模型能力裁剪、
+截断或拒绝超长请求——输入是否超出上下文由上游判定并返回错误。输出长度方面，
+`max_tokens` / `max_completion_tokens` / `max_output_tokens` 按协议透传或改名；
+唯一例外是 Anthropic Messages 上游强制要求 `max_tokens` 字段，客户端未给出时
+网关会补一个兜底值：`gateway.default_max_tokens`（默认 8192），可在路由条目上
+用 `default_max_tokens` 为某个模型单独覆盖。该值是上限而非保底，设大不会多计费。
+当上游因输出达到上限而提前收尾（`finish_reason` 为 `length` / `max_tokens`）时，
+网关会在请求日志中写入 `finish_reason` 并标记 `truncated: true`，观测页请求日志
+行首会显示「已截断」徽标——截断意味着回复不完整，而非请求失败。
 
 `routing_strategy` 默认为 `priority`，设为 `adaptive` 后会综合优先级、成功/失败、
 EWMA 延迟、已观测成本和选择次数排序。`routing_profile` 可选 `balanced`、

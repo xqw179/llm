@@ -1,10 +1,10 @@
 {
   "root": "D:\\workspace\\local-llm-gateway",
-  "commit": "5e9c75e",
-  "generated_at": "2026-09-07",
-  "file_count": 60,
+  "commit": "554b6ad",
+  "generated_at": "2026-09-09",
+  "file_count": 63,
   "route_count": 41,
-  "symbol_count": 286,
+  "symbol_count": 306,
   "routes": [
     {
       "file": "server/src/routes/v1.js",
@@ -19,18 +19,18 @@
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 92,
+      "line": 95,
       "method": "POST",
       "path": "/messages",
       "params": [],
       "source": "router.post('/messages', guard(async (req, res) => {",
-      "comment": "",
+      "comment": "default_max_tokens 优先）兜底。上下文窗口不由网关管理，超限由上游报错。",
       "fullPath": "/v1/messages",
       "group": "v1"
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 115,
+      "line": 118,
       "method": "POST",
       "path": "/messages/count_tokens",
       "params": [],
@@ -41,7 +41,7 @@
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 103,
+      "line": 106,
       "method": "GET",
       "path": "/models",
       "params": [],
@@ -533,6 +533,38 @@
   ],
   "symbols": [
     {
+      "file": "scripts/docs-index.mjs",
+      "line": 16,
+      "name": "sh",
+      "kind": "function",
+      "params": "cmd",
+      "exported": false
+    },
+    {
+      "file": "scripts/docs-index.mjs",
+      "line": 18,
+      "name": "commit",
+      "kind": "function",
+      "params": "(",
+      "exported": false
+    },
+    {
+      "file": "scripts/docs-index.mjs",
+      "line": 54,
+      "name": "groupAndFull",
+      "kind": "function",
+      "params": "r",
+      "exported": false
+    },
+    {
+      "file": "scripts/docs-index.mjs",
+      "line": 67,
+      "name": "moduleOf",
+      "kind": "function",
+      "params": "rel",
+      "exported": false
+    },
+    {
       "file": "scripts/docs-index/file-purposes.mjs",
       "line": 5,
       "name": "FILE_PURPOSE",
@@ -549,11 +581,123 @@
       "exported": true
     },
     {
+      "file": "scripts/docs-index/render.mjs",
+      "line": 6,
+      "name": "renderProjectIndex",
+      "kind": "function",
+      "params": "model",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/render.mjs",
+      "line": 71,
+      "name": "renderApiSpec",
+      "kind": "function",
+      "params": "model",
+      "exported": true
+    },
+    {
       "file": "scripts/docs-index/route-descriptions.mjs",
       "line": 5,
       "name": "ROUTE_DESC",
       "kind": "const",
       "params": "",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 8,
+      "name": "ROOT",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 11,
+      "name": "gitLsFiles",
+      "kind": "function",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 16,
+      "name": "isCodeFile",
+      "kind": "function",
+      "params": "rel",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 22,
+      "name": "readLines",
+      "kind": "function",
+      "params": "absPath",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 27,
+      "name": "headComment",
+      "kind": "function",
+      "params": "lines",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 49,
+      "name": "extractSymbols",
+      "kind": "function",
+      "params": "rel, lines",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 64,
+      "name": "squash",
+      "kind": "function",
+      "params": "params",
+      "exported": false
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 71,
+      "name": "extractImports",
+      "kind": "function",
+      "params": "rel, lines",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 85,
+      "name": "extractRoutes",
+      "kind": "function",
+      "params": "rel, lines",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 105,
+      "name": "trailingRouteComment",
+      "kind": "function",
+      "params": "lines, lineIdx",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 115,
+      "name": "resolveImport",
+      "kind": "function",
+      "params": "fromRel, spec",
+      "exported": true
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "line": 122,
+      "name": "countLines",
+      "kind": "function",
+      "params": "rel",
       "exported": true
     },
     {
@@ -662,15 +806,15 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 405,
+      "line": 408,
       "name": "canonicalToMessagesRequest",
       "kind": "function",
-      "params": "c",
+      "params": "c, { defaultMaxTokens = 8192 } = {}",
       "exported": true
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 457,
+      "line": 460,
       "name": "chatResponseToCanonical",
       "kind": "function",
       "params": "json",
@@ -678,7 +822,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 478,
+      "line": 481,
       "name": "messagesResponseToCanonical",
       "kind": "function",
       "params": "json",
@@ -686,7 +830,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 500,
+      "line": 503,
       "name": "responsesResponseToCanonical",
       "kind": "function",
       "params": "json",
@@ -694,7 +838,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 533,
+      "line": 536,
       "name": "canonicalToChatResponse",
       "kind": "function",
       "params": "c",
@@ -702,7 +846,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 558,
+      "line": 561,
       "name": "canonicalToMessagesResponse",
       "kind": "function",
       "params": "c",
@@ -710,7 +854,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 587,
+      "line": 590,
       "name": "mapFinishReason",
       "kind": "function",
       "params": "reason, targetKind",
@@ -718,7 +862,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 594,
+      "line": 597,
       "name": "canonicalToResponsesResponse",
       "kind": "function",
       "params": "c",
@@ -726,7 +870,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 628,
+      "line": 631,
       "name": "normalizeUsageFrom",
       "kind": "function",
       "params": "usage, from",
@@ -734,7 +878,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 632,
+      "line": 635,
       "name": "usageToOpenAIShape",
       "kind": "function",
       "params": "u",
@@ -742,7 +886,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 639,
+      "line": 642,
       "name": "usageToResponsesShape",
       "kind": "function",
       "params": "u",
@@ -750,7 +894,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 646,
+      "line": 649,
       "name": "usageToAnthropicShape",
       "kind": "function",
       "params": "u",
@@ -758,7 +902,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 650,
+      "line": 653,
       "name": "normalizeUsage",
       "kind": "function",
       "params": "usage, from",
@@ -766,7 +910,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 674,
+      "line": 677,
       "name": "toOpenAIUsage",
       "kind": "function",
       "params": "u",
@@ -774,7 +918,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 681,
+      "line": 684,
       "name": "toAnthropicUsage",
       "kind": "function",
       "params": "u",
@@ -782,7 +926,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 704,
+      "line": 707,
       "name": "normalizeOpenAITools",
       "kind": "function",
       "params": "tools",
@@ -790,7 +934,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 719,
+      "line": 722,
       "name": "responsesToolsToCanonical",
       "kind": "function",
       "params": "tools",
@@ -798,7 +942,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 723,
+      "line": 726,
       "name": "canonicalToResponsesTools",
       "kind": "function",
       "params": "tools",
@@ -806,7 +950,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 737,
+      "line": 740,
       "name": "anthropicToolsToCanonical",
       "kind": "function",
       "params": "tools",
@@ -814,7 +958,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 750,
+      "line": 753,
       "name": "canonicalToAnthropicTools",
       "kind": "function",
       "params": "tools",
@@ -822,7 +966,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 765,
+      "line": 768,
       "name": "stripToolCacheControl",
       "kind": "function",
       "params": "t",
@@ -830,7 +974,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 773,
+      "line": 776,
       "name": "canonicalToChatTools",
       "kind": "function",
       "params": "tools",
@@ -838,7 +982,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 783,
+      "line": 786,
       "name": "anthropicToolChoiceToCanonical",
       "kind": "function",
       "params": "tc",
@@ -846,7 +990,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 793,
+      "line": 796,
       "name": "canonicalToAnthropicToolChoice",
       "kind": "function",
       "params": "tc",
@@ -854,7 +998,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 802,
+      "line": 805,
       "name": "normalizeToolChoiceIn",
       "kind": "function",
       "params": "tc",
@@ -862,7 +1006,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 809,
+      "line": 812,
       "name": "pushAssistantToolCall",
       "kind": "function",
       "params": "messages, toolCall",
@@ -870,7 +1014,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 820,
+      "line": 823,
       "name": "flattenContent",
       "kind": "function",
       "params": "content",
@@ -878,7 +1022,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 845,
+      "line": 848,
       "name": "isTextBlock",
       "kind": "function",
       "params": "b",
@@ -886,7 +1030,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 851,
+      "line": 854,
       "name": "blockText",
       "kind": "function",
       "params": "b",
@@ -894,7 +1038,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 856,
+      "line": 859,
       "name": "normalizeContent",
       "kind": "function",
       "params": "content",
@@ -902,7 +1046,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 866,
+      "line": 869,
       "name": "canonicalizeBlock",
       "kind": "function",
       "params": "b",
@@ -910,7 +1054,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 890,
+      "line": 893,
       "name": "imageBlockFromUrl",
       "kind": "function",
       "params": "url, detail",
@@ -918,7 +1062,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 898,
+      "line": 901,
       "name": "contentToChat",
       "kind": "function",
       "params": "content",
@@ -926,7 +1070,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 912,
+      "line": 915,
       "name": "contentToResponses",
       "kind": "function",
       "params": "content",
@@ -934,7 +1078,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 927,
+      "line": 930,
       "name": "contentToAnthropic",
       "kind": "function",
       "params": "content",
@@ -942,7 +1086,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 943,
+      "line": 946,
       "name": "contentToAnthropicBlocks",
       "kind": "function",
       "params": "content",
@@ -950,7 +1094,7 @@
     },
     {
       "file": "server/src/adapters/normalize.js",
-      "line": 952,
+      "line": 955,
       "name": "safeParseJSON",
       "kind": "function",
       "params": "s",
@@ -1086,7 +1230,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 35,
+      "line": 39,
       "name": "PROVIDER_TYPES",
       "kind": "const",
       "params": "",
@@ -1094,7 +1238,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 40,
+      "line": 44,
       "name": "DEFAULT_LOCAL_API_KEY",
       "kind": "const",
       "params": "",
@@ -1102,7 +1246,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 41,
+      "line": 45,
       "name": "DEFAULT_ADMIN_API_KEY",
       "kind": "const",
       "params": "",
@@ -1110,7 +1254,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 43,
+      "line": 47,
       "name": "isRecord",
       "kind": "function",
       "params": "value",
@@ -1118,7 +1262,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 47,
+      "line": 51,
       "name": "validHttpUrl",
       "kind": "function",
       "params": "value",
@@ -1126,7 +1270,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 60,
+      "line": 64,
       "name": "validateProviderConfig",
       "kind": "function",
       "params": "provider, { partial = false } = {}",
@@ -1134,7 +1278,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 104,
+      "line": 108,
       "name": "validateGateway",
       "kind": "function",
       "params": "gateway",
@@ -1142,7 +1286,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 148,
+      "line": 155,
       "name": "validateRoutes",
       "kind": "function",
       "params": "routes, providerIds",
@@ -1150,7 +1294,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 178,
+      "line": 188,
       "name": "loadConfig",
       "kind": "function",
       "params": "configPath = CONFIG_PATH",
@@ -1158,7 +1302,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 210,
+      "line": 220,
       "name": "saveConfig",
       "kind": "function",
       "params": "cfg, configPath = CONFIG_PATH",
@@ -1166,7 +1310,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 222,
+      "line": 232,
       "name": "mergeConfigInPlace",
       "kind": "function",
       "params": "cfg, fresh",
@@ -1174,7 +1318,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 244,
+      "line": 254,
       "name": "maskKey",
       "kind": "function",
       "params": "key",
@@ -1238,7 +1382,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 361,
+      "line": 369,
       "name": "usageLogFields",
       "kind": "function",
       "params": "usage",
@@ -1246,7 +1390,15 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 369,
+      "line": 381,
+      "name": "finishReasonLogFields",
+      "kind": "function",
+      "params": "finishReason",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/handler.js",
+      "line": 390,
       "name": "encodeClientResponse",
       "kind": "function",
       "params": "clientKind, c",
@@ -1254,7 +1406,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 378,
+      "line": 399,
       "name": "mapStatusForClient",
       "kind": "function",
       "params": "upstreamStatus, errorInfo",
@@ -1262,7 +1414,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 563,
+      "line": 589,
       "name": "detectStreamError",
       "kind": "function",
       "params": "delta, providerType",
@@ -1270,7 +1422,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 576,
+      "line": 602,
       "name": "finalizeStream",
       "kind": "function",
       "params": "res, clientKind, ctx, encode, { finishSent, doneSent, rea...",
@@ -1278,7 +1430,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 601,
+      "line": 627,
       "name": "writeEncoded",
       "kind": "function",
       "params": "res, encoded",
@@ -1286,7 +1438,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 620,
+      "line": 646,
       "name": "writeChatUsageTail",
       "kind": "function",
       "params": "res, ctx",
@@ -1294,7 +1446,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 644,
+      "line": 670,
       "name": "readJsonWithIdleTimeout",
       "kind": "function",
       "params": "upstreamRes, idleMs, onIdle",
@@ -1302,7 +1454,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 676,
+      "line": 702,
       "name": "aggregateStreamToCanonical",
       "kind": "function",
       "params": "{ providerType, upstreamRes, clientGone, idleMs, upstream...",
@@ -1310,7 +1462,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 772,
+      "line": 798,
       "name": "writeSyntheticStream",
       "kind": "function",
       "params": "{ clientKind, model, canonicalResponse: c, res }",
@@ -1318,7 +1470,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 816,
+      "line": 842,
       "name": "usageToUpstreamShape",
       "kind": "function",
       "params": "u",
@@ -2519,6 +2671,14 @@
     {
       "file": "ui/src/pages/ObservePage.jsx",
       "line": 88,
+      "name": "DailyUsageCard",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/ObservePage.jsx",
+      "line": 173,
       "name": "TokenUsageCard",
       "kind": "function",
       "params": "",
@@ -2526,7 +2686,7 @@
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 267,
+      "line": 352,
       "name": "collapseSuccessfulLogs",
       "kind": "function",
       "params": "items",
@@ -2534,7 +2694,7 @@
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 290,
+      "line": 375,
       "name": "logsOfRun",
       "kind": "function",
       "params": "items, run",
@@ -2542,7 +2702,7 @@
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
-      "line": 299,
+      "line": 384,
       "name": "LogEntry",
       "kind": "function",
       "params": "{ log, expanded, onToggle }",
@@ -2823,12 +2983,37 @@
   ],
   "imports": [
     {
+      "file": "scripts/docs-index.mjs",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:child_process",
+        "./docs-index/file-purposes.mjs",
+        "./docs-index/render.mjs"
+      ]
+    },
+    {
       "file": "scripts/docs-index/file-purposes.mjs",
       "imports": []
     },
     {
+      "file": "scripts/docs-index/render.mjs",
+      "imports": [
+        "./file-purposes.mjs",
+        "./route-descriptions.mjs"
+      ]
+    },
+    {
       "file": "scripts/docs-index/route-descriptions.mjs",
       "imports": []
+    },
+    {
+      "file": "scripts/docs-index/scan.mjs",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:child_process"
+      ]
     },
     {
       "file": "server/src/adapters/normalize.js",

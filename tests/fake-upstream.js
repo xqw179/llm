@@ -110,7 +110,8 @@ export function startFakeUpstream(port) {
       role: 'assistant',
       model: req.body.model,
       content: [{ type: 'text', text: `echo:${lastUserText(req.body.messages)}` }],
-      stop_reason: 'end_turn',
+      // 模拟"输出达到上限被截断"：stop_reason 为 max_tokens 时网关须把它标成 truncated
+      stop_reason: behavior === 'max-tokens-stop' ? 'max_tokens' : 'end_turn',
       usage: behavior === 'cache-hit'
         // Anthropic 口径：input_tokens 不含缓存部分，缓存明细与它并列相加
         ? { input_tokens: 6, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 }
