@@ -109,6 +109,19 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
       if (clientGone.signal.aborted) return; // 客户端已走，没必要再试下一个
 
+      // 租户级熔断：上一个候选连续失败达到阈值就切断转移，不再烧下一个 provider。
+      // 这阻止 codex-local 之类的渠道在 TLS 抖动时把故障传染到 merge/pie（token 翻倍计）。
+      // 阈值不含 0：允许一次失败立刻尝试下一候选；3 次起说明上游在持续烧，切断。
+      if (i > 0 && !providerId) {
+        const prev = candidates[i - 1];
+        const prevStats = health.stats?.(prev.provider.id, model);
+        const consecutiveFailures = Number(prevStats?.consecutive_failures ?? 0);
+        const threshold = Number(cfg.gateway?.max_consecutive_failures ?? 3);
+        if (consecutiveFailures >= threshold) {
+          break; // 断转移，进入最后的 all_candidates_exhausted 响应
+        }
+      }
+
       // Optional non-blocking limits. Lazily attach the limiter so existing app
       // construction remains compatible and uncapped routes incur no queue.
       const limiter = app.concurrencyLimiter || (app.concurrencyLimiter = new ConcurrencyLimiter());
@@ -434,6 +447,10 @@ async function forwardStream({
   let cost = null;
   let upstreamError = null; // 上游在流中途明确报告的错误
   let idleTimer = null;
+  // 首帧到达时刻：含上游 prefill + 排队 + 连接建立。直接透出的观测，
+  // 不能再从总时长/输出 token 里倒推——倒推把 prefill 摊进解码速率，
+  // 会把"上下文过大"误判成"上游解码慢"。
+  let firstChunkMs = null;
 
   const armIdleTimer = () => {
     clearTimeout(idleTimer);
@@ -447,6 +464,7 @@ async function forwardStream({
     armIdleTimer();
     for await (const dataStr of iterateSSE(upstreamRes.body)) {
       armIdleTimer();
+      if (firstChunkMs === null) firstChunkMs = Date.now() - startedAt;
       // 客户端已经走了：立刻停止读上游并取消它，否则上游会把整轮生成完并计费
       if (clientGone?.signal.aborted || res.writableEnded || res.destroyed) {
         upstreamAbort?.();
@@ -516,6 +534,7 @@ async function forwardStream({
       logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
         trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 499, duration_ms: Date.now() - startedAt,
+        first_chunk_ms: firstChunkMs,
         stream: true, error: 'client_aborted', text_length: textLength, cost,
         ...usageLogFields(ctx._finalUsage),
       });
@@ -530,6 +549,7 @@ async function forwardStream({
       logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
         trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 599, duration_ms: Date.now() - startedAt,
+        first_chunk_ms: firstChunkMs,
         stream: true, error: upstreamError, text_length: textLength, cost,
         ...usageLogFields(ctx._finalUsage),
       });
@@ -549,6 +569,7 @@ async function forwardStream({
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       upstream_model: upstreamModel,
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
+      first_chunk_ms: firstChunkMs,
       stream: true, text_length: textLength, cost,
       ...usageLogFields(ctx._finalUsage),
       ...finishReasonLogFields(finishReason),
