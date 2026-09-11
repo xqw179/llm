@@ -17,3 +17,9 @@ logs/
 /LICENSE
 /README_CN.md
 /nul
+
+# 含明文密钥的本地文件：渠道清单与临时压测/截图脚本，绝不入库
+docs/中转渠道清单.md
+/scripts/tmp-bench-decode.cjs
+/scripts/tmp-observe-pin-shot.cjs
+ui/screenshots/

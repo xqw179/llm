@@ -9,6 +9,7 @@ import OverviewPage from './pages/OverviewPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
 import ToastHost from './toast.jsx';
 import { toast } from './toast.jsx';
+import FailureBanner from './components/FailureBanner.jsx';
 
 const PAGES = [
   { id: 'overview', label: '首页总览' },
@@ -29,9 +30,27 @@ export default function App() {
   const [pingOk, setPingOk] = useState(null);
   const [keyInput, setKeyInput] = useState(getAdminKey());
   const [security, setSecurity] = useState(null);
+  // 全局故障横幅的数据源：App 层只拉轻量日志（30 条/30 秒），与观测页的
+  // 3 秒重轮询解耦——横幅只需要「有没有 provider 连败」这一个信号。
+  const [bannerLogs, setBannerLogs] = useState([]);
+  const [bannerDismissed, setBannerDismissed] = useState([]);
 
   useEffect(() => {
     api.ping().then(() => setPingOk(true)).catch(() => setPingOk(false));
+  }, []);
+
+  // 横幅轮询：页面隐藏时浏览器定时器自然节流，无需额外可见性处理
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const l = await api.logs(30);
+        if (!stop) setBannerLogs(l);
+      } catch { /* 离线时横幅自然不显示 */ }
+    };
+    tick();
+    const timer = setInterval(tick, 30000);
+    return () => { stop = true; clearInterval(timer); };
   }, []);
 
   // 管理凭据的迁移/默认值风险由服务端计算，前端不接触原始配置值。
@@ -106,6 +125,12 @@ export default function App() {
         </div>
       </aside>
       <main className="main">
+        <FailureBanner
+          logs={bannerLogs}
+          dismissed={bannerDismissed}
+          onDismiss={(pid) => setBannerDismissed((prev) => [...prev, pid])}
+          onGoDetail={() => { window.location.hash = 'observe'; }}
+        />
         {page === 'providers' && <ProvidersPage />}
         {page === 'overview' && <OverviewPage />}
         {page === 'routes' && <RoutesPage />}

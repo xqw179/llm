@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import HealthDashboard from '../components/observe/HealthDashboard.jsx';
 
 const EMPTY = { counts: {}, registered_models: [], upstream_models: [], healthy_models: [], provider_status: [], sidecar: null, catalog: {} };
 
@@ -66,6 +67,7 @@ export default function OverviewPage() {
         <button className="btn secondary" onClick={load} disabled={loading}>{loading ? '刷新中…' : '刷新'}</button>
       </div>
       {error && <div className="alert err">无法读取管理状态：{error}。请确认网关在线并填写正确的管理面板 Key。</div>}
+      <HealthDashboard />
       <div className="overview-grid">
         <Stat label="Providers" value={`${c.enabled_providers ?? 0} / ${c.providers ?? 0}`} hint="已启用 / 已配置" />
         <Stat label="已注册路由模型" value={c.registered_models ?? 0} hint="配置中存在的模型 ID" />
