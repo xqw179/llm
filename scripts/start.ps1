@@ -11,6 +11,18 @@ $mutex = $null
 $ownsLock = $false
 
 function Assert-ProxyEnvironment {
+    if ($env:LOCAL_LLM_GATEWAY_NETWORK_MODE -eq 'split') {
+        if (-not $env:LOCAL_LLM_GATEWAY_MGW_PROXY) {
+            throw '分流模式缺少 LOCAL_LLM_GATEWAY_MGW_PROXY'
+        }
+        if ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:NODE_USE_ENV_PROXY -eq '1') {
+            throw '分流模式要求 Node 网关代理变量为空'
+        }
+        return
+    }
+    if ($env:LOCAL_LLM_GATEWAY_NETWORK_MODE -ne 'proxy-all') {
+        throw '缺少 LOCAL_LLM_GATEWAY_NETWORK_MODE；请通过 scripts\start-with-proxy.ps1 启动'
+    }
     foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
         $value = (Get-Item "Env:$name" -ErrorAction SilentlyContinue).Value
         if (-not $value) {

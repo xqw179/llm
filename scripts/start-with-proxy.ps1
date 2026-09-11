@@ -1,14 +1,16 @@
-﻿# 带上游代理环境变量启动网关：Node/Go 服务端程序不读 Windows 系统代理，
-# 直连型 provider（pie/x/just/go/nvidia 等）的出站必须靠这两个变量走 v2ray。
+﻿# 启动网关并配置全代理或分流网络模式。全代理模式让 Node provider 走 v2ray；
+# -DirectUpstreams 让 Node provider 直连，仅给 Merge Python sidecar 注入代理。
 # CLIProxyAPI 自己的代理在 .zcode/cliproxy/config.yaml 里，不在此处。
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Background
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Proxy http://127.0.0.1:10808
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -DirectUpstreams -Background
 param(
     [string]$Proxy = 'http://127.0.0.1:10808',
     [switch]$Background,
+    [switch]$DirectUpstreams,
     [switch]$LockHeld
 )
 
@@ -19,6 +21,8 @@ $originalProxyEnv = @{
     HTTPS_PROXY = $env:HTTPS_PROXY
     NO_PROXY = $env:NO_PROXY
     NODE_USE_ENV_PROXY = $env:NODE_USE_ENV_PROXY
+    LOCAL_LLM_GATEWAY_MGW_PROXY = $env:LOCAL_LLM_GATEWAY_MGW_PROXY
+    LOCAL_LLM_GATEWAY_NETWORK_MODE = $env:LOCAL_LLM_GATEWAY_NETWORK_MODE
 }
 function Assert-ProxyNodeVersion {
     $versionText = (& node --version 2>$null).Trim()
@@ -68,14 +72,27 @@ function Assert-ProxyEndpoint {
 }
 
 try {
-    Assert-ProxyNodeVersion
     Assert-ProxyEndpoint $Proxy
-    # 变量只存在于该脚本及其子进程，不污染调用者 shell。
-    $env:HTTP_PROXY = $Proxy
-    $env:HTTPS_PROXY = $Proxy
-    $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
-    $env:NODE_USE_ENV_PROXY = '1'
-    Write-Host "[start-with-proxy] 代理环境变量: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+    # sidecar 的远程请求独立受控，避免依赖父进程代理是否开启。
+    $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $Proxy
+    if ($DirectUpstreams) {
+        foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+        }
+        Remove-Item Env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue
+        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
+        $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'
+        Write-Host "[start-with-proxy] 分流模式: Node providers 直连; merge sidecar 代理=$Proxy; CPA 使用自身配置"
+    } else {
+        Assert-ProxyNodeVersion
+        $env:HTTP_PROXY = $Proxy
+        $env:HTTPS_PROXY = $Proxy
+        $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $null
+        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
+        $env:NODE_USE_ENV_PROXY = '1'
+        $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'proxy-all'
+        Write-Host "[start-with-proxy] 全代理模式: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+    }
 
     $childScript = if ($Background) { Join-Path $PSScriptRoot 'start-background.ps1' } else { Join-Path $PSScriptRoot 'start.ps1' }
     if ($LockHeld) {
@@ -85,7 +102,7 @@ try {
     }
 }
 finally {
-    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY')) {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_MGW_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
         $value = $originalProxyEnv[$name]
         if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
         else { Set-Item "Env:$name" $value }

@@ -44,14 +44,28 @@ CLIProxyAPI 的 `config.yaml` 应将 `auth-dir` 指向 `.zcode/cliproxy/auth`，
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
 ```
 
+普通 provider 直连、Merge sidecar 单独走代理、CLIProxyAPI 继续使用自身
+`config.yaml` 中 `proxy-url` 的分流模式：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 `
+  -DirectUpstreams
+```
+
+分流模式会清除 Node 网关的 `HTTP_PROXY`、`HTTPS_PROXY` 与
+`NODE_USE_ENV_PROXY`，并把 `-Proxy` 写入专用变量
+`LOCAL_LLM_GATEWAY_MGW_PROXY`。网关据此为 Python sidecar 单独注入代理，
+同时将 sidecar 的 `NO_PROXY` 收口为回环地址。Merge provider 需要指向
+`http://127.0.0.1:8788/v1`，直接指向远程 Merge 地址会由 Node 直连。
+
 无窗口常驻启动：双击 `scripts\start.vbs`。它现在也会调用带代理入口，并把同一个代理地址
 传给 local-llm-gateway；只有启用了 loopback:8788 provider 时，网关才会自动拉起
 Merge Python 反代并让其继承该代理环境，再访问 `api-gateway.merge.dev`。如果代理端口
 未监听，启动会在拉起 CLIProxyAPI 和网关前直接失败。
 
-`start.ps1` 与 `start-background.ps1` 是底层启动脚本，不应直接运行；它们会拒绝缺少
-`HTTP_PROXY`、`HTTPS_PROXY` 或 `NODE_USE_ENV_PROXY=1` 的启动请求，避免服务看似启动成功但
-Merge 实际走直连。需要切换代理端口时，在入口上显式传入，例如：
+`start.ps1` 与 `start-background.ps1` 是底层启动脚本，不应直接运行；它们只接受入口脚本
+设置的 `proxy-all` 或 `split` 网络模式，并校验对应环境变量。需要切换代理端口时，在入口上
+显式传入，例如：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 `
@@ -65,6 +79,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.p
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background.ps1
+```
+
+保持分流模式重启：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background.ps1 `
+  -DirectUpstreams
 ```
 
 该命令只负责拉起脱离当前会话的隐藏 Worker 并立即返回；Worker 会在生命周期锁内完成：
@@ -86,10 +107,13 @@ SSE 流会在切换时短暂中断。需要真正请求无中断的版本交接�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-proxy.ps1
 ```
 
-它会启动本机 CLIProxyAPI，设置 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 与
-`NODE_USE_ENV_PROXY=1`，再运行 `node --watch server/src/index.js`。该脚本要求 Node.js
-24+，否则会明确失败，避免以为走代理但实际直连。按 Ctrl+C 会停止 watch 与本次新启动的
-sidecar。自动 reload 同样会中断进行中的请求；它只是免手动重启，不是零停机。
+开发分流模式在同一命令后增加 `-DirectUpstreams`。
+
+全代理模式会启动本机 CLIProxyAPI，设置 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 与
+`NODE_USE_ENV_PROXY=1`，再运行 `node --watch server/src/index.js`；该模式要求支持环境代理的
+Node.js 版本。分流模式会清除 Node 代理环境，只向 Merge sidecar 注入专用代理。按 Ctrl+C
+会停止 watch 与本次新启动的 sidecar。自动 reload 同样会中断进行中的请求；它只是免手动
+重启，不是零停机。
 
 `POST /api/reload` 只重读 `config/providers.json`，用于 provider/路由/推理 key/管理 key 等配置修改；
 它**不能加载服务端 JavaScript 代码**。`gateway.host` 或 `gateway.port` 修改也仍须重启。

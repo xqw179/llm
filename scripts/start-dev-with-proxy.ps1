@@ -4,10 +4,14 @@
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-proxy.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-proxy.ps1 -Proxy http://127.0.0.1:10808
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev-with-proxy.ps1 -DirectUpstreams
 #
 # Ctrl+C 会停止 watch 和本次新拉起的 CLIProxyAPI。服务端自动重启期间，正在进行的
 # 请求会短暂中断；它解决的是免手动重启，并非零停机交接。
-param([string]$Proxy = 'http://127.0.0.1:10808')
+param(
+    [string]$Proxy = 'http://127.0.0.1:10808',
+    [switch]$DirectUpstreams
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -18,6 +22,8 @@ $originalProxyEnv = @{
     HTTPS_PROXY = $env:HTTPS_PROXY
     NO_PROXY = $env:NO_PROXY
     NODE_USE_ENV_PROXY = $env:NODE_USE_ENV_PROXY
+    LOCAL_LLM_GATEWAY_MGW_PROXY = $env:LOCAL_LLM_GATEWAY_MGW_PROXY
+    LOCAL_LLM_GATEWAY_NETWORK_MODE = $env:LOCAL_LLM_GATEWAY_NETWORK_MODE
 }
 $mutex = $null
 $ownsLock = $false
@@ -44,7 +50,7 @@ function Merge-NoProxy {
 
 Push-Location $root
 try {
-    Assert-Node24
+    if (-not $DirectUpstreams) { Assert-Node24 }
     if (-not (Test-Path (Join-Path $root 'node_modules') -PathType Container)) {
         throw '后端依赖未安装；请先运行 scripts\start.ps1'
     }
@@ -56,11 +62,23 @@ try {
 
     # 变量只存在于本脚本的 PowerShell 进程和它的子进程：PowerShell 脚本退出后，
     # 调用者 shell 不会残留 HTTP(S)_PROXY/NODE_USE_ENV_PROXY。
-    $env:HTTP_PROXY = $Proxy
-    $env:HTTPS_PROXY = $Proxy
+    $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $Proxy
     $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
-    $env:NODE_USE_ENV_PROXY = '1'
-    Write-Host "[dev] 代理环境变量: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+    if ($DirectUpstreams) {
+        foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+        }
+        Remove-Item Env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue
+        $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'
+        Write-Host "[dev] 分流模式: Node providers 直连; merge sidecar 代理=$Proxy; CPA 使用自身配置"
+    } else {
+        $env:HTTP_PROXY = $Proxy
+        $env:HTTPS_PROXY = $Proxy
+        $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $null
+        $env:NODE_USE_ENV_PROXY = '1'
+        $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'proxy-all'
+        Write-Host "[dev] 全代理模式: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
+    }
 
     $mutex = New-Object Threading.Mutex($false, 'Local\local-llm-gateway-lifecycle')
     try { $ownsLock = $mutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $ownsLock = $true }
@@ -89,7 +107,7 @@ try {
 finally {
     if ($ownsLock -and $mutex) { $mutex.ReleaseMutex() | Out-Null }
     if ($mutex) { $mutex.Dispose() }
-    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY')) {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_MGW_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
         $value = $originalProxyEnv[$name]
         if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
         else { Set-Item "Env:$name" $value }

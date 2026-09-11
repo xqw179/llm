@@ -17,6 +17,7 @@ const MGW_PING_PATH = '/__mgw_ping';
 const MGW_PING_BODY = 'mgw-proxy-ok';
 const MGW_AUTH_HEADER = 'X-Local-LLM-Gateway-MGW-Token';
 const MGW_AUTH_ENV = 'LOCAL_LLM_GATEWAY_MGW_TOKEN';
+const MGW_PROXY_ENV = 'LOCAL_LLM_GATEWAY_MGW_PROXY';
 // Per gateway-process secret. It is passed only to the child environment and
 // sent over loopback; never include it in logs or error messages.
 const MGW_AUTH_TOKEN = crypto.randomBytes(32).toString('hex');
@@ -29,6 +30,21 @@ const PYTHON_CANDIDATES = [
   'pythonw', 'python',
   'D:\\Python312\\pythonw.exe', 'D:\\Python312\\python.exe',
 ].filter(Boolean);
+
+export function buildMgwChildEnv(parentEnv = process.env, token = MGW_AUTH_TOKEN) {
+  const env = { ...parentEnv, [MGW_AUTH_ENV]: token };
+  const proxy = parentEnv[MGW_PROXY_ENV]?.trim();
+  if (!proxy) return env;
+
+  // 分流模式只让 sidecar 访问远程 merge 上游时走代理；回环地址始终直连。
+  env.HTTP_PROXY = proxy;
+  env.HTTPS_PROXY = proxy;
+  env.NO_PROXY = '127.0.0.1,localhost,::1';
+  env.http_proxy = proxy;
+  env.https_proxy = proxy;
+  env.no_proxy = env.NO_PROXY;
+  return env;
+}
 
 export function isPortListening(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
@@ -92,7 +108,7 @@ async function spawnFirstAvailablePython(logFd) {
     const child = spawn(exe, [MGW_SCRIPT, String(MGW_PORT)], {
       stdio: ['ignore', logFd, logFd],
       windowsHide: true,
-      env: { ...process.env, [MGW_AUTH_ENV]: MGW_AUTH_TOKEN },
+      env: buildMgwChildEnv(),
     });
     const failure = await new Promise((resolve) => {
       let settled = false;

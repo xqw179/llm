@@ -7,6 +7,7 @@
 # 这不是零停机：17888 是固定单端口，新旧 gateway 无法同时监听；进行中的请求会中断。
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-background.ps1 -DirectUpstreams
 # 诊断：
 #   Get-Content .\logs\restart.log -Tail 50
 
@@ -14,7 +15,8 @@ param(
     [switch]$Worker,
     [int]$TimeoutSeconds = 45,
     [string]$RunId,
-    [string]$Proxy = 'http://127.0.0.1:10808'
+    [string]$Proxy = 'http://127.0.0.1:10808',
+    [switch]$DirectUpstreams
 )
 
 $ErrorActionPreference = 'Stop'
@@ -206,8 +208,10 @@ if (-not $Worker) {
     # Start-Process 创建脱离当前 Agent/PowerShell 的独立进程。不要把 start-with-proxy
     # 直接 & 回当前会话：它运行中会停掉本会话的唯一模型出口，后续启动指令会丢失。
     # PowerShell 变量名不区分大小写，不能用 $worker（会与 [switch]$Worker 参数冲突）。
+    $workerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Worker', '-TimeoutSeconds', $TimeoutSeconds, '-RunId', $RunId, '-Proxy', $Proxy)
+    if ($DirectUpstreams) { $workerArgs += '-DirectUpstreams' }
     $workerProcess = Start-Process -FilePath (Resolve-PowerShellHost) `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Worker', '-TimeoutSeconds', $TimeoutSeconds, '-RunId', $RunId, '-Proxy', $Proxy) `
+        -ArgumentList $workerArgs `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru
     Write-Host "[restart] 后台 Worker 已启动 (pid $($workerProcess.Id), run $RunId)；结果见 logs\restart.log"
     exit 0
@@ -248,8 +252,10 @@ try {
     $quotedStart = '"' + $startWithProxyScript + '"'
     $launcherOut = Join-Path $logDir "restart.launch.$RunId.out.log"
     $launcherErr = Join-Path $logDir "restart.launch.$RunId.err.log"
+    $launcherArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedStart, '-Proxy', $Proxy, '-Background', '-LockHeld')
+    if ($DirectUpstreams) { $launcherArgs += '-DirectUpstreams' }
     $launcher = Start-Process -FilePath (Resolve-PowerShellHost) `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedStart, '-Proxy', $Proxy, '-Background', '-LockHeld') `
+        -ArgumentList $launcherArgs `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $launcherOut -RedirectStandardError $launcherErr
     Write-RestartLog 'INFO' "launcher_started pid=$($launcher.Id)"
