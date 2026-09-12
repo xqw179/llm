@@ -2,12 +2,14 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { api } from '../api.js';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
+import { confirmAction } from '../confirm.jsx';
 import DailyUsageCard from '../components/observe/DailyUsageCard.jsx';
 import TokenUsageCard from '../components/observe/TokenUsageCard.jsx';
 import ProviderSpeedCard from '../components/observe/ProviderSpeedCard.jsx';
 import SpendCard from '../components/observe/SpendCard.jsx';
 import LatencyTimelineCard from '../components/observe/LatencyTimelineCard.jsx';
 import LogEntry from '../components/observe/LogEntry.jsx';
+import { fmtLogTime } from '../timeFmt.js';
 
 // 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤 + 日志折叠聚合。
 // 本文件只保留页签切换、日志轮询/过滤/折叠与健康表；用量/速度/时间轴等卡片
@@ -127,7 +129,12 @@ export default function ObservePage() {
   }
 
   async function clear() {
-    if (!confirm('清空所有本地日志？（只影响网关内存日志，不影响 provider 侧记录）')) return;
+    if (!(await confirmAction({
+      title: '清空日志',
+      message: '清空所有本地日志？只影响网关内存日志，不影响 provider 侧记录。',
+      danger: true,
+      confirmText: '清空',
+    }))) return;
     try {
       await api.clearLogs();
       lastSeq.current = 0;
@@ -144,6 +151,41 @@ export default function ObservePage() {
     const s = Math.max(0, Math.ceil((e.cooldown_until - Date.now()) / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
+
+  // 健康表排序：点击表头 升序 → 降序 → 恢复默认；空值永远排最后
+  const [sort, setSort] = useState(null);
+  function toggleSort(key) {
+    setSort((prev) => (prev?.key === key
+      ? (prev.dir === 1 ? { key, dir: -1 } : null)
+      : { key, dir: 1 }));
+  }
+  const sortedHealth = useMemo(() => {
+    if (!sort) return health;
+    const valueOf = (e) => {
+      switch (sort.key) {
+        case 'provider': return e.provider_id || '';
+        case 'model': return e.model || '';
+        case 'success': {
+          const total = (e.successes || 0) + (e.failures || 0);
+          return total > 0 ? (e.successes || 0) / total : null;
+        }
+        case 'ewma': return Number.isFinite(e.ewma_latency_ms) ? e.ewma_latency_ms : null;
+        case 'selections': return e.selections || 0;
+        case 'failures': return e.consecutive_failures || 0;
+        case 'last_ok': return e.last_success_at ? Date.parse(e.last_success_at) : null;
+        default: return null;
+      }
+    };
+    return [...health].sort((a, b) => {
+      const va = valueOf(a);
+      const vb = valueOf(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      if (typeof va === 'string') return sort.dir * va.localeCompare(vb);
+      return sort.dir * (va - vb);
+    });
+  }, [health, sort]);
 
   // 过滤选项从当前已渲染日志派生：模型/provider 下拉不需要全量枚举
   const knownModels = useMemo(
@@ -217,16 +259,24 @@ export default function ObservePage() {
       {tab === 'health' && (
         <>
           <LatencyTimelineCard logs={items} />
-          <div className="card">
+          <div className="card table-scroll">
           <table>
             <thead>
               <tr>
-                <th>Provider</th><th>模型</th><th>可用</th><th>成功率</th><th>EWMA 延迟</th><th>选择次数</th><th>连续失败</th>
-                <th>最近错误</th><th>冷却剩余</th><th>最近成功</th><th></th>
+                <SortTh label="Provider" sortKey="provider" sort={sort} onSort={toggleSort} />
+                <SortTh label="模型" sortKey="model" sort={sort} onSort={toggleSort} />
+                <th>可用</th>
+                <SortTh label="成功率" sortKey="success" sort={sort} onSort={toggleSort} />
+                <SortTh label="EWMA 延迟" sortKey="ewma" sort={sort} onSort={toggleSort} />
+                <SortTh label="选择次数" sortKey="selections" sort={sort} onSort={toggleSort} />
+                <SortTh label="连续失败" sortKey="failures" sort={sort} onSort={toggleSort} />
+                <th>最近错误</th><th>冷却剩余</th>
+                <SortTh label="最近成功" sortKey="last_ok" sort={sort} onSort={toggleSort} />
+                <th></th>
               </tr>
             </thead>
             <tbody>
-              {health.map((e) => (
+              {sortedHealth.map((e) => (
                 <tr key={`${e.provider_id}::${e.model}`}>
                   <td>{e.provider_id}</td>
                   <td>{e.model}</td>
@@ -237,7 +287,7 @@ export default function ObservePage() {
                   <td>{e.consecutive_failures}</td>
                   <td>{e.last_error || '-'}</td>
                   <td className="cooldown-left">{cooldownLeft(e)}</td>
-                  <td>{e.last_success_at ? new Date(e.last_success_at).toLocaleTimeString() : '-'}</td>
+                  <td>{e.last_success_at ? fmtLogTime(e.last_success_at) : '-'}</td>
                   <td>
                     <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
                     <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
@@ -334,7 +384,7 @@ export default function ObservePage() {
                     {run.provider_id !== '-' && <span className="meta">→ {run.provider_id}</span>}
                     <span className="badge muted" title="窗口内连续成功的同路由请求折叠计数">×{run.count}</span>
                   </span>
-                  <span className="meta">最近 {run.lastAt ? new Date(run.lastAt).toLocaleTimeString() : '-'}{open ? ' · 点击收起' : ' · 点击展开'}</span>
+                  <span className="meta">最近 {run.lastAt ? fmtLogTime(run.lastAt) : '-'}{open ? ' · 点击收起' : ' · 点击展开'}</span>
                 </div>
                 {open && logsOfRun(filtered, run).map((log) => (
                   <div key={log.seq} style={{ paddingLeft: 16 }}>
@@ -353,5 +403,20 @@ export default function ObservePage() {
         </div>
       )}
     </div>
+  );
+}
+
+function SortTh({ label, sortKey, sort, onSort }) {
+  const active = sort?.key === sortKey;
+  return (
+    <th
+      className="th-sort"
+      onClick={() => onSort(sortKey)}
+      aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}
+      title={`按${label}排序`}
+    >
+      {label}
+      <span className="sort-arrow">{active ? (sort.dir === 1 ? '▲' : '▼') : ''}</span>
+    </th>
   );
 }

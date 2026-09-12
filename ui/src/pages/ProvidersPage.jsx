@@ -5,6 +5,8 @@ import {
   groupProviders, missingTypes,
 } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
+import { confirmAction } from '../confirm.jsx';
+import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '' };
@@ -71,7 +73,9 @@ export default function ProvidersPage() {
   // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
   const [formOpen, setFormOpen] = useState(false);
   const firstFieldRef = useRef(null);
+  const modalCardRef = useRef(null);
   const reloadSeq = useRef(0);
+  useFocusTrap(modalCardRef, formOpen);
 
   async function fetchBalance(id) {
     setBalance((prev) => ({ ...prev, [id]: { loading: true, data: prev[id]?.data, error: null } }));
@@ -212,7 +216,12 @@ export default function ProvidersPage() {
   }
 
   async function remove(id) {
-    if (!confirm(`删除 provider "${id}"？同时会从所有 model routes 中移除它。`)) return;
+    if (!(await confirmAction({
+      title: '删除 provider',
+      message: `删除 provider "${id}"？同时会从所有 model routes 中移除它。`,
+      danger: true,
+      confirmText: '删除',
+    }))) return;
     try {
       await api.deleteProvider(id);
       await reload();
@@ -399,9 +408,9 @@ export default function ProvidersPage() {
             <tr><th>ID</th><th>名称</th><th>Base URL</th><th>状态</th><th></th></tr>
           </thead>
           <tbody>
-            {listLoading && (
-              <tr><td colSpan={5} className="list-state">正在加载 provider…</td></tr>
-            )}
+            {listLoading && [82, 64, 74, 58].map((w, i) => (
+              <tr key={i}><td colSpan={5} className="list-state"><div className="skeleton-row" style={{ width: `${w}%` }} /></td></tr>
+            ))}
             {!listLoading && listError && (
               <tr>
                 <td colSpan={5} className="list-state list-state-error">
@@ -549,7 +558,7 @@ export default function ProvidersPage() {
 
       {formOpen && (
         <div className="modal-backdrop" onClick={cancelEdit}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" ref={modalCardRef} onClick={(e) => e.stopPropagation()}>
             <h3 className="modal-title">{editingId ? `编辑 provider: ${editingId}` : '新增 provider'}</h3>
             {error && <div className="alert err">{error}</div>}
         <form onSubmit={submit}>

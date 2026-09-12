@@ -4,6 +4,7 @@ import { groupProviders, credentialLabelOf } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
+import { confirmAction } from '../confirm.jsx';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
 // Routing 页来回切换时上次的扫描结果不丢。
@@ -103,7 +104,12 @@ export default function RoutesPage() {
 
   async function removeModel(model, e) {
     e.stopPropagation();
-    if (!confirm(`删除模型路由 "${model}"？`)) return;
+    if (!(await confirmAction({
+      title: '删除路由',
+      message: `删除模型路由 "${model}"？`,
+      danger: true,
+      confirmText: '删除',
+    }))) return;
     try {
       await api.deleteRoute(model);
       await reload();
@@ -279,7 +285,11 @@ export default function RoutesPage() {
   //   已注册路由的模型：有缺挂载 -> patchable（点标签补挂缺的站）；全挂齐 -> covered
   //   没注册过的模型 -> addable（点标签创建路由并挂上全部支持站）
   async function attachMissing(model, missing) {
-    if (!confirm(`把 ${missing.join(', ')} 追加进 "${model}" 的优先级末尾？`)) return;
+    if (!(await confirmAction({
+      title: '追加 Provider',
+      message: `把 ${missing.join(', ')} 追加进 "${model}" 的优先级末尾？`,
+      confirmText: '追加',
+    }))) return;
     try {
       let list = [...(routes[model] || [])];
       for (const pid of missing) {
@@ -294,7 +304,11 @@ export default function RoutesPage() {
   }
 
   async function registerModel(model, supporters) {
-    if (!confirm(`创建路由 "${model}" 并挂上 ${supporters.join(', ')}？个别 id 可能是 embedding/绘图类、不能对话，建好后建议在测试控制台验证。`)) return;
+    if (!(await confirmAction({
+      title: '创建路由',
+      message: `创建路由 "${model}" 并挂上 ${supporters.join(', ')}？个别 id 可能是 embedding/绘图类、不能对话，建好后建议在测试控制台验证。`,
+      confirmText: '创建',
+    }))) return;
     try {
       await api.setRoute(model, supporters.map((pid, i) => ({ provider_id: pid, priority: i + 1, enabled: true })));
       await reload();

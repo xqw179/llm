@@ -1,7 +1,11 @@
 import { goTest } from '../../nav.js';
+import { fmtLogTime } from '../../timeFmt.js';
+import { formatTokens } from '../../tokenUsage.js';
+import CopyButton from '../CopyButton.jsx';
 
 // 单条请求日志行：状态徽章 + 模型/路由/客户端标签 + 首帧与 failover 时间线。
-// expanded 时展示完整 JSON 与「去测试控制台复现」入口。
+// expanded 时展示关键字段表格、复制 JSON 与「去测试控制台复现」入口，
+// 原始 JSON 折叠在 <details> 里。
 export default function LogEntry({ log, expanded, onToggle }) {
   function statusBadge(status) {
     if (!status) return <span className="badge muted">-</span>;
@@ -50,7 +54,7 @@ export default function LogEntry({ log, expanded, onToggle }) {
           {ttftMs !== null && (
             <span title="首帧到达时刻（从发起到上游回首个 SSE 事件），用于区分 prefill 与解码">首帧 {ttftMs}ms · </span>
           )}
-          {new Date(log.at).toLocaleTimeString()} · {log.duration_ms}ms
+          {fmtLogTime(log.at)} · {log.duration_ms}ms
         </span>
       </div>
       {/* failover 时把 attempts 时间轴直接展开，不用点开也看到每段浪费多久 */}
@@ -66,14 +70,39 @@ export default function LogEntry({ log, expanded, onToggle }) {
       )}
       {expanded && (
         <div>
-          {log.model && (
-            <div style={{ margin: '6px 0' }}>
+          <div className="log-detail-grid">
+            {[
+              ['模型', log.model],
+              ['Provider', log.provider_id],
+              ['客户端', [log.client_kind, log.client_agent && log.client_agent !== 'unknown' ? log.client_agent : null].filter(Boolean).join(' · ')],
+              ['状态', log.final_status ?? '-'],
+              ['总耗时', log.duration_ms != null ? `${log.duration_ms} ms` : null],
+              ['首帧 TTFT', ttftMs !== null ? `${ttftMs} ms` : null],
+              ['输入 tokens', typeof log.input_tokens === 'number' ? formatTokens(log.input_tokens) : null],
+              ['输出 tokens', typeof log.output_tokens === 'number' ? formatTokens(log.output_tokens) : null],
+              ['缓存命中/写入', (log.cache_read_tokens > 0 || log.cache_write_tokens > 0)
+                ? `${formatTokens(log.cache_read_tokens || 0)} / ${formatTokens(log.cache_write_tokens || 0)}`
+                : null],
+              ['成本', typeof log.cost === 'number' ? `$${log.cost.toFixed(6)}` : null],
+              ['finish_reason', log.finish_reason],
+              ['请求时间', log.at ? new Date(log.at).toLocaleString() : null],
+              ['seq', log.seq],
+            ].filter(([, v]) => v != null && v !== '').map(([k, v]) => (
+              <span className="kv" key={k}><b>{k}</b><span>{v}</span></span>
+            ))}
+          </div>
+          <div className="row" style={{ margin: '6px 0' }}>
+            {log.model && (
               <button className="btn secondary" onClick={() => goTest(log.model)}>
                 去测试控制台复现（{log.model}{log.provider_id ? ` → ${log.provider_id}` : ''}）
               </button>
-            </div>
-          )}
-          <pre>{JSON.stringify(log, null, 2)}</pre>
+            )}
+            <CopyButton text={JSON.stringify(log, null, 2)} title="复制原始 JSON" />
+          </div>
+          <details className="log-raw-json">
+            <summary>原始 JSON</summary>
+            <pre>{JSON.stringify(log, null, 2)}</pre>
+          </details>
         </div>
       )}
     </div>

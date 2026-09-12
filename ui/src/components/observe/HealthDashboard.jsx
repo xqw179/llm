@@ -51,18 +51,18 @@ export default function HealthDashboard() {
         <span className="meta">{recent.length > 0 ? `样本 ${recent.length} 条` : '暂无近 1 小时请求'}</span>
       </div>
 
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', margin: '10px 0' }}>
+      <div className="stat-tile-row">
         {[
           {
             label: '近1小时错误率',
             value: errRate == null ? '—' : `${errRate.toFixed(1)}%`,
-            color: errRate == null ? 'var(--muted)' : errRate >= 10 ? 'var(--err, #d9534f)' : errRate > 0 ? 'var(--warn, #f0ad4e)' : 'var(--ok, #5cb85c)',
+            color: errRate == null ? 'var(--muted)' : errRate >= 10 ? 'var(--err)' : errRate > 0 ? 'var(--warn)' : 'var(--ok)',
             hint: `${recentFail.length} 失败 / ${recent.length} 请求`,
           },
           {
             label: '冷却中 Provider',
             value: String(coolingNames.length),
-            color: coolingNames.length > 0 ? 'var(--err, #d9534f)' : 'var(--ok, #5cb85c)',
+            color: coolingNames.length > 0 ? 'var(--err)' : 'var(--ok)',
             hint: coolingNames.length > 0 ? coolingNames.join('、') : '全部可用',
           },
           {
@@ -78,17 +78,10 @@ export default function HealthDashboard() {
             hint: '来自持久总账的 UTC 日桶',
           },
         ].map((s) => (
-          <div
-            key={s.label}
-            title={s.hint}
-            style={{
-              flex: '1 1 150px', minWidth: 150, background: 'var(--panel-2)',
-              border: '1px solid var(--border)', borderRadius: 8, padding: '10px 12px',
-            }}
-          >
-            <div style={{ fontSize: 20, fontWeight: 700, color: s.color }}>{s.value}</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{s.label}</div>
-            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2, opacity: 0.8 }}>{s.hint}</div>
+          <div key={s.label} className="stat-tile" title={s.hint}>
+            <div className="stat-tile-value" style={{ color: s.color }}>{s.value}</div>
+            <div className="stat-tile-label">{s.label}</div>
+            <div className="stat-tile-hint">{s.hint}</div>
           </div>
         ))}
       </div>
@@ -96,7 +89,7 @@ export default function HealthDashboard() {
       <LatencyTimelineCard logs={logs} />
 
       {broken.length > 0 && (
-        <div className="observe-hint" style={{ color: 'var(--err, #d9534f)' }}>
+        <div className="observe-hint" style={{ color: 'var(--err)' }}>
           ⚠ 连续失败 ≥3：{broken.map((b) => `${b.provider_id}×${b.consecutive}`).join('、')}
         </div>
       )}

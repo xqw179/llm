@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState } from 'react';
+import { useFocusTrap } from './useFocusTrap.js';
+
+let enqueue = null;
+
+export function confirmAction(opts = {}) {
+  return new Promise((resolve) => {
+    if (!enqueue) { resolve(false); return; }
+    enqueue(opts, resolve);
+  });
+}
+
+export default function ConfirmDialogHost() {
+  const [req, setReq] = useState(null);
+  const queueRef = useRef([]);
+  const currentRef = useRef(null);
+  const confirmBtnRef = useRef(null);
+  const cardRef = useRef(null);
+  useFocusTrap(cardRef, Boolean(req));
+
+  useEffect(() => {
+    enqueue = (opts, resolve) => {
+      queueRef.current.push({ ...opts, resolve });
+      pump();
+    };
+    function pump() {
+      if (currentRef.current || queueRef.current.length === 0) return;
+      currentRef.current = queueRef.current.shift();
+      setReq(currentRef.current);
+    }
+    return () => { enqueue = null; };
+  }, []);
+
+  function finish(ok) {
+    const r = currentRef.current;
+    if (!r) return;
+    currentRef.current = null;
+    r.resolve(ok);
+    const next = queueRef.current.shift() || null;
+    currentRef.current = next;
+    setReq(next);
+  }
+
+  useEffect(() => {
+    if (!req) return undefined;
+    const t = requestAnimationFrame(() => confirmBtnRef.current?.focus());
+    const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+    window.addEventListener('keydown', onKey);
+    return () => { cancelAnimationFrame(t); window.removeEventListener('keydown', onKey); };
+  }, [req]);
+
+  if (!req) return null;
+  return (
+    <div className="modal-backdrop" onClick={() => finish(false)}>
+      <div
+        ref={cardRef}
+        className="modal-card confirm-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={req.title || '确认操作'}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="modal-title">{req.title || '确认操作'}</h3>
+        <div className="confirm-message">{req.message}</div>
+        <div className="row confirm-actions">
+          <button
+            ref={confirmBtnRef}
+            className={req.danger ? 'btn danger' : 'btn'}
+            onClick={() => finish(true)}
+          >
+            {req.confirmText || '确认'}
+          </button>
+          <button className="btn secondary" onClick={() => finish(false)}>取消</button>
+        </div>
+      </div>
+    </div>
+  );
+}

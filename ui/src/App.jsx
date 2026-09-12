@@ -9,6 +9,7 @@ import OverviewPage from './pages/OverviewPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
 import ToastHost from './toast.jsx';
 import { toast } from './toast.jsx';
+import ConfirmDialogHost from './confirm.jsx';
 import FailureBanner from './components/FailureBanner.jsx';
 
 const PAGES = [
@@ -82,6 +83,7 @@ export default function App() {
         </div>
       )}
       <ToastHost />
+      <ConfirmDialogHost />
       <div className="app">
         <aside className="sidebar">
         <h1>Local LLM Gateway</h1>

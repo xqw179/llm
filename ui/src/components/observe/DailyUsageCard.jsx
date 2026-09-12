@@ -35,7 +35,7 @@ export default function DailyUsageCard() {
       </div>
 
       {/* 今日置顶：进观测页第一眼先看到今天跑了多少 */}
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+      <div className="stat-tile-row" style={{ marginBottom: 10 }}>
         {[
           { label: `今日（${todayUtc}）调用`, value: String(today.calls), color: 'var(--text)' },
           { label: '输入', value: formatTokens(today.input_tokens), color: 'var(--text)' },
@@ -43,15 +43,9 @@ export default function DailyUsageCard() {
           { label: '缓存命中', value: formatTokens(today.cache_read_tokens), color: 'var(--ok)' },
           { label: '估算花费', value: `$${Number(today.cost_usd || 0).toFixed(6)}`, color: 'var(--text)' },
         ].map((s) => (
-          <div
-            key={s.label}
-            style={{
-              flex: '1 1 120px', minWidth: 120, background: 'var(--panel-2)',
-              border: '1px solid var(--border)', borderRadius: 8, padding: '10px 12px',
-            }}
-          >
-            <div style={{ fontSize: 20, fontWeight: 700, color: s.color }}>{s.value}</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{s.label}</div>
+          <div key={s.label} className="stat-tile">
+            <div className="stat-tile-value" style={{ color: s.color }}>{s.value}</div>
+            <div className="stat-tile-label">{s.label}</div>
           </div>
         ))}
       </div>

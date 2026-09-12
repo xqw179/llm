@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { confirmAction } from '../confirm.jsx';
 
 function uniqueRouteEntries(routes, model) {
   const seen = new Set();
@@ -73,7 +74,11 @@ export default function TestConsolePage() {
 
   async function runAllProviders() {
     if (!model || targets.length === 0 || loading || batchRunning) return;
-    if (!confirm(`将按优先级逐个测试模型「${model}」的 ${targets.length} 个 provider。每个 provider 都会真实请求上游，可能产生费用，继续吗？`)) return;
+    if (!(await confirmAction({
+      title: '批量测试',
+      message: `将按优先级逐个测试模型「${model}」的 ${targets.length} 个 provider。每个 provider 都会真实请求上游，可能产生费用。`,
+      confirmText: '开始测试',
+    }))) return;
 
     setResult(null);
     setBatchRunning(true);

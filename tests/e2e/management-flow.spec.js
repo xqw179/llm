@@ -53,8 +53,9 @@ test('查看 provider、扫描模型、配置路由并完成测试请求', async
   await expect(page.getByText('demo · 2 个')).toBeVisible();
   const newModel = page.locator('code.model-chip', { hasText: 'new-upstream-model' });
   await expect(newModel).toBeVisible();
-  page.once('dialog', (dialog) => dialog.accept());
   await newModel.click();
+  await expect(page.locator('.confirm-card')).toBeVisible();
+  await page.locator('.confirm-card').getByRole('button', { name: '创建' }).click();
   await expect(page.locator('.model-name', { hasText: 'new-upstream-model' })).toBeVisible();
 
   await page.getByRole('button', { name: '测试控制台' }).click();
