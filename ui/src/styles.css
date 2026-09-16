@@ -431,14 +431,27 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 
 
 
-/* 网关凭据/权限告警条：默认 key、共享 key 兼容或远程管理关闭时出现。 */
-.warning-banner {
-  padding: 8px 16px;
-  font-size: 13px;
-  background: #4a2c1a;
-  color: #ffb46b;
-  border-bottom: 1px solid #6b4224;
+/* 顶部通知条：凭据告警与故障横幅合并，多条折叠为一行摘要 */
+.notif-strip { margin-bottom: 12px; border-radius: 6px; padding: 8px 12px; font-size: 13px; }
+.notif-strip.warning-inline {
+  background: #4a2c1a; color: #ffb46b; border: 1px solid #6b4224;
 }
+.notif-strip.alert.err { background: rgba(239,90,90,0.1); border: 1px solid rgba(239,90,90,0.3); color: var(--text); }
+.notif-summary {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  background: none; border: 0; color: inherit; cursor: pointer;
+  font-size: 13px; padding: 2px 0; text-align: left;
+}
+.notif-item { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.notif-item + .notif-item { border-top: 1px solid rgba(255,255,255,0.08); }
+.notif-icon { flex-shrink: 0; }
+.notif-toggle { flex-shrink: 0; text-decoration: underline; font-size: 12px; opacity: 0.85; }
+.notif-toggle-row {
+  display: block; width: 100%; margin-top: 6px;
+  background: none; border: 0; color: inherit; cursor: pointer;
+  font-size: 12px; text-align: right; opacity: 0.85; text-decoration: underline;
+}
+.notif-action { font-size: 12px; flex-shrink: 0; }
 
 /* 弹窗:Providers 页新增/编辑用。遮罩点击关闭,内容卡沿用面板色。 */
 .modal-backdrop {

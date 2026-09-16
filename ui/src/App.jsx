@@ -10,7 +10,7 @@ import CopyButton from './components/CopyButton.jsx';
 import ToastHost from './toast.jsx';
 import { toast } from './toast.jsx';
 import ConfirmDialogHost from './confirm.jsx';
-import FailureBanner from './components/FailureBanner.jsx';
+import NotificationStrip from './components/NotificationStrip.jsx';
 
 const PAGES = [
   { id: 'overview', label: '首页总览' },
@@ -75,15 +75,6 @@ export default function App() {
 
   return (
     <>
-      {(security?.local_api_key_is_default || security?.admin_api_key_is_default || security?.admin_api_key_uses_local_fallback || security?.admin_api_key_required_for_remote) && (
-        <div className="warning-banner" role="alert">
-          ⚠ 网关凭据尚未安全配置。
-          {security?.local_api_key_is_default && ' 请更换公开的 gateway.local_api_key。'}
-          {security?.admin_api_key_is_default && ' 请更换公开的 gateway.admin_api_key。'}
-          {security?.admin_api_key_uses_local_fallback && ' 管理端目前兼容复用 local_api_key，请配置独立 admin_api_key。'}
-          {security?.admin_api_key_required_for_remote && ' 当前是非回环监听且未配置 admin_api_key，管理功能已关闭；请先编辑 config/providers.json。'}
-        </div>
-      )}
       <ToastHost />
       <ConfirmDialogHost />
       <div className="app">
@@ -150,7 +141,8 @@ export default function App() {
         >
           ☰
         </button>
-        <FailureBanner
+        <NotificationStrip
+          security={security}
           logs={bannerLogs}
           dismissed={bannerDismissed}
           onDismiss={(pid) => setBannerDismissed((prev) => [...prev, pid])}
