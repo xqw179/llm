@@ -168,19 +168,15 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .copy-btn:hover { color: var(--ok); border-color: var(--ok); }
 
 .providers-page {
-  --provider-bg: #ffffff;
-  --provider-surface: #f0f4f8;
-  --provider-border: #d9e2ec;
-  --provider-text: #1f2933;
-  --provider-muted: #52606d;
-  --text: var(--provider-text);
-  --muted: var(--provider-muted);
-  --danger: #b42318;
-  --panel: var(--provider-bg);
-  --panel-2: var(--provider-surface);
-  --border: var(--provider-border);
+  /* 与全局暗色主题统一：provider 变量映射到面板色，不再整体反转成亮色 */
+  --provider-bg: var(--panel);
+  --provider-surface: var(--panel-2);
+  --provider-border: var(--border);
+  --provider-text: var(--text);
+  --provider-muted: var(--muted);
+  --danger: var(--err);
   min-height: calc(100vh - 48px); margin: -24px -32px; padding: 24px 32px;
-  background: var(--provider-bg); color: var(--provider-text); font-weight: 600;
+  background: var(--bg); color: var(--text); font-weight: 600;
 }
 .providers-heading h2 { margin: 0 0 2px; }
 .providers-toolbar { justify-content: flex-end; }
@@ -208,7 +204,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
   background: var(--provider-bg); border-color: var(--provider-border); color: var(--provider-text);
 }
 .providers-page .modal-card input,
-.providers-page .modal-card select { background: var(--provider-bg); color: var(--provider-text); border-color: var(--provider-border); }
+.providers-page .modal-card select { background: var(--provider-surface); color: var(--provider-text); border-color: var(--provider-border); }
 
 .providers-page .providers-hint { color: var(--provider-muted); font-size: 13px; margin-top: -4px; }
 .provider-inline-row { background: var(--provider-surface); }
@@ -226,9 +222,9 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 }
 .providers-page input,
 .providers-page select,
-.providers-page textarea { background: var(--provider-bg); border-color: var(--provider-border); color: var(--provider-text); font-weight: 600; }
+.providers-page textarea { background: var(--provider-surface); border-color: var(--provider-border); color: var(--provider-text); font-weight: 600; }
 .providers-page button.btn.secondary { background: var(--provider-surface); border-color: var(--provider-border); color: var(--provider-text); font-weight: 700; }
-.providers-page .providers-card .provider-menu-popover { background: var(--provider-bg); border-color: #bcccdc; }
+.providers-page .providers-card .provider-menu-popover { background: var(--provider-bg); border-color: var(--provider-border); }
 .providers-page .providers-card .provider-menu-popover button { color: var(--provider-text); font-weight: 600; }
 .providers-page .providers-card .provider-menu-popover button:hover,
 .providers-page .providers-card .provider-menu-popover button:focus-visible { background: var(--provider-surface); }
