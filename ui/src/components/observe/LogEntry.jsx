@@ -85,7 +85,7 @@ export default function LogEntry({ log, expanded, onToggle }) {
                 : null],
               ['成本', typeof log.cost === 'number' ? `$${log.cost.toFixed(6)}` : null],
               ['finish_reason', log.finish_reason],
-              ['请求时间', log.at ? new Date(log.at).toLocaleString() : null],
+              ['请求时间', log.at ? fmtLogTime(log.at) : null],
               ['seq', log.seq],
             ].filter(([, v]) => v != null && v !== '').map(([k, v]) => (
               <span className="kv" key={k}><b>{k}</b><span>{v}</span></span>

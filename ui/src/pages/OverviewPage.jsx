@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import HealthDashboard from '../components/observe/HealthDashboard.jsx';
+import { fmtLogTime } from '../timeFmt.js';
 import { toast } from '../toast.jsx';
 
 const EMPTY = { counts: {}, registered_models: [], upstream_models: [], healthy_models: [], provider_status: [], sidecar: null, catalog: {} };
@@ -98,7 +99,7 @@ export default function OverviewPage() {
       </div>
       <div className="card compact overview-card">
         <div className="row between overview-control-row">
-          <div><strong>模型目录</strong><div className="observe-hint">最近扫描：{data.catalog?.last_scanned_at ? new Date(data.catalog.last_scanned_at).toLocaleString() : '尚未扫描'}</div></div>
+          <div><strong>模型目录</strong><div className="observe-hint">最近扫描：{data.catalog?.last_scanned_at ? fmtLogTime(data.catalog.last_scanned_at) : '尚未扫描'}</div></div>
           <div className="row">
             <label className="overview-inline-control"><input type="checkbox" checked={catalogDraft.enabled} disabled={catalogSaving} onChange={(e) => saveCatalog(e.target.checked, catalogDraft.intervalMinutes)} /> 自动扫描</label>
             <select aria-label="自动扫描周期" value={catalogDraft.intervalMinutes} disabled={catalogSaving} onChange={(e) => saveCatalog(catalogDraft.enabled, e.target.value)}>
@@ -107,7 +108,7 @@ export default function OverviewPage() {
             <button className="btn secondary" disabled={catalogSaving || scanning || scheduler?.running} onClick={scanNow}>{scanning || scheduler?.running ? '扫描中…' : '立即扫描'}</button>
           </div>
         </div>
-        {scheduler?.enabled && <div className="observe-hint overview-reason">下次扫描：{scheduler.next_run_at ? new Date(scheduler.next_run_at).toLocaleString() : '正在安排'}；自动与手动扫描共享同一运行锁。</div>}
+        {scheduler?.enabled && <div className="observe-hint overview-reason">下次扫描：{scheduler.next_run_at ? fmtLogTime(scheduler.next_run_at) : '正在安排'}；自动与手动扫描共享同一运行锁。</div>}
         <div className="overview-model-columns">
           <ModelGroup title="已注册路由模型" models={data.registered_models} />
           <ModelGroup title="上游声明模型" models={data.upstream_models} />
@@ -178,7 +179,7 @@ export default function OverviewPage() {
           {(data.routing_previews || []).length === 0 && <span className="empty-state">暂无已注册模型。</span>}
         </div>
       </div>
-      {(data.catalog?.events || []).length > 0 && <div className="card compact overview-card"><strong>最近模型变化</strong><div className="catalog-events">{data.catalog.events.slice(0, 12).map((event, index) => <div key={`${event.time}-${event.provider_id}-${event.model_id || ''}-${index}`}><span className="observe-hint">{new Date(event.time).toLocaleString()}</span><code>{event.provider_id}</code><span>{eventLabel(event)}</span>{event.model_id && <code>{event.model_id}</code>}</div>)}</div></div>}
+      {(data.catalog?.events || []).length > 0 && <div className="card compact overview-card"><strong>最近模型变化</strong><div className="catalog-events">{data.catalog.events.slice(0, 12).map((event, index) => <div key={`${event.time}-${event.provider_id}-${event.model_id || ''}-${index}`}><span className="observe-hint">{fmtLogTime(event.time)}</span><code>{event.provider_id}</code><span>{eventLabel(event)}</span>{event.model_id && <code>{event.model_id}</code>}</div>)}</div></div>}
       <div className="card compact overview-card">
         <div className="row between"><strong>运行状态</strong><span className={`badge ${sidecar?.status === 'online' || sidecar?.status === 'not_required' ? 'ok' : 'warn'}`}>Merge sidecar：{sidecarLabel}</span></div>
         {sidecar?.reason && <div className="observe-hint overview-reason">{sidecar.reason}</div>}
