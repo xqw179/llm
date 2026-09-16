@@ -19,7 +19,8 @@ import urllib.request
 import urllib.error
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8788
-UPSTREAM = "https://api-gateway.merge.dev"
+UPSTREAM = os.environ.get("LOCAL_LLM_GATEWAY_MGW_UPSTREAM",
+                          "https://api-gateway.merge.dev")
 MGW_AUTH_ENV = "LOCAL_LLM_GATEWAY_MGW_TOKEN"
 MGW_AUTH_HEADER = "X-Local-LLM-Gateway-MGW-Token"
 MGW_AUTH_TOKEN = os.environ.get(MGW_AUTH_ENV, "")
