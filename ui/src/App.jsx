@@ -29,6 +29,7 @@ function pageFromHash() {
 
 export default function App() {
   const [page, setPage] = useState(pageFromHash);
+  const [navOpen, setNavOpen] = useState(false);
   const [pingOk, setPingOk] = useState(null);
   const [keyInput, setKeyInput] = useState(getAdminKey());
   const [security, setSecurity] = useState(null);
@@ -86,7 +87,7 @@ export default function App() {
       <ToastHost />
       <ConfirmDialogHost />
       <div className="app">
-        <aside className="sidebar">
+        <aside className={`sidebar${navOpen ? ' open' : ''}`}>
         <h1>Local LLM Gateway</h1>
         <nav>
           {PAGES.slice(0, -1).map((p) => (
@@ -94,7 +95,7 @@ export default function App() {
               key={p.id}
               className={page === p.id ? 'active' : ''}
               aria-current={page === p.id ? 'page' : undefined}
-              onClick={() => { window.location.hash = p.id; }}
+              onClick={() => { window.location.hash = p.id; setNavOpen(false); }}
             >
               {p.label}
             </button>
@@ -107,7 +108,7 @@ export default function App() {
                 key={p.id}
                 className={`radar-nav ${page === p.id ? 'active' : ''}`}
                 aria-current={page === p.id ? 'page' : undefined}
-                onClick={() => { window.location.hash = p.id; }}
+                onClick={() => { window.location.hash = p.id; setNavOpen(false); }}
               >
                 {p.label}
               </button>
@@ -139,7 +140,16 @@ export default function App() {
           </button>
         </div>
       </aside>
+      {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
       <main className="main">
+        <button
+          className="nav-toggle"
+          aria-label="切换导航"
+          aria-expanded={navOpen}
+          onClick={() => setNavOpen((v) => !v)}
+        >
+          ☰
+        </button>
         <FailureBanner
           logs={bannerLogs}
           dismissed={bannerDismissed}

@@ -35,6 +35,31 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .sidebar nav a:hover, .sidebar nav button:hover { color: var(--text); }
 .radar-nav { font-size: 13px; }
 
+/* 窄屏抽屉式导航：宽屏下按钮不渲染、侧栏保持静态布局 */
+.nav-toggle { display: none; }
+.nav-backdrop {
+  position: fixed; inset: 0; z-index: 140;
+  background: rgba(0,0,0,0.5);
+}
+@media (min-width: 761px) { .nav-backdrop { display: none; } }
+
+@media (max-width: 760px) {
+  .nav-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 36px; height: 36px; margin-bottom: 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text); font-size: 15px; cursor: pointer;
+  }
+  .sidebar {
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 150;
+    width: 200px; overflow-y: auto;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 0 24px rgba(0,0,0,0.45);
+  }
+  .sidebar.open { transform: none; }
+}
+
 .main { flex: 1; padding: 24px 32px; max-width: 1360px; }
 .main h2 { margin-top: 0; font-size: 20px; }
 
