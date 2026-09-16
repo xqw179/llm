@@ -34,6 +34,9 @@ const GATEWAY_DEFAULTS = {
   // 上限只在没值时兜底；设大不会多计费。仅影响 anthropic-messages 上游，
   // 不影响 OpenAI/Responses 路径。可在路由级用 default_max_tokens 覆盖。
   default_max_tokens: 8192,
+  network_mode: 'proxy-all',
+  mgw_proxy: '',
+  allowed_hosts: [],
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
@@ -48,7 +51,7 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validHttpUrl(value) {
+export function validHttpUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
     const url = new URL(value);
@@ -146,6 +149,23 @@ function validateGateway(gateway) {
   }
   if (!Number.isFinite(gateway.health_ewma_alpha) || gateway.health_ewma_alpha <= 0 || gateway.health_ewma_alpha > 1) {
     throw new Error('gateway.health_ewma_alpha 必须大于 0 且不超过 1');
+  }
+  if (!['proxy-all', 'split'].includes(gateway.network_mode)) {
+    throw new Error('gateway.network_mode 必须是 proxy-all 或 split');
+  }
+  if (typeof gateway.mgw_proxy !== 'string') throw new Error('gateway.mgw_proxy 必须是字符串');
+  if (gateway.mgw_proxy && !validHttpUrl(gateway.mgw_proxy)) {
+    throw new Error('gateway.mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串');
+  }
+  if (gateway.allowed_hosts != null) {
+    if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {
+      throw new Error('gateway.allowed_hosts 必须是字符串数组');
+    }
+    for (const entry of gateway.allowed_hosts) {
+      if (!entry.trim() || !/^\.[a-z0-9.-]+$/i.test(entry.trim())) {
+        throw new Error('gateway.allowed_hosts 的每一项必须是以点开头的域名后缀，例如 ".example.com"');
+      }
+    }
   }
   for (const field of ['local_api_key', 'admin_api_key']) {
     if (typeof gateway[field] !== 'string') throw new Error(`gateway.${field} 必须是字符串`);

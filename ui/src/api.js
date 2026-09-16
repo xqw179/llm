@@ -60,6 +60,8 @@ async function request(path, options = {}) {
 export const api = {
   ping: () => request('/api/ping', { timeoutMs: 5000 }),
   gatewayConfig: () => request('/api/config/gateway'),
+  networkSettings: () => request('/api/network/settings'),
+  setNetworkSettings: (settings) => request('/api/network/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   overview: () => request('/api/overview'),
   catalog: () => request('/api/catalog'),
   catalogHistory: (limit = 50) => request(`/api/catalog/history?limit=${limit}`),
@@ -93,8 +95,6 @@ export const api = {
   logStatus: () => request('/api/logs/status'),
 
   test: (payload) => request('/api/test', { method: 'POST', body: JSON.stringify(payload) }),
-
-  spend: () => request('/api/spend'),
 
   // token 用量总账（服务端持久累计，跨重启不清零）
   // sinceDays：period_totals / days 是精确日桶；groups 保留活跃组兼容视图

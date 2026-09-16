@@ -7,6 +7,7 @@ import {
   DEFAULT_ADMIN_API_KEY,
   loadConfig,
   validateProviderConfig,
+  validHttpUrl,
 } from '../config/loader.js';
 import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
@@ -497,10 +498,13 @@ export function createAdminRouter(app) {
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
+      'network_mode', 'mgw_proxy',
     ].map((field) => [field, app.cfg.gateway[field]]));
     // is_default 供面板挂常驻告警条;本接口在本地鉴权之后,不构成信息泄露
     res.json({
       ...rest,
+      network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
+      mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
       local_api_key: maskKey(local_api_key),
       local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
       admin_api_key: maskKey(admin_api_key),
@@ -537,6 +541,35 @@ export function createAdminRouter(app) {
       app.cfg.gateway.routing_exploration_interval = explorationInterval;
     });
     res.json({ strategy, profile, exploration_interval: explorationInterval });
+  });
+
+  router.get('/network/settings', (req, res) => {
+    res.json({
+      network_mode: app.cfg.gateway.network_mode || 'proxy-all',
+      mgw_proxy: app.cfg.gateway.mgw_proxy || '',
+      network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
+      mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
+    });
+  });
+
+  router.put('/network/settings', (req, res) => {
+    const networkMode = req.body?.network_mode;
+    const mgwProxy = req.body?.mgw_proxy;
+    if (!['proxy-all', 'split'].includes(networkMode)) {
+      return res.status(400).json({ error: { type: 'invalid_network_settings', message: 'network_mode 必须是 proxy-all 或 split' } });
+    }
+    if (typeof mgwProxy !== 'string' || (mgwProxy && !validHttpUrl(mgwProxy))) {
+      return res.status(400).json({ error: { type: 'invalid_network_settings', message: 'mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串' } });
+    }
+    persistConfigMutation(() => {
+      app.cfg.gateway.network_mode = networkMode;
+      app.cfg.gateway.mgw_proxy = mgwProxy.trim();
+    });
+    res.json({
+      network_mode: app.cfg.gateway.network_mode,
+      mgw_proxy: app.cfg.gateway.mgw_proxy,
+      note: '已写入配置。sidecar 在下次拉起时读取；Node 主进程代理是启动期配置，需重启网关完整生效',
+    });
   });
 
   // Safe configuration export. This endpoint is deliberately the only export

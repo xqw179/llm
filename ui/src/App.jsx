@@ -18,7 +18,8 @@ const PAGES = [
   { id: 'routes', label: 'Models / Routing' },
   { id: 'observe', label: '观测' },
   { id: 'test', label: '测试控制台' },
-  { id: 'radar', label: '免费雷达 ⚡' }, // 扩展功能：上游免费模型实时探活
+  // 扩展功能：上游免费模型实时探活。低频工具，沉到侧栏底部
+  { id: 'radar', label: '免费雷达 ⚡' },
 ];
 
 function pageFromHash() {
@@ -88,7 +89,7 @@ export default function App() {
         <aside className="sidebar">
         <h1>Local LLM Gateway</h1>
         <nav>
-          {PAGES.map((p) => (
+          {PAGES.slice(0, -1).map((p) => (
             <button
               key={p.id}
               className={page === p.id ? 'active' : ''}
@@ -100,6 +101,18 @@ export default function App() {
           ))}
         </nav>
         <div style={{ padding: '16px', borderTop: '1px solid var(--border)', marginTop: 12 }}>
+          <nav>
+            {PAGES.slice(-1).map((p) => (
+              <button
+                key={p.id}
+                className={`radar-nav ${page === p.id ? 'active' : ''}`}
+                aria-current={page === p.id ? 'page' : undefined}
+                onClick={() => { window.location.hash = p.id; }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </nav>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
             网关状态：{pingOk == null ? '检测中…' : pingOk ? <span className="badge ok">在线</span> : <span className="badge err">离线</span>}
           </div>

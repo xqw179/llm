@@ -31,3 +31,24 @@ test('Merge sidecar 专用代理覆盖父环境并收口 NO_PROXY', () => {
   assert.equal(env.no_proxy, '127.0.0.1,localhost,::1');
   assert.equal(env.LOCAL_LLM_GATEWAY_MGW_TOKEN, 'test-token');
 });
+
+test('配置文件的 sidecar 代理在环境变量缺位时生效', () => {
+  const env = buildMgwChildEnv({}, 'test-token', ' http://127.0.0.1:10809 ');
+  assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:10809');
+  assert.equal(env.NO_PROXY, '127.0.0.1,localhost,::1');
+});
+
+test('环境变量优先于配置文件的 sidecar 代理', () => {
+  const env = buildMgwChildEnv(
+    { LOCAL_LLM_GATEWAY_MGW_PROXY: 'http://env-proxy:1' },
+    'test-token',
+    'http://cfg-proxy:2',
+  );
+  assert.equal(env.HTTP_PROXY, 'http://env-proxy:1');
+});
+
+test('环境变量与配置代理都为空时保持父环境原样', () => {
+  const env = buildMgwChildEnv({ HTTP_PROXY: 'http://parent:9' }, 'test-token', '  ');
+  assert.equal(env.HTTP_PROXY, 'http://parent:9');
+  assert.equal(env.no_proxy, undefined);
+});

@@ -33,6 +33,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 }
 .sidebar nav a.active, .sidebar nav button.active { color: var(--text); background: var(--panel-2); border-left: 2px solid var(--accent); }
 .sidebar nav a:hover, .sidebar nav button:hover { color: var(--text); }
+.radar-nav { font-size: 13px; }
 
 .main { flex: 1; padding: 24px 32px; max-width: 1360px; }
 .main h2 { margin-top: 0; font-size: 20px; }
@@ -114,6 +115,12 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .model-filter { flex: 1; min-width: 0; }
 .page-hint { color: var(--muted); font-size: 13px; margin: -4px 0 12px; }
 .scan-card-header strong { font-size: 13px; }
+.scan-details > summary { list-style: none; cursor: pointer; user-select: none; }
+.scan-details > summary::-webkit-details-marker { display: none; }
+.scan-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.scan-summary-title { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
+.scan-summary-counts { display: inline-flex; gap: 8px; font-weight: 500; }
+.scan-details[open] > summary { margin-bottom: 10px; }
 .scan-section { margin-top: 10px; }
 .scan-section-title { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .scan-match-count { margin-bottom: 4px; }
@@ -243,6 +250,9 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-menu-popover button:focus-visible { background: var(--panel-2); }
 .provider-menu-popover button:disabled { opacity: 0.5; cursor: not-allowed; }
 .provider-menu-popover .danger-text { color: var(--err); }
+.route-actions-popover { min-width: 170px; }
+.route-actions-popover .route-limit { padding: 6px 8px; margin-bottom: 4px; white-space: nowrap; }
+.route-actions-popover .route-limit-input { width: 58px; padding: 3px 5px; font-size: 12px; }
 
 .add-provider-select { font-size: 12px; padding: 3px 6px; margin-top: 6px; }
 /* ---- 状态点：健康指示，纯 CSS 无动画 ---- */
@@ -375,6 +385,7 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .runtime-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; padding: 9px 10px; background: var(--panel-2); border-radius: 6px; color: var(--muted); font-size: 12px; }
 .runtime-strip b { color: var(--text); font-weight: 600; }
 .runtime-strip .runtime-warning, .runtime-strip .runtime-warning b { color: var(--err); }
+.network-settings { border-top: 1px dashed var(--border); margin-top: 10px; padding-top: 10px; }
 .route-limit { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .route-limit-input { width: 62px; padding: 3px 5px; font-size: 11px; }
 .usage-days { margin: 0 0 12px; overflow-x: auto; }

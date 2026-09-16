@@ -6,54 +6,17 @@ import { confirmAction } from '../confirm.jsx';
 import DailyUsageCard from '../components/observe/DailyUsageCard.jsx';
 import TokenUsageCard from '../components/observe/TokenUsageCard.jsx';
 import ProviderSpeedCard from '../components/observe/ProviderSpeedCard.jsx';
-import SpendCard from '../components/observe/SpendCard.jsx';
 import LatencyTimelineCard from '../components/observe/LatencyTimelineCard.jsx';
 import LogEntry from '../components/observe/LogEntry.jsx';
 import { fmtLogTime } from '../timeFmt.js';
 
-// 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤 + 日志折叠聚合。
-// 本文件只保留页签切换、日志轮询/过滤/折叠与健康表；用量/速度/时间轴等卡片
+// 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤。
+// 本文件只保留页签切换、日志轮询/过滤与健康表；用量/速度/时间轴等卡片
 // 已拆分到 ui/src/components/observe/ 下的独立文件。
 // 日志轮询走 ?after_seq= 增量接口，只搬新增条目；页面不可见时整体停摆。
 const MAX_RENDERED = 150;
 // 子页签记忆在 sessionStorage：切页回来不丢位置，关浏览器即重置
 const TAB_KEY = 'llgw_observe_tab';
-
-// 日志过滤 + 折叠聚合是纯逻辑：连续同 model+provider+成功 的请求压成一条摘要。
-// 失败请求（final_status>=400 或无状态）永远独立成行且排在最前。
-function collapseSuccessfulLogs(items) {
-  const failures = [];
-  const okRuns = [];        // { model, provider_id, client_kind, count, lastAt, lastSeq }
-  const runMap = new Map(); // key -> okRuns 下标，保持首次出现顺序
-  for (const log of items) {
-    const ok = log.final_status != null && log.final_status < 400;
-    if (!ok) { failures.push(log); continue; }
-    const key = `${log.model || '-'}::${log.provider_id || '-'}::${log.client_kind || '-'}`;
-    if (runMap.has(key)) {
-      const run = okRuns[runMap.get(key)];
-      run.count += 1;
-      if ((log.seq || 0) > (run.lastSeq || 0)) { run.lastSeq = log.seq; run.lastAt = log.at; }
-    } else {
-      runMap.set(key, okRuns.length);
-      okRuns.push({ model: log.model || '-', provider_id: log.provider_id || '-', client_kind: log.client_kind || '-', count: 1, lastSeq: log.seq, lastAt: log.at });
-    }
-  }
-  // 新请求排前面的体验与日志流一致：运行摘要按最新 seq 降序，失败按原有顺序（items 本身新在前）
-  okRuns.sort((a, b) => (b.lastSeq || 0) - (a.lastSeq || 0));
-  // 失败置顶 section 内部按 at 值倒序：最新的失败在最上面，和日志流阅读方向一致
-  failures.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
-  return { failures, okRuns };
-}
-
-// 展开一条折叠运行后的原始成功日志（按 seq 匹配会漏跨轮次条目，直接按 key 过滤全量）
-function logsOfRun(items, run) {
-  return items.filter((l) =>
-    l.final_status != null && l.final_status < 400
-    && (l.model || '-') === run.model
-    && (l.provider_id || '-') === run.provider_id
-    && (l.client_kind || '-') === run.client_kind
-  );
-}
 
 export default function ObservePage() {
   const [tab, setTab] = useState(() => sessionStorage.getItem(TAB_KEY) || 'usage');
@@ -64,9 +27,6 @@ export default function ObservePage() {
   const [filterModel, setFilterModel] = useState('');
   const [filterProvider, setFilterProvider] = useState('');
   const [expanded, setExpanded] = useState(null);
-  const [expandedRuns, setExpandedRuns] = useState(() => new Set());
-  // 成功折叠 subsection 默认收起：进来先看失败，成功流量是背景噪音
-  const [showSuccesses, setShowSuccesses] = useState(false);
   const [error, setError] = useState('');
   const lastSeq = useRef(0);
   const bootIdRef = useRef(null);
@@ -139,8 +99,6 @@ export default function ObservePage() {
       await api.clearLogs();
       lastSeq.current = 0;
       setItems([]);
-      setExpandedRuns(new Set());
-      setShowSuccesses(false);
     } catch (e) {
       setError(e.message);
     }
@@ -204,17 +162,17 @@ export default function ObservePage() {
     return true;
   });
 
-  const { failures, okRuns } = useMemo(() => collapseSuccessfulLogs(filtered), [filtered]);
-  // 成功折叠块内原始条目数：标题「成功（M）」里的 M 是请求条数，不是运行组数
-  const okCount = okRuns.reduce((s, r) => s + r.count, 0);
-  // 折叠运行点开后展示其原始日志；运行的 key 含 seq 无意义，用 model::provider::kind 定位
-  function toggleRun(runKey) {
-    setExpandedRuns((prev) => {
-      const next = new Set(prev);
-      if (next.has(runKey)) next.delete(runKey); else next.add(runKey);
-      return next;
-    });
-  }
+  // 失败置顶 + 成功跟随平铺：最新失败在最上面，与日志流阅读方向一致
+  const failures = useMemo(
+    () => filtered
+      .filter((l) => l.final_status == null || l.final_status >= 400)
+      .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)),
+    [filtered],
+  );
+  const successes = useMemo(
+    () => filtered.filter((l) => l.final_status != null && l.final_status < 400),
+    [filtered],
+  );
 
   return (
     <div>
@@ -252,7 +210,6 @@ export default function ObservePage() {
           <DailyUsageCard />
           <TokenUsageCard />
           <ProviderSpeedCard />
-          <SpendCard />
         </>
       )}
 
@@ -324,7 +281,7 @@ export default function ObservePage() {
               {knownProviders.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
             {(filterModel || filterProvider || onlyFail) && (
-              <button className="btn secondary" style={{ fontSize: 12 }} onClick={() => { setFilterModel(''); setFilterProvider(''); setOnlyFail(false); setShowSuccesses(false); }}>
+              <button className="btn secondary" style={{ fontSize: 12 }} onClick={() => { setFilterModel(''); setFilterProvider(''); setOnlyFail(false); }}>
                 清除过滤
               </button>
             )}
@@ -354,48 +311,28 @@ export default function ObservePage() {
             />
           ))}
 
-          {/* 成功折叠块：默认收起成一行汇总，点开后再看按 model+provider+kind 的运行摘要 */}
-          {okRuns.length > 0 && (
+          {/* 成功请求平铺：与失败同一套 LogEntry，日志流原样展示 */}
+          {successes.length > 0 && (
             <div
               className="model-header"
-              onClick={() => setShowSuccesses((v) => !v)}
-              style={{ borderBottom: '1px solid var(--border)', padding: '8px 0', cursor: 'pointer' }}
-              title={showSuccesses ? '收起成功请求' : '展开成功请求'}
+              style={{ borderBottom: '1px solid var(--border)', padding: '8px 0' }}
             >
               <div className="model-heading">
-                <span className={`chevron ${showSuccesses ? 'open' : ''}`}>▶</span>
-                <span className="model-name">成功（{okCount}）</span>
+                <span className="model-name">成功（{successes.length}）</span>
               </div>
-              <span className="meta" style={{ fontSize: 12 }}>
-                {okRuns.length} 组运行{showSuccesses ? ' · 点击收起' : ' · 点击展开'}
-              </span>
+              <span className="meta" style={{ fontSize: 12 }}>按时间倒序</span>
             </div>
           )}
-          {showSuccesses && okRuns.map((run) => {
-            const runKey = `${run.model}::${run.provider_id}::${run.client_kind}`;
-            const open = expandedRuns.has(runKey);
-            return (
-              <div className="log-entry" key={runKey}>
-                <div className="row between" style={{ cursor: 'pointer' }} onClick={() => toggleRun(runKey)}>
-                  <span>
-                    <span className="badge ok">200</span>{' '}
-                    <strong>{run.model}</strong>{' '}
-                    <span className="meta">via {run.client_kind}</span>{' '}
-                    {run.provider_id !== '-' && <span className="meta">→ {run.provider_id}</span>}
-                    <span className="badge muted" title="窗口内连续成功的同路由请求折叠计数">×{run.count}</span>
-                  </span>
-                  <span className="meta">最近 {run.lastAt ? fmtLogTime(run.lastAt) : '-'}{open ? ' · 点击收起' : ' · 点击展开'}</span>
-                </div>
-                {open && logsOfRun(filtered, run).map((log) => (
-                  <div key={log.seq} style={{ paddingLeft: 16 }}>
-                    <LogEntry log={log} expanded={expanded === log.seq} onToggle={() => setExpanded(expanded === log.seq ? null : log.seq)} />
-                  </div>
-                ))}
-              </div>
-            );
-          })}
+          {successes.map((log) => (
+            <LogEntry
+              key={log.id || log.seq}
+              log={log}
+              expanded={expanded === log.seq}
+              onToggle={() => setExpanded(expanded === log.seq ? null : log.seq)}
+            />
+          ))}
 
-          {failures.length === 0 && okRuns.length === 0 && (
+          {failures.length === 0 && successes.length === 0 && (
             <div style={{ color: 'var(--muted)' }}>
               {items.length === 0 ? '暂无日志' : '没有匹配过滤条件的日志'}
             </div>

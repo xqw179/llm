@@ -127,14 +127,20 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
 
   // DNS rebinding 防护:攻击页面把自有域名解析到 127.0.0.1 后,浏览器发来的
   // 请求 Host 是攻击者域名,同源策略拦不住这种请求。合法的本地访问只会用
-  // localhost / IP 字面量做 Host,带域名的 Host 只可能来自 rebinding(或写错的
-  // 客户端配置),一律 403。IP 字面量放行是为了兼容把 host 绑到 0.0.0.0 后
-  // 用局域网 IP 访问的场景。
+  // localhost / IP 字面量做 Host。额外的合法域名走 gateway.allowed_hosts
+  // 显式配置（点开头的域名后缀，如 ".example.com"），面板预览域名就是这种
+  // 场景；不在清单里的带域名 Host 一律 403。IP 字面量放行是为了兼容把 host
+  // 绑到 0.0.0.0 后用局域网 IP 访问的场景。
   function hostAllowed(hostHeader) {
     if (!hostHeader) return true; // HTTP/1.0 等极简客户端不带 Host
-    const hostname = hostHeader.replace(/:\d+$/, '').replace(/^\[/, '').replace(/\]$/, '');
+    const hostname = hostHeader.replace(/:\d+$/, '').replace(/^\[/, '').replace(/\]$/, '').toLowerCase();
     if (hostname === 'localhost' || hostname === cfg.gateway.host) return true;
-    return net.isIP(hostname) !== 0;
+    if (net.isIP(hostname) !== 0) return true;
+    for (const entry of cfg.gateway.allowed_hosts || []) {
+      const suffix = entry.trim().toLowerCase();
+      if (hostname === suffix.slice(1) || hostname.endsWith(suffix)) return true;
+    }
+    return false;
   }
   app.use((req, res, next) => {
     if (!hostAllowed(req.headers.host)) {

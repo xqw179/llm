@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createApp } from '../server/src/app.js';
+import { loadConfig } from '../server/src/config/loader.js';
 import { startFakeUpstream, lastReceivedRequests } from './fake-upstream.js';
 
 const FAKE_PORT = 18801;
@@ -492,6 +493,55 @@ test('DNS rebinding 防护：带域名 Host 的请求应 403，本地地址不�
   assert.equal((await rawRequest(`127.0.0.1:${GW_PORT}`)).status, 200);
   assert.equal((await rawRequest(`localhost:${GW_PORT}`)).status, 200);
   assert.equal((await rawRequest('192.168.1.10:17888')).status, 200, 'host 绑 0.0.0.0 时用局域网 IP 访问是合法场景');
+});
+
+test('gateway.allowed_hosts 放行显式配置的域名后缀，未配置的域名仍被拒', async () => {
+  // 端口用 0(系统分配)：node --test 按文件并行跑，固定端口会撞车
+  const cfg3 = {
+    gateway: { host: '127.0.0.1', port: 0, local_api_key: 'k', allowed_hosts: ['.preview.example.com', '.monkeycode-ai.online'] },
+    providers: [], routes: {},
+  };
+  const app3 = createApp(cfg3, { configPath: TEST_CONFIG_PATH + '.allowed-hosts' });
+  const srv3 = app3.listen(0, '127.0.0.1');
+  await new Promise((resolve) => srv3.once('listening', resolve));
+  const port3 = srv3.address().port;
+  try {
+    // undici 的 fetch 会用 URL host 覆盖自定义 Host 头，必须走原生 http 才能伪造 Host
+    const check = (host) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: port3, path: '/api/ping', method: 'GET',
+        headers: { Host: host },
+      }, (res) => resolve(res.statusCode));
+      req.on('error', reject);
+      req.end();
+    });
+    // 显式后缀命中：子域名与裸后缀域名都放行
+    assert.equal(await check(`abc.preview.example.com:${port3}`), 200);
+    assert.equal(await check(`preview.example.com:${port3}`), 200);
+    assert.equal(await check(`17888-x.monkeycode-ai.online:${port3}`), 200);
+    // 不在清单里的域名、以及只是后缀相似的域名仍被拒
+    assert.equal(await check(`evil.example.com:${port3}`), 403);
+    assert.equal(await check(`notpreview.example.com:${port3}`), 403);
+    // 本地地址形态不受清单影响
+    assert.equal(await check(`127.0.0.1:${port3}`), 200);
+  } finally {
+    srv3.closeAllConnections?.();
+    await new Promise((r) => srv3.close(r));
+  }
+});
+
+test('gateway.allowed_hosts 非法项拒绝加载', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llgw-allowed-hosts-'));
+  const configPath = path.join(dir, 'providers.json');
+  try {
+    fs.writeFileSync(configPath, JSON.stringify({
+      gateway: { host: '127.0.0.1', port: 17888, local_api_key: 'k', allowed_hosts: ['example.com'] },
+      providers: [], routes: {},
+    }));
+    assert.throws(() => loadConfig(configPath), /allowed_hosts/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('/api/config/gateway 应标记 local_api_key 是否仍为公开默认值', async () => {

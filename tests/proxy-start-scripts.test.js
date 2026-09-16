@@ -10,11 +10,24 @@ test('分流启动入口清除 Node 代理并设置 Merge 专用代理', () => {
   const source = readScript('start-with-proxy.ps1');
 
   assert.match(source, /\[switch\]\$DirectUpstreams/);
-  assert.match(source, /\$env:LOCAL_LLM_GATEWAY_MGW_PROXY = \$Proxy/);
+  assert.match(source, /\$env:LOCAL_LLM_GATEWAY_MGW_PROXY = \$effectiveProxy/);
   assert.match(source, /foreach \(\$name in @\('HTTP_PROXY', 'HTTPS_PROXY'\)\)/);
   assert.match(source, /Remove-Item "Env:\$name"/);
   assert.match(source, /Remove-Item Env:NODE_USE_ENV_PROXY/);
   assert.match(source, /\$env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'/);
+});
+
+test('网络模式与代理地址按 CLI > 环境变量 > 配置文件的优先级解析', () => {
+  const source = readScript('start-with-proxy.ps1');
+
+  assert.match(source, /function Get-ConfigNetworkDefaults/);
+  assert.match(source, /providers\.json/);
+  assert.match(source, /gateway\.network_mode/);
+  assert.match(source, /gateway\.mgw_proxy/);
+  assert.match(source, /elseif \(\$env:LOCAL_LLM_GATEWAY_NETWORK_MODE\)/);
+  assert.match(source, /elseif \(\$configNet\.Mode\)/);
+  assert.match(source, /\$PSBoundParameters\.ContainsKey\('Proxy'\)/);
+  assert.match(source, /elseif \(\$configNet\.Proxy\)/);
 });
 
 test('后台重启将 DirectUpstreams 传给 Worker 和 launcher', () => {

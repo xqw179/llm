@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import HealthDashboard from '../components/observe/HealthDashboard.jsx';
+import { toast } from '../toast.jsx';
 
 const EMPTY = { counts: {}, registered_models: [], upstream_models: [], healthy_models: [], provider_status: [], sidecar: null, catalog: {} };
 
@@ -12,6 +13,27 @@ export default function OverviewPage() {
   const [catalogSaving, setCatalogSaving] = useState(false);
   const [catalogDraft, setCatalogDraft] = useState({ enabled: false, intervalMinutes: 360 });
   const [scanning, setScanning] = useState(false);
+  const [net, setNet] = useState(null);
+  const [netDraft, setNetDraft] = useState(null);
+  const [netSaving, setNetSaving] = useState(false);
+  const loadNetwork = useCallback(async () => {
+    try {
+      const settings = await api.networkSettings();
+      setNet(settings);
+      setNetDraft({ network_mode: settings.network_mode, mgw_proxy: settings.mgw_proxy });
+    } catch {}
+  }, []);
+  useEffect(() => { loadNetwork(); }, [loadNetwork]);
+  async function saveNetwork() {
+    setNetSaving(true);
+    try {
+      const saved = await api.setNetworkSettings({ network_mode: netDraft.network_mode, mgw_proxy: netDraft.mgw_proxy });
+      setNet((prev) => ({ ...prev, ...saved }));
+      setNetDraft({ network_mode: saved.network_mode, mgw_proxy: saved.mgw_proxy });
+      toast.ok('网络设置已保存，重启网关后完整生效');
+    } catch (e) { toast.err(e.message); }
+    finally { setNetSaving(false); }
+  }
   const load = useCallback(async () => {
     setLoading(true);
     try { setData(await api.overview()); setError(''); }
@@ -167,6 +189,49 @@ export default function OverviewPage() {
           <span>活动并发：<b>{Object.values(data.runtime?.concurrency?.providers || {}).reduce((sum, n) => sum + Number(n || 0), 0)}</b></span>
           {data.runtime?.logs?.disk_free_bytes != null && <span className={data.runtime.logs.disk_warning ? 'runtime-warning' : ''}>磁盘可用：<b>{formatBytes(data.runtime.logs.disk_free_bytes)}</b></span>}
         </div>
+        {net && netDraft && (
+          <div className="network-settings">
+            <div className="row between">
+              <strong>网络模式</strong>
+              {net.network_mode_env && (
+                <span className="observe-hint">启动环境变量覆盖为 {net.network_mode_env}</span>
+              )}
+            </div>
+            <div className="row" style={{ marginTop: 6 }}>
+              <select
+                aria-label="网络模式"
+                value={netDraft.network_mode}
+                disabled={netSaving}
+                onChange={(e) => setNetDraft({ ...netDraft, network_mode: e.target.value })}
+              >
+                <option value="proxy-all">全代理（普通 provider 也走代理）</option>
+                <option value="split">分流（普通 provider 直连）</option>
+              </select>
+              <input
+                aria-label="Merge sidecar 代理地址"
+                placeholder="sidecar 代理，如 http://127.0.0.1:10808，留空不代理"
+                value={netDraft.mgw_proxy}
+                disabled={netSaving}
+                onChange={(e) => setNetDraft({ ...netDraft, mgw_proxy: e.target.value })}
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              <button
+                className="btn secondary"
+                disabled={netSaving}
+                onClick={saveNetwork}
+              >
+                {netSaving ? '保存中…' : '保存网络设置'}
+              </button>
+            </div>
+            <div className="observe-hint" style={{ marginTop: 4 }}>
+              {netDraft.network_mode === 'split'
+                ? '分流：普通 provider 直连；merge sidecar 走上面的代理；CPA 走自身配置。'
+                : '全代理：Node provider 走代理；merge sidecar 同样走代理。'}
+              {netDraft.network_mode === 'split' && !netDraft.mgw_proxy.trim() && ' 注意：分流模式下 sidecar 无代理，merge 上游可能被 Cloudflare 拦截。'}
+              保存写入配置文件，完整生效需重启网关。
+            </div>
+          </div>
+        )}
         <div className="overview-provider-list">
           {(data.provider_status || []).map((p) => {
             const catalog = p.catalog;

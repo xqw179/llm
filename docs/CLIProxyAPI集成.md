@@ -58,6 +58,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.p
 同时将 sidecar 的 `NO_PROXY` 收口为回环地址。Merge provider 需要指向
 `http://127.0.0.1:8788/v1`，直接指向远程 Merge 地址会由 Node 直连。
 
+网络模式与 sidecar 代理也可以在管理面板「首页总览 → 运行状态 → 网络模式」
+里设置：保存会写入 `config/providers.json` 的 `gateway.network_mode` 与
+`gateway.mgw_proxy`，之后不带 `-DirectUpstreams` 启动也会按配置分流。
+取值优先级为 CLI 参数 > 环境变量 > 配置文件；改动完整生效需要重启网关。
+
 无窗口常驻启动：双击 `scripts\start.vbs`。它现在也会调用带代理入口，并把同一个代理地址
 传给 local-llm-gateway；只有启用了 loopback:8788 provider 时，网关才会自动拉起
 Merge Python 反代并让其继承该代理环境，再访问 `api-gateway.merge.dev`。如果代理端口

@@ -12,6 +12,7 @@ import { ROOT } from '../config/loader.js';
 const MGW_PORT = 8788;
 const MGW_SCRIPT = path.join(ROOT, 'vendor', 'mgw_proxy.py');
 const MGW_LOG = path.join(ROOT, 'logs', 'mgw-proxy.out.log');
+const CONFIG_FILE = path.join(ROOT, 'config', 'providers.json');
 // vendor 脚本实现的身份哨兵:8788 的监听者必须答得上它才算"我们的 mgw 反代"
 const MGW_PING_PATH = '/__mgw_ping';
 const MGW_PING_BODY = 'mgw-proxy-ok';
@@ -31,9 +32,9 @@ const PYTHON_CANDIDATES = [
   'D:\\Python312\\pythonw.exe', 'D:\\Python312\\python.exe',
 ].filter(Boolean);
 
-export function buildMgwChildEnv(parentEnv = process.env, token = MGW_AUTH_TOKEN) {
+export function buildMgwChildEnv(parentEnv = process.env, token = MGW_AUTH_TOKEN, cfgProxy = '') {
   const env = { ...parentEnv, [MGW_AUTH_ENV]: token };
-  const proxy = parentEnv[MGW_PROXY_ENV]?.trim();
+  const proxy = parentEnv[MGW_PROXY_ENV]?.trim() || String(cfgProxy ?? '').trim();
   if (!proxy) return env;
 
   // 分流模式只让 sidecar 访问远程 merge 上游时走代理；回环地址始终直连。
@@ -44,6 +45,19 @@ export function buildMgwChildEnv(parentEnv = process.env, token = MGW_AUTH_TOKEN
   env.https_proxy = proxy;
   env.no_proxy = env.NO_PROXY;
   return env;
+}
+
+// sidecar 每次拉起时从磁盘读一次配置的 mgw_proxy（UI 可改），
+// 环境变量缺位时作为注入来源。这里刻意绕过 loadConfig()：它缺文件时会
+// 复制 example 配置，spawn 路径上引入这种副作用与全量校验得不偿失；
+// 只读需要的字段，解析失败按无配置处理，环境变量路径不受影响。
+function readConfiguredMgwProxy() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return typeof raw?.gateway?.mgw_proxy === 'string' ? raw.gateway.mgw_proxy : '';
+  } catch {
+    return '';
+  }
 }
 
 export function isPortListening(port, timeoutMs = 1500) {
@@ -102,13 +116,13 @@ function scheduleRespawn() {
 
 // 逐个尝试候选解释器：绝对路径先查存在性,裸名字直接 spawn 交给 PATH 解析,
 // ENOENT 时换下一个。全部失败返回 null。
-async function spawnFirstAvailablePython(logFd) {
+async function spawnFirstAvailablePython(logFd, cfgProxy = '') {
   for (const exe of PYTHON_CANDIDATES) {
     if (path.isAbsolute(exe) && !fs.existsSync(exe)) continue;
     const child = spawn(exe, [MGW_SCRIPT, String(MGW_PORT)], {
       stdio: ['ignore', logFd, logFd],
       windowsHide: true,
-      env: buildMgwChildEnv(),
+      env: buildMgwChildEnv(process.env, MGW_AUTH_TOKEN, cfgProxy),
     });
     const failure = await new Promise((resolve) => {
       let settled = false;
@@ -166,7 +180,7 @@ export async function ensureMgwProxy() {
   let child;
   try {
     fs.writeSync(out, `\n[${new Date().toISOString()}] spawned by gateway pid ${process.pid}\n`);
-    child = await spawnFirstAvailablePython(out);
+    child = await spawnFirstAvailablePython(out, readConfiguredMgwProxy());
   } finally {
     try { fs.closeSync(out); } catch {}
   }
