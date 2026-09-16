@@ -406,7 +406,9 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .runtime-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; padding: 9px 10px; background: var(--panel-2); border-radius: 6px; color: var(--muted); font-size: 12px; }
 .runtime-strip b { color: var(--text); font-weight: 600; }
 .runtime-strip .runtime-warning, .runtime-strip .runtime-warning b { color: var(--err); }
-.network-settings { border-top: 1px dashed var(--border); margin-top: 10px; padding-top: 10px; }
+/* 焦点统计卡：首页让「健康可用模型」成为视觉中心 */
+.overview-stat.focus { background: rgba(88,166,122,0.09); border-color: rgba(88,166,122,0.45); }
+.overview-stat.focus .overview-stat-value { text-shadow: 0 0 18px rgba(88,166,122,0.35); }
 .route-limit { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .route-limit-input { width: 62px; padding: 3px 5px; font-size: 11px; }
 .usage-days { margin: 0 0 12px; overflow-x: auto; }

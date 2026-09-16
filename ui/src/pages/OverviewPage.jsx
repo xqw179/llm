@@ -94,7 +94,7 @@ export default function OverviewPage() {
         <Stat label="Providers" value={`${c.enabled_providers ?? 0} / ${c.providers ?? 0}`} hint="已启用 / 已配置" />
         <Stat label="已注册路由模型" value={c.registered_models ?? 0} hint="配置中存在的模型 ID" />
         <Stat label="上游声明模型" value={c.upstream_models ?? 0} hint="最近一次扫描汇总" />
-        <Stat label="健康可用模型" value={c.healthy_models ?? 0} hint="至少一个健康路由" tone="ok" />
+        <Stat label="健康可用模型" value={c.healthy_models ?? 0} hint="至少一个健康路由" tone="ok" focus />
       </div>
       <div className="card compact overview-card">
         <div className="row between overview-control-row">
@@ -189,49 +189,6 @@ export default function OverviewPage() {
           <span>活动并发：<b>{Object.values(data.runtime?.concurrency?.providers || {}).reduce((sum, n) => sum + Number(n || 0), 0)}</b></span>
           {data.runtime?.logs?.disk_free_bytes != null && <span className={data.runtime.logs.disk_warning ? 'runtime-warning' : ''}>磁盘可用：<b>{formatBytes(data.runtime.logs.disk_free_bytes)}</b></span>}
         </div>
-        {net && netDraft && (
-          <div className="network-settings">
-            <div className="row between">
-              <strong>网络模式</strong>
-              {net.network_mode_env && (
-                <span className="observe-hint">启动环境变量覆盖为 {net.network_mode_env}</span>
-              )}
-            </div>
-            <div className="row" style={{ marginTop: 6 }}>
-              <select
-                aria-label="网络模式"
-                value={netDraft.network_mode}
-                disabled={netSaving}
-                onChange={(e) => setNetDraft({ ...netDraft, network_mode: e.target.value })}
-              >
-                <option value="proxy-all">全代理（普通 provider 也走代理）</option>
-                <option value="split">分流（普通 provider 直连）</option>
-              </select>
-              <input
-                aria-label="Merge sidecar 代理地址"
-                placeholder="sidecar 代理，如 http://127.0.0.1:10808，留空不代理"
-                value={netDraft.mgw_proxy}
-                disabled={netSaving}
-                onChange={(e) => setNetDraft({ ...netDraft, mgw_proxy: e.target.value })}
-                style={{ flex: 1, minWidth: 220 }}
-              />
-              <button
-                className="btn secondary"
-                disabled={netSaving}
-                onClick={saveNetwork}
-              >
-                {netSaving ? '保存中…' : '保存网络设置'}
-              </button>
-            </div>
-            <div className="observe-hint" style={{ marginTop: 4 }}>
-              {netDraft.network_mode === 'split'
-                ? '分流：普通 provider 直连；merge sidecar 走上面的代理；CPA 走自身配置。'
-                : '全代理：Node provider 走代理；merge sidecar 同样走代理。'}
-              {netDraft.network_mode === 'split' && !netDraft.mgw_proxy.trim() && ' 注意：分流模式下 sidecar 无代理，merge 上游可能被 Cloudflare 拦截。'}
-              保存写入配置文件，完整生效需重启网关。
-            </div>
-          </div>
-        )}
         <div className="overview-provider-list">
           {(data.provider_status || []).map((p) => {
             const catalog = p.catalog;
@@ -241,6 +198,49 @@ export default function OverviewPage() {
           {(data.provider_status || []).length === 0 && <span className="empty-state">暂无 Provider 或管理接口不可用。</span>}
         </div>
       </div>
+      {net && netDraft && (
+        <div className="card compact overview-card">
+          <div className="row between">
+            <strong>网络设置</strong>
+            {net.network_mode_env && (
+              <span className="observe-hint">启动环境变量覆盖为 {net.network_mode_env}</span>
+            )}
+          </div>
+          <div className="row" style={{ marginTop: 6 }}>
+            <select
+              aria-label="网络模式"
+              value={netDraft.network_mode}
+              disabled={netSaving}
+              onChange={(e) => setNetDraft({ ...netDraft, network_mode: e.target.value })}
+            >
+              <option value="proxy-all">全代理（普通 provider 也走代理）</option>
+              <option value="split">分流（普通 provider 直连）</option>
+            </select>
+            <input
+              aria-label="Merge sidecar 代理地址"
+              placeholder="sidecar 代理，如 http://127.0.0.1:10808，留空不代理"
+              value={netDraft.mgw_proxy}
+              disabled={netSaving}
+              onChange={(e) => setNetDraft({ ...netDraft, mgw_proxy: e.target.value })}
+              style={{ flex: 1, minWidth: 220 }}
+            />
+            <button
+              className="btn secondary"
+              disabled={netSaving}
+              onClick={saveNetwork}
+            >
+              {netSaving ? '保存中…' : '保存网络设置'}
+            </button>
+          </div>
+          <div className="observe-hint" style={{ marginTop: 4 }}>
+            {netDraft.network_mode === 'split'
+              ? '分流：普通 provider 直连；merge sidecar 走上面的代理；CPA 走自身配置。'
+              : '全代理：Node provider 走代理；merge sidecar 同样走代理。'}
+            {netDraft.network_mode === 'split' && !netDraft.mgw_proxy.trim() && ' 注意：分流模式下 sidecar 无代理，merge 上游可能被 Cloudflare 拦截。'}
+            保存写入配置文件，完整生效需重启网关。
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -271,8 +271,8 @@ function compareCandidates(a, b) {
   return a.rank - b.rank;
 }
 
-function Stat({ label, value, hint, tone }) {
-  return <div className="overview-stat"><div className={`overview-stat-value ${tone || ''}`}>{value}</div><div className="overview-stat-label">{label}</div><div className="overview-stat-hint">{hint}</div></div>;
+function Stat({ label, value, hint, tone, focus }) {
+  return <div className={`overview-stat${focus ? ' focus' : ''}`}><div className={`overview-stat-value ${tone || ''}`}>{value}</div><div className="overview-stat-label">{label}</div><div className="overview-stat-hint">{hint}</div></div>;
 }
 
 function ModelGroup({ title, models, tone }) {
