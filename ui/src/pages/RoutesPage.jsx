@@ -4,6 +4,7 @@ import { groupProviders, credentialLabelOf } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
+import { fmtLogTime } from '../timeFmt.js';
 import { confirmAction } from '../confirm.jsx';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
@@ -25,6 +26,8 @@ export default function RoutesPage() {
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
   const [scanById, setScanById] = useState(() => ({ ...scanCache.byId }));
   const [scanning, setScanning] = useState(false);
+  const [expandedScanError, setExpandedScanError] = useState(null);
+  const [rescanningId, setRescanningId] = useState(null);
   const scanRun = useRef(0);
   // 模型列表与扫描结果各自独立筛选，避免把已注册模型隐藏后误以为未注册。
   const [modelFilter, setModelFilter] = useState('');
@@ -259,6 +262,7 @@ export default function RoutesPage() {
     }
     const run = ++scanRun.current;
     setScanning(true);
+    setExpandedScanError(null);
     scanCache.signature = providerSignature(targets);
     scanCache.at = Date.now();
     scanCache.byId = Object.fromEntries(targets.map((p) => [p.id, { status: 'loading' }]));
@@ -277,6 +281,32 @@ export default function RoutesPage() {
       if (run === scanRun.current) toast.err(e.message);
     } finally {
       if (run === scanRun.current) setScanning(false);
+    }
+  }
+
+  // 单 provider 重扫：失败站点单独重跑，不牵动其他 provider
+  async function rescanProvider(providerId) {
+    setRescanningId(providerId);
+    try {
+      const result = await api.scanProvider(providerId);
+      const item = (result.providers || [])[0];
+      if (!item) throw new Error('服务端未返回扫描结果');
+      scanCache.byId = {
+        ...scanCache.byId,
+        [providerId]: { status: item.ok ? 'ok' : 'fail', models: item.models || [], error: item.error || '获取不到' },
+      };
+      scanCache.at = result.scanned_at ? Date.parse(result.scanned_at) : Date.now();
+      setScanById({ ...scanCache.byId });
+      if (item.ok) {
+        toast.ok(`${providerId} 重扫完成：${(item.models || []).length} 个模型`);
+        setExpandedScanError(null);
+      } else {
+        toast.err(`${providerId} 仍然失败：${item.error || '未知错误'}`);
+      }
+    } catch (e) {
+      toast.err(e.message);
+    } finally {
+      setRescanningId(null);
     }
   }
 
@@ -379,7 +409,7 @@ export default function RoutesPage() {
                 </span>
               )}
               {!scanning && scanCache.at > 0 && (
-                <span className="observe-hint">上次扫描 {new Date(scanCache.at).toLocaleTimeString()}</span>
+                <span className="observe-hint">上次扫描 {fmtLogTime(scanCache.at)}</span>
               )}
             </span>
             <button className="btn secondary" onClick={startScan} disabled={scanning}>
@@ -394,9 +424,30 @@ export default function RoutesPage() {
                 if (!p.enabled) return <span key={p.id} className="badge muted" title="未启用，不参与扫描">{p.id} · 未启用</span>;
                 if (!s) return <span key={p.id} className="badge muted">{p.id} · {p.api_key ? '待扫' : '匿名待扫'}</span>;
                 if (s.status === 'loading') return <span key={p.id} className="badge warn">{p.id} · 拉取中…</span>;
-                if (s.status === 'fail') return <span key={p.id} className="badge err" title={s.error}>{p.id} · 获取不到</span>;
+                if (s.status === 'fail') return (
+                  <button
+                    key={p.id}
+                    className={`badge err scan-fail-badge${expandedScanError === p.id ? ' open' : ''}`}
+                    title="点击展开失败原因"
+                    onClick={() => setExpandedScanError(expandedScanError === p.id ? null : p.id)}
+                  >
+                    {p.id} · 获取不到 {expandedScanError === p.id ? '▾' : '▸'}
+                  </button>
+                );
                 return <span key={p.id} className="badge ok" title={`${s.models.length} 个可用模型`}>{p.id} · {s.models.length} 个</span>;
               })}
+            </div>
+          )}
+          {expandedScanError && scanById[expandedScanError]?.status === 'fail' && (
+            <div className="scan-fail-error">
+              <span style={{ flex: 1 }}>{scanById[expandedScanError].error || '未知错误'}</span>
+              <button
+                className="btn secondary notif-action"
+                disabled={rescanningId === expandedScanError}
+                onClick={() => rescanProvider(expandedScanError)}
+              >
+                {rescanningId === expandedScanError ? '重扫中…' : '重扫此站点'}
+              </button>
             </div>
           )}
 

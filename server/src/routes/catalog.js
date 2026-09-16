@@ -1,5 +1,5 @@
 import express from 'express';
-import { catalogView, sidecarStatus } from '../core/modelCatalog.js';
+import { catalogView, scanProviders, sidecarStatus } from '../core/modelCatalog.js';
 import { previewRoute } from '../core/router.js';
 
 // Read-only inventory and aggregate status for the dashboard. The route does
@@ -138,6 +138,37 @@ export function createCatalogRouter(app) {
       res.json({
         scanned_at: results[0]?.entries[0]?.scanned_at || new Date().toISOString(),
         providers: results.map(({ provider_id, ok, models, error }) => ({ provider_id, ok, models, error })),
+        ...catalog,
+        events: app.modelCatalog.events?.().slice(-100).reverse() || [],
+        scheduler: app.catalogScheduler.status(),
+        overview: overviewFrom(catalog),
+      });
+    } catch (error) { next(error); }
+  });
+
+  // 单 provider 重扫：一个站点失败（Key 过期、网关抽风）时不必全站重跑。
+  // 复用 scanProviders + replaceForProviders，只替换该 provider 的目录条目。
+  router.post('/catalog/scan/:providerId', async (req, res, next) => {
+    try {
+      const providerId = String(req.params.providerId || '');
+      const provider = app.cfg.providers.find((p) => p.id === providerId);
+      if (!provider) {
+        return res.status(404).json({ error: { type: 'provider_not_found', message: `未找到 provider：${providerId}` } });
+      }
+      if (provider.enabled === false) {
+        return res.status(409).json({ error: { type: 'provider_disabled', message: `${providerId} 已禁用，不参与扫描` } });
+      }
+      const results = await scanProviders([provider]);
+      const result = results[0] || { provider_id: providerId, ok: false, models: [], error: 'no result' };
+      const entries = app.modelCatalog.replaceForProviders(results, {
+        source: 'manual-single',
+        scannedAt: result.scanned_at,
+      });
+      const catalog = catalogView(entries.filter((entry) => app.cfg.providers
+        .filter((p) => p.enabled !== false).some((p) => p.id === entry.provider_id)));
+      res.json({
+        scanned_at: result.scanned_at || new Date().toISOString(),
+        providers: [result],
         ...catalog,
         events: app.modelCatalog.events?.().slice(-100).reverse() || [],
         scheduler: app.catalogScheduler.status(),

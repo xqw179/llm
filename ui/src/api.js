@@ -68,6 +68,7 @@ export const api = {
   catalogSettings: () => request('/api/catalog/settings'),
   setCatalogSettings: (settings) => request('/api/catalog/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   scanCatalog: () => request('/api/catalog/scan', { method: 'POST', timeoutMs: 180000 }),
+  scanProvider: (providerId) => request(`/api/catalog/scan/${encodeURIComponent(providerId)}`, { method: 'POST', timeoutMs: 60000 }),
   routingSettings: () => request('/api/routing/settings'),
   setRoutingSettings: (settings) => request('/api/routing/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   routingPreview: (model) => request(`/api/routing/preview?model=${encodeURIComponent(model)}`),
