@@ -285,6 +285,8 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 /* ---- 观测页：用量/健康/日志三个子页签 ---- */
 .observe-hint { color: var(--muted); font-size: 12px; }
 .cooldown-left { color: var(--warn); font-size: 12px; }
+/* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
+.cell-truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .observe-tabs {
   display: flex; gap: 4px; margin-bottom: 14px;
   border-bottom: 1px solid var(--border);
@@ -421,6 +423,14 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .route-limit { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .route-limit-input { width: 62px; padding: 3px 5px; font-size: 11px; }
 .usage-days { margin: 0 0 12px; overflow-x: auto; }
+.usage-days .observe-hint { margin-bottom: 5px; }
+/* 日志区 section 标题：失败/成功分组，不再复用模型卡片的 model-header */
+.log-section {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border-bottom: 1px solid var(--border); padding: 8px 0;
+}
+.log-section-title { font-size: 14px; font-weight: 600; }
+.log-show-more { width: 100%; margin: 8px 0; font-size: 12px; }
 .usage-days .observe-hint { margin-bottom: 5px; }
 .catalog-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }
 .catalog-legend b { color: var(--text); }

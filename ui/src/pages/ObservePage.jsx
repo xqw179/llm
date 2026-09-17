@@ -9,30 +9,47 @@ import ProviderSpeedCard from '../components/observe/ProviderSpeedCard.jsx';
 import LatencyTimelineCard from '../components/observe/LatencyTimelineCard.jsx';
 import LogEntry from '../components/observe/LogEntry.jsx';
 import { fmtLogTime } from '../timeFmt.js';
+import { toast } from '../toast.jsx';
 
 // 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤。
 // 本文件只保留页签切换、日志轮询/过滤与健康表；用量/速度/时间轴等卡片
 // 已拆分到 ui/src/components/observe/ 下的独立文件。
 // 日志轮询走 ?after_seq= 增量接口，只搬新增条目；页面不可见时整体停摆。
 const MAX_RENDERED = 150;
+// 成功日志默认折叠：只铺前 N 条，其余收进「显示剩余」
+const SUCCESS_PREVIEW = 5;
 // 子页签记忆在 sessionStorage：切页回来不丢位置，关浏览器即重置
 const TAB_KEY = 'llgw_observe_tab';
+const FILTER_KEY = 'llgw_observe_filters';
 
 export default function ObservePage() {
   const [tab, setTab] = useState(() => sessionStorage.getItem(TAB_KEY) || 'usage');
   const [health, setHealth] = useState([]);
   const [items, setItems] = useState([]);
   const [auto, setAuto] = useState(true);
-  const [onlyFail, setOnlyFail] = useState(false);
-  const [filterModel, setFilterModel] = useState('');
-  const [filterProvider, setFilterProvider] = useState('');
+  const [onlyFail, setOnlyFail] = useState(() => {
+    try { return !!JSON.parse(sessionStorage.getItem(FILTER_KEY))?.onlyFail; } catch { return false; }
+  });
+  const [filterModel, setFilterModel] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(FILTER_KEY))?.model || ''; } catch { return ''; }
+  });
+  const [filterProvider, setFilterProvider] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(FILTER_KEY))?.provider || ''; } catch { return ''; }
+  });
   const [expanded, setExpanded] = useState(null);
+  // 成功日志默认只铺前几条：失败才是来这页的理由，成功量大时不该刷屏
+  const [showAllSuccesses, setShowAllSuccesses] = useState(false);
   const [error, setError] = useState('');
   // 用量数据统一在这里拉：DailyUsageCard 与 TokenUsageCard（默认窗口）共享同一份
   // /api/usage，不再各打一次；仅在用量页签时轮询，其他页签不浪费
   const [usage, setUsage] = useState(null);
   const lastSeq = useRef(0);
   const bootIdRef = useRef(null);
+
+  // 过滤条件随刷新保留（与页签同一策略），关浏览器即重置
+  useEffect(() => {
+    try { sessionStorage.setItem(FILTER_KEY, JSON.stringify({ onlyFail, model: filterModel, provider: filterProvider })); } catch {}
+  }, [onlyFail, filterModel, filterProvider]);
 
   function switchTab(next) {
     setTab(next);
@@ -92,6 +109,7 @@ export default function ObservePage() {
   async function reset(provider_id, model) {
     try {
       setHealth(await api.resetHealth(provider_id, model));
+      toast.ok(`已重置 ${provider_id} · ${model} 的健康记录`);
     } catch (e) {
       setError(e.message);
     }
@@ -108,6 +126,7 @@ export default function ObservePage() {
       await api.clearLogs();
       lastSeq.current = 0;
       setItems([]);
+      toast.ok('日志已清空');
     } catch (e) {
       setError(e.message);
     }
@@ -251,7 +270,7 @@ export default function ObservePage() {
                   <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
                   <td>{e.selections || 0}</td>
                   <td>{e.consecutive_failures}</td>
-                  <td>{e.last_error || '-'}</td>
+                  <td className="cell-truncate" title={e.last_error || ''}>{e.last_error || '-'}</td>
                   <td className="cooldown-left">{cooldownLeft(e)}</td>
                   <td>{e.last_success_at ? fmtLogTime(e.last_success_at) : '-'}</td>
                   <td>
@@ -301,14 +320,9 @@ export default function ObservePage() {
 
           {/* 失败请求置顶 section：观测页十有八九是来找失败的，标题直接给计数 */}
           {failures.length > 0 && (
-            <div
-              className="model-header"
-              style={{ borderBottom: '1px solid var(--border)', padding: '8px 0' }}
-            >
-              <div className="model-heading">
-                <span className="model-name">失败（{failures.length}）</span>
-              </div>
-              <span className="meta" style={{ fontSize: 12 }}>按时间倒序</span>
+            <div className="log-section">
+              <div className="log-section-title">失败（{failures.length}）</div>
+              <span className="observe-hint">按时间倒序</span>
             </div>
           )}
           {failures.map((log) => (
@@ -320,19 +334,14 @@ export default function ObservePage() {
             />
           ))}
 
-          {/* 成功请求平铺：与失败同一套 LogEntry，日志流原样展示 */}
+          {/* 成功请求：默认只铺前 N 条，量大时收进「显示剩余」 */}
           {successes.length > 0 && (
-            <div
-              className="model-header"
-              style={{ borderBottom: '1px solid var(--border)', padding: '8px 0' }}
-            >
-              <div className="model-heading">
-                <span className="model-name">成功（{successes.length}）</span>
-              </div>
-              <span className="meta" style={{ fontSize: 12 }}>按时间倒序</span>
+            <div className="log-section">
+              <div className="log-section-title">成功（{successes.length}）</div>
+              <span className="observe-hint">按时间倒序</span>
             </div>
           )}
-          {successes.map((log) => (
+          {(showAllSuccesses ? successes : successes.slice(0, SUCCESS_PREVIEW)).map((log) => (
             <LogEntry
               key={log.id || log.seq}
               log={log}
@@ -340,6 +349,14 @@ export default function ObservePage() {
               onToggle={() => setExpanded(expanded === log.seq ? null : log.seq)}
             />
           ))}
+          {!showAllSuccesses && successes.length > SUCCESS_PREVIEW && (
+            <button
+              className="btn secondary log-show-more"
+              onClick={() => setShowAllSuccesses(true)}
+            >
+              显示剩余 {successes.length - SUCCESS_PREVIEW} 条成功日志
+            </button>
+          )}
 
           {failures.length === 0 && successes.length === 0 && (
             <div style={{ color: 'var(--muted)' }}>
