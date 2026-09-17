@@ -58,6 +58,7 @@ export default function TestConsolePage() {
   const [providers, setProviders] = useState([]);
   const [model, setModel] = useState('');
   const [kind, setKind] = useState('chat');
+  const [providerId, setProviderId] = useState('');
   const [prompt, setPrompt] = useState('Reply with exactly OK');
   const [maxTokens, setMaxTokens] = useState(512);
   const [result, setResult] = useState(null);
@@ -96,7 +97,7 @@ export default function TestConsolePage() {
     setBatchResults(null);
     const started = performance.now();
     try {
-      const res = await api.test({ model, kind, prompt, max_tokens: positiveTokens() });
+      const res = await api.test({ model, kind, prompt, max_tokens: positiveTokens(), provider_id: providerId || undefined });
       setResult({ ok: true, body: res, reply: extractReply(res, kind), ms: performance.now() - started });
     } catch (e) {
       setResult({ ok: false, status: e.status, body: e.body || { error: e.message }, ms: performance.now() - started });
@@ -156,6 +157,23 @@ export default function TestConsolePage() {
     setBatchRunning(false);
   }
 
+  // 切模型时若当前协议在该路由的 provider 类型里都对应不上，就对齐到首个
+  // provider 的协议；用户手动选过的合法协议不会被覆盖；旧模型的 provider
+  // 选择对新模型无效，一并重置回「自动」
+  function selectModel(value) {
+    setModel(value);
+    setResult(null);
+    setBatchResults(null);
+    const entries = uniqueRouteEntries(routes, value);
+    if (!entries.some((e) => e.provider_id === providerId)) setProviderId('');
+    const kinds = new Set(entries.map((e) => KIND_BY_TYPE[providers.find((p) => p.id === e.provider_id)?.type] || null)
+      .filter(Boolean));
+    if (!kinds.has(kind)) {
+      const first = [...kinds][0];
+      if (first) setKind(first);
+    }
+  }
+
   return (
     <div className="test-console-page">
       <h2>测试控制台</h2>
@@ -175,6 +193,17 @@ export default function TestConsolePage() {
           <select disabled={busy} value={model} onChange={(e) => selectModel(e.target.value)}>
             {Object.keys(routes).length === 0 && <option value="">（先去 Routing 页配置模型）</option>}
             {Object.keys(routes).sort((a, b) => a.localeCompare(b)).map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </div>
+        <div className="form-grid">
+          <label>Provider</label>
+          <select disabled={busy || targets.length === 0} value={providerId} onChange={(e) => { setProviderId(e.target.value); setResult(null); setBatchResults(null); }}>
+            <option value="">自动（按优先级故障转移）</option>
+            {targets.map((entry) => {
+              const p = providers.find((x) => x.id === entry.provider_id);
+              const off = entry.enabled === false;
+              return <option key={entry.provider_id} value={entry.provider_id}>P{entry.priority ?? '-'} {p?.name || entry.provider_id}（{entry.provider_id}）{off ? ' · 已禁用' : ''}</option>;
+            })}
           </select>
         </div>
         <div className="form-grid">
@@ -206,6 +235,7 @@ export default function TestConsolePage() {
         </div>
         <div className="test-scope-hint">
           当前模型路由：{targets.length ? targets.map((entry) => entry.provider_id).join(' → ') : '暂无 provider'}
+          {providerId && `；单次测试定点发往 ${providerId}，批量测试仍覆盖全部`}
         </div>
       </div>
 
@@ -236,22 +266,7 @@ export default function TestConsolePage() {
           <div className="batch-result-list">
             {batchResults.map((item) => {
               const provider = providerMap.get(item.providerId);
-  // 切模型时若当前协议在该路由的 provider 类型里都对应不上，就对齐到首个
-  // provider 的协议；用户手动选过的合法协议不会被覆盖
-  function selectModel(value) {
-    setModel(value);
-    setResult(null);
-    setBatchResults(null);
-    const entries = uniqueRouteEntries(routes, value);
-    const kinds = new Set(entries.map((e) => KIND_BY_TYPE[providers.find((p) => p.id === e.provider_id)?.type] || null)
-      .filter(Boolean));
-    if (!kinds.has(kind)) {
-      const first = [...kinds][0];
-      if (first) setKind(first);
-    }
-  }
-
-  return (
+              return (
                 <div className={`batch-result batch-result-${item.status}`} key={item.providerId}>
                   <div className="batch-result-head">
                     <span className="batch-result-name">P{item.priority ?? '-'} {provider?.name || item.providerId}</span>
