@@ -265,7 +265,7 @@ export default function ObservePage() {
                 <tr key={`${e.provider_id}::${e.model}`}>
                   <td>{e.provider_id}</td>
                   <td>{e.model}</td>
-                  <td><span className={`badge ${e.available ? 'ok' : 'err'}`}>{e.available ? '可用' : '冷却中'}</span></td>
+                  <td><span className={`badge ${e.state === 'cooling' ? 'err' : e.state === 'degraded' ? 'warn' : 'ok'}`}>{e.state === 'cooling' ? '冷却中' : e.state === 'degraded' ? `告警 ${e.consecutive_failures}/${e.failure_threshold || 3}` : '可用'}</span></td>
                   <td>{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
                   <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
                   <td>{e.selections || 0}</td>

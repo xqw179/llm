@@ -24,6 +24,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
     ewmaAlpha: cfg.gateway.health_ewma_alpha,
+    failureThreshold: cfg.gateway.failure_threshold,
   });
   const logs = new LogRing(cfg.gateway.max_log_entries, {
     filePath: cfg.gateway.persistent_logs === true ? persistentLogPath : null,
@@ -64,6 +65,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
     if (changed) {
       health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
       health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+      health.failureThreshold = Math.max(1, Math.floor(Number(app.cfg.gateway.failure_threshold) || 3));
       health.ewmaAlpha = Math.min(1, Math.max(0.01, Number(app.cfg.gateway.health_ewma_alpha) || 0.2));
       logs.configure({
         max: app.cfg.gateway.max_log_entries,

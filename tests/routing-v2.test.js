@@ -20,8 +20,14 @@ test('adaptive profiles：reliability/latency/cost 按各自观测目标排序',
   const h = new HealthStore({ now: () => 1000, ewmaAlpha: 1 });
   for (let i = 0; i < 4; i += 1) h.recordSuccess('cheap', 'm', { duration_ms: 400, cost: 0.01 });
   h.recordFailure('fast', 'm', 'network', { duration_ms: 5 });
+  // reliability profile：降级惩罚 + 低可靠让 cheap 首选
   assert.equal(pickCandidates(cfg('reliability'), h, 'm')[0].provider.id, 'cheap');
-  assert.equal(pickCandidates(cfg('latency'), h, 'm')[0].provider.id, 'cheap', '失败的 fast 仍不能因低延迟抢首选');
+  // latency profile：fast 只失败 1 次（未达阈值 3），仍在 grace 期，低延迟优势保留
+  assert.equal(pickCandidates(cfg('latency'), h, 'm')[0].provider.id, 'fast', 'grace 期内不剥夺候选资格');
+  // 达阈值后进入冷却，latency profile 也只能选未冷却的 cheap
+  h.recordFailure('fast', 'm', 'network', { duration_ms: 5 });
+  h.recordFailure('fast', 'm', 'network', { duration_ms: 5 });
+  assert.equal(pickCandidates(cfg('latency'), h, 'm')[0].provider.id, 'cheap', '冷却中的 provider 不能抢首选');
 
   const costHealth = new HealthStore({ now: () => 1000, ewmaAlpha: 1 });
   costHealth.recordSuccess('cheap', 'm', { duration_ms: 400, cost: 0.1 });
@@ -66,7 +72,7 @@ test('route preview：只读、可解释且不泄露凭据/header/base_url', () 
 
 test('route preview：冷却状态与实际 pickCandidates 一致', () => {
   let now = 1000;
-  const h = new HealthStore({ now: () => now, cooldownErrorMs: 100 });
+  const h = new HealthStore({ now: () => now, cooldownErrorMs: 100, failureThreshold: 1 });
   h.recordFailure('cheap', 'm', 'network');
   const cfgPriority = { gateway: { routing_strategy: 'priority' }, providers, routes };
   const priorityPreview = previewRoute(cfgPriority, h, 'm', now);

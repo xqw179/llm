@@ -1,11 +1,17 @@
 // provider+model 级别的健康状态：连续失败计数、冷却截止时间、最近错误
 export class HealthStore {
-  constructor({ cooldownErrorMs = 60000, cooldownAuthMs = 300000, now = Date.now, ewmaAlpha = 0.2 } = {}) {
+  constructor({
+    cooldownErrorMs = 60000, cooldownAuthMs = 300000, now = Date.now,
+    ewmaAlpha = 0.2, failureThreshold = 3,
+  } = {}) {
     this.map = new Map();
     this.cooldownErrorMs = cooldownErrorMs;
     this.cooldownAuthMs = cooldownAuthMs;
     this.now = now;
     this.ewmaAlpha = Math.min(1, Math.max(0.01, Number(ewmaAlpha) || 0.2));
+    // 连续失败多少次才进入冷却。单次偶发抖动（5xx/超时/网络错误）只计数不冷却，
+    // 避免一个健康 provider 被一次抖动踢出候选。成功一次即清零计数。
+    this.failureThreshold = Math.max(1, Math.floor(Number(failureThreshold) || 3));
   }
 
   key(providerId, model) {
@@ -60,9 +66,13 @@ export class HealthStore {
     e.last_error = kind;
     e.last_failure_at = now;
     this._observeLatency(e, durationMs);
+    // grace 期内只累计失败次数，不进入冷却：一次偶发抖动不该把健康 provider
+    // 踢出候选。达到阈值才开始冷却，之后每次失败仍按指数退避延长。
+    if (e.consecutive_failures < this.failureThreshold) return;
     const base = kind === 'auth_failed' ? this.cooldownAuthMs : this.cooldownErrorMs;
-    // 指数退避，上限 10 分钟
-    const backoff = Math.min(base * Math.pow(2, Math.min(e.consecutive_failures - 1, 4)), 600000);
+    // 阈值之上的第 1 次失败算 base，之后每次翻倍，上限 10 分钟
+    const over = e.consecutive_failures - this.failureThreshold + 1;
+    const backoff = Math.min(base * Math.pow(2, Math.min(over - 1, 4)), 600000);
     e.cooldown_until = now + backoff;
   }
 
@@ -126,10 +136,20 @@ export class HealthStore {
     } else this.map.clear();
   }
 
+  // grace 期内（失败未达阈值）仍算可用，但前端要能区分「健康」和「在积累失败」
+  state(e, now = this.now()) {
+    if (e.cooldown_until > now) return 'cooling';
+    if (e.consecutive_failures > 0) return 'degraded';
+    return 'ok';
+  }
+
   snapshot() {
+    const now = this.now();
     return [...this.map.values()].map((e) => ({
       ...e,
-      available: e.cooldown_until <= this.now(),
+      available: e.cooldown_until <= now,
+      state: this.state(e, now),
+      failure_threshold: this.failureThreshold,
     }));
   }
 }

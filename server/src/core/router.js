@@ -68,9 +68,14 @@ function scoreParts(candidate, health, model, available = true) {
   const confidence = Math.min(1, attempts / 5);
   const latency = safeNumber(stats.ewma_latency_ms, null);
   const cost = costOf(candidate, stats);
+  // grace 期内的降级惩罚：连续失败未达阈值时仍可用，但评分要扣。
+  // 惩罚随连续失败线性增长，达阈值前最多扣掉 reliability 权重的一半。
+  const threshold = Math.max(1, Number(health?.failureThreshold) || 3);
+  const consecutiveFailures = Number(stats.consecutive_failures) || 0;
+  const degraded = consecutiveFailures > 0 ? Math.min(1, consecutiveFailures / threshold) : 0;
   const safetyScore = Math.round(100 * Math.max(0, Math.min(1,
-    (available ? 0.1 : 0) + reliability * 0.65 + confidence * 0.25)));
-  return { stats, attempts, successes, failures, reliability, confidence, latency, cost, safetyScore };
+    (available ? 0.1 : 0) + reliability * 0.65 * (1 - 0.5 * degraded) + confidence * 0.25)));
+  return { stats, attempts, successes, failures, reliability, confidence, latency, cost, safetyScore, degraded };
 }
 
 function normalized(value, values, fallback = 0.5) {
@@ -106,6 +111,7 @@ function decorate(entries, health, model, options, availableIds) {
   const latencyValues = parts.map((s) => s.latency);
   const costValues = parts.map((s) => s.cost);
   const weights = profileWeights(options.profile);
+  const maxWeight = Math.max(weights.reliability, weights.latency, weights.cost, weights.priority);
   const maxPriority = Math.max(1, ...entries.map((x) => Number(x.route.priority ?? 999)));
   const totalSelections = typeof health?.selectionCount === 'function'
     ? health.selectionCount(model) : parts.reduce((n, s) => n + (Number(s.stats.selections) || 0), 0);
@@ -126,8 +132,12 @@ function decorate(entries, health, model, options, availableIds) {
     const reliabilityLoss = 1 - p.reliability;
     const latencyNorm = normalized(p.latency, latencyValues);
     const costNorm = normalized(p.cost, costValues);
+    // 降级惩罚：grace 期内不排除候选，但按 degraded 比例扣分。罚分挂到当前
+    // profile 的最大权重上，保证「刚失败过」的 provider 在任何 profile 下都
+    // 无法仅凭最强项（如极低延迟）压过健康候选——可用不等于该优先。
+    const degradedPenalty = maxWeight * p.degraded;
     const score = weights.reliability * reliabilityLoss + weights.latency * latencyNorm
-      + weights.cost * costNorm + weights.priority * priorityNorm;
+      + weights.cost * costNorm + weights.priority * priorityNorm + degradedPenalty;
     const forcedExplore = explorationDue && index === leastSampledIndex;
     const forcedCold = !explorationDue && coldStart && p.attempts === 0;
     return {

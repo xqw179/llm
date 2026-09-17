@@ -19,6 +19,8 @@ const GATEWAY_DEFAULTS = {
   body_idle_ms: 120000,
   cooldown_error_ms: 60000,
   cooldown_auth_ms: 300000,
+  // 连续失败多少次才进入冷却：单次抖动只计数不冷却，给上游自愈的机会
+  failure_threshold: 3,
   max_log_entries: 500,
   routing_strategy: 'priority',
   routing_profile: 'balanced',
@@ -116,6 +118,9 @@ function validateGateway(gateway) {
   }
   for (const field of ['request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms', 'cooldown_auth_ms']) {
     if (!Number.isFinite(gateway[field]) || gateway[field] <= 0) throw new Error(`gateway.${field} 必须是正数`);
+  }
+  if (!Number.isInteger(gateway.failure_threshold) || gateway.failure_threshold < 1 || gateway.failure_threshold > 100) {
+    throw new Error('gateway.failure_threshold 必须是 1-100 的整数');
   }
   if (!Number.isInteger(gateway.max_log_entries) || gateway.max_log_entries <= 0) {
     throw new Error('gateway.max_log_entries 必须是正整数');
