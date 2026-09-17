@@ -525,6 +525,10 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .test-scope-hint { color: var(--muted); font-size: 12px; margin-top: 8px; word-break: break-word; }
 .test-load-error { display: flex; align-items: center; gap: 10px; }
 .test-result-card pre, .batch-result-details pre { max-height: 420px; overflow: auto; }
+/* 模型回复正文：从原始 JSON 里抠出来直接展示 */
+.test-reply { margin: 10px 0; padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--panel-2); border-radius: 0 6px 6px 0; }
+.test-reply-text { margin-top: 4px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+.batch-result-reply { margin-top: 5px; font-size: 12px; color: var(--text); word-break: break-word; }
 .batch-test-card { max-width: 900px; }
 .batch-test-header { margin-bottom: 8px; }
 .batch-result-list { display: grid; gap: 6px; }

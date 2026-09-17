@@ -21,6 +21,38 @@ function resultText(item) {
   return '失败';
 }
 
+// provider type -> 测试入口协议，切换模型时自动对齐，避免拿 chat 协议去敲
+// anthropic provider（会以奇怪的错误收场）
+const KIND_BY_TYPE = {
+  'openai-chat': 'chat',
+  'openai-responses': 'responses',
+  'anthropic-messages': 'messages',
+};
+
+// 从三种协议的透传响应里把模型实际回复的文本抠出来，不用翻原始 JSON
+function extractReply(body, kind) {
+  if (!body || typeof body !== 'object') return '';
+  try {
+    if (kind === 'responses') {
+      const msg = (body.output || []).find((o) => o.type === 'message');
+      return (msg?.content || []).filter((c) => c.type === 'output_text')
+        .map((c) => c.text || '').join('');
+    }
+    if (kind === 'messages') {
+      return (body.content || []).filter((c) => c.type === 'text')
+        .map((c) => c.text || '').join('');
+    }
+    const content = body.choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.map((c) => c?.text ?? '').join('');
+    return '';
+  } catch { return ''; }
+}
+
+function elapsedLabel(ms) {
+  return ms == null ? '' : `${Math.round(ms)} ms`;
+}
+
 export default function TestConsolePage() {
   const [routes, setRoutes] = useState({});
   const [providers, setProviders] = useState([]);
@@ -62,14 +94,20 @@ export default function TestConsolePage() {
     setLoading(true);
     setResult(null);
     setBatchResults(null);
+    const started = performance.now();
     try {
-      const res = await api.test({ model, kind, prompt, max_tokens: Number(maxTokens) });
-      setResult({ ok: true, body: res });
+      const res = await api.test({ model, kind, prompt, max_tokens: positiveTokens() });
+      setResult({ ok: true, body: res, reply: extractReply(res, kind), ms: performance.now() - started });
     } catch (e) {
-      setResult({ ok: false, status: e.status, body: e.body || { error: e.message } });
+      setResult({ ok: false, status: e.status, body: e.body || { error: e.message }, ms: performance.now() - started });
     } finally {
       setLoading(false);
     }
+  }
+
+  function positiveTokens() {
+    const n = Number(maxTokens);
+    return Number.isFinite(n) && n > 0 ? n : 512;
   }
 
   async function runAllProviders() {
@@ -95,20 +133,23 @@ export default function TestConsolePage() {
       setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
         ? { ...item, status: 'testing', error: '' }
         : item));
+      const t0 = performance.now();
       try {
         const body = await api.test({
           model,
           kind,
           prompt,
-          max_tokens: Number(maxTokens),
+          max_tokens: positiveTokens(),
           provider_id: entry.provider_id,
         });
+        const ms = performance.now() - t0;
         setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
-          ? { ...item, status: 'success', body }
+          ? { ...item, status: 'success', body, reply: extractReply(body, kind), ms }
           : item));
       } catch (e) {
+        const ms = performance.now() - t0;
         setBatchResults((prev) => prev.map((item) => item.providerId === entry.provider_id
-          ? { ...item, status: 'failed', body: e.body || null, error: e.message }
+          ? { ...item, status: 'failed', body: e.body || null, error: e.message, ms }
           : item));
       }
     }
@@ -131,7 +172,7 @@ export default function TestConsolePage() {
         )}
         <div className="form-grid">
           <label>模型</label>
-          <select disabled={busy} value={model} onChange={(e) => { setModel(e.target.value); setResult(null); setBatchResults(null); }}>
+          <select disabled={busy} value={model} onChange={(e) => selectModel(e.target.value)}>
             {Object.keys(routes).length === 0 && <option value="">（先去 Routing 页配置模型）</option>}
             {Object.keys(routes).sort((a, b) => a.localeCompare(b)).map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
@@ -170,9 +211,18 @@ export default function TestConsolePage() {
 
       {result && (
         <div className="card test-result-card">
-          <div className={`alert ${result.ok ? 'ok' : 'err'}`}>
-            {result.ok ? '请求成功' : `请求失败${result.status ? ` (HTTP ${result.status})` : ''}`}
+          <div className="row between" style={{ flexWrap: 'nowrap' }}>
+            <div className={`alert ${result.ok ? 'ok' : 'err'}`} style={{ flex: 1, marginBottom: 0 }}>
+              {result.ok ? '请求成功' : `请求失败${result.status ? ` (HTTP ${result.status})` : ''}`}
+            </div>
+            {result.ms != null && <span className="observe-hint">耗时 {elapsedLabel(result.ms)}</span>}
           </div>
+          {result.reply && (
+            <div className="test-reply">
+              <div className="observe-hint">模型回复</div>
+              <div className="test-reply-text">{result.reply}</div>
+            </div>
+          )}
           <pre>{JSON.stringify(result.body, null, 2)}</pre>
         </div>
       )}
@@ -186,7 +236,22 @@ export default function TestConsolePage() {
           <div className="batch-result-list">
             {batchResults.map((item) => {
               const provider = providerMap.get(item.providerId);
-              return (
+  // 切模型时若当前协议在该路由的 provider 类型里都对应不上，就对齐到首个
+  // provider 的协议；用户手动选过的合法协议不会被覆盖
+  function selectModel(value) {
+    setModel(value);
+    setResult(null);
+    setBatchResults(null);
+    const entries = uniqueRouteEntries(routes, value);
+    const kinds = new Set(entries.map((e) => KIND_BY_TYPE[providers.find((p) => p.id === e.provider_id)?.type] || null)
+      .filter(Boolean));
+    if (!kinds.has(kind)) {
+      const first = [...kinds][0];
+      if (first) setKind(first);
+    }
+  }
+
+  return (
                 <div className={`batch-result batch-result-${item.status}`} key={item.providerId}>
                   <div className="batch-result-head">
                     <span className="batch-result-name">P{item.priority ?? '-'} {provider?.name || item.providerId}</span>
@@ -198,11 +263,17 @@ export default function TestConsolePage() {
                     <span className={`badge ${item.status === 'success' ? 'ok' : item.status === 'failed' ? 'err' : item.status === 'testing' ? 'warn' : 'muted'}`}>
                       {resultText(item)}
                     </span>
+                    {item.ms != null && <span className="observe-hint">{elapsedLabel(item.ms)}</span>}
                   </div>
                   {item.status === 'failed' && <div className="batch-result-error">{item.error || '请求失败'}</div>}
+                  {item.reply && (
+                    <div className="batch-result-reply">
+                      <span className="observe-hint">回复：</span>{item.reply}
+                    </div>
+                  )}
                   {item.body && (
                     <details className="batch-result-details">
-                      <summary>查看响应</summary>
+                      <summary>查看原始响应</summary>
                       <pre>{JSON.stringify(item.body, null, 2)}</pre>
                     </details>
                   )}
