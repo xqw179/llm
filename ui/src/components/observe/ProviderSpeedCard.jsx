@@ -1,22 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
-import { api } from '../../api.js';
-import { useVisiblePolling } from '../../useVisiblePolling.js';
-
 // 按 provider 聚合真实解码速率：output_tokens / (duration_ms - first_chunk_ms)。
 // first_chunk_ms 是 2026-09-10 之后新打点字段，旧记录没有值会跳过。
 // 只统计流式 + 有首帧打点 + 有输出 token 的成功请求；样本少于 3 条不可靠不显示。
-export default function ProviderSpeedCard() {
-  const [logs, setLogs] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setLogs(await api.logs(200)); } catch {}
-    setLoading(false);
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  // 观测页本身在轮询日志，卡片跟随 5 秒节流
-  useVisiblePolling(load, 5000, [load]);
-
+// 日志直接用 ObservePage 已在轮询的列表，不再单独请求。
+export default function ProviderSpeedCard({ logs }) {
   const byProvider = new Map();
   for (const l of logs) {
     if (!l || l.final_status !== 200 || !l.stream) continue;
@@ -41,11 +27,10 @@ export default function ProviderSpeedCard() {
   if (rows.length === 0) {
     return (
       <div className="card" style={{ marginBottom: 12 }}>
-        <div className="row between" style={{ marginBottom: 6 }}>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>Provider 实测解码速率</span>
-          <button className="btn secondary" onClick={load} disabled={loading} style={{ fontSize: 12 }}>{loading ? '…' : '刷新'}</button>
-        </div>
-        <span style={{ color: 'var(--muted)', fontSize: 13 }}>暂无带 first_chunk_ms 的流式请求（前端打点新特性，启动后才会有数据）</span>
+      <div className="row between" style={{ marginBottom: 6 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Provider 实测解码速率</span>
+      </div>
+      <span style={{ color: 'var(--muted)', fontSize: 13 }}>暂无带 first_chunk_ms 的流式请求（前端打点新特性，启动后才会有数据）</span>
       </div>
     );
   }
@@ -54,7 +39,6 @@ export default function ProviderSpeedCard() {
     <div className="card" style={{ marginBottom: 12 }}>
       <div className="row between" style={{ marginBottom: 6 }}>
         <span style={{ fontSize: 13, fontWeight: 600 }}>Provider 实测解码速率（扣除首帧等待）</span>
-        <button className="btn secondary" onClick={load} disabled={loading} style={{ fontSize: 12 }}>{loading ? '…' : '刷新'}</button>
       </div>
       <table>
         <thead><tr><th>Provider</th><th>样本数</th><th>速率 p50</th><th>速率 p90</th></tr></thead>

@@ -28,6 +28,9 @@ export default function ObservePage() {
   const [filterProvider, setFilterProvider] = useState('');
   const [expanded, setExpanded] = useState(null);
   const [error, setError] = useState('');
+  // 用量数据统一在这里拉：DailyUsageCard 与 TokenUsageCard（默认窗口）共享同一份
+  // /api/usage，不再各打一次；仅在用量页签时轮询，其他页签不浪费
+  const [usage, setUsage] = useState(null);
   const lastSeq = useRef(0);
   const bootIdRef = useRef(null);
 
@@ -79,6 +82,12 @@ export default function ObservePage() {
 
   useEffect(() => { loadAll(); }, [loadAll]);
   useVisiblePolling(poll, auto ? 3000 : null, [poll, auto]);
+
+  const loadUsage = useCallback(async () => {
+    try { setUsage(await api.usage()); } catch {}
+  }, []);
+  useEffect(() => { if (tab === 'usage') loadUsage(); }, [tab, loadUsage]);
+  useVisiblePolling(loadUsage, tab === 'usage' && auto ? 3000 : null, [loadUsage, tab, auto]);
 
   async function reset(provider_id, model) {
     try {
@@ -207,9 +216,9 @@ export default function ObservePage() {
 
       {tab === 'usage' && (
         <>
-          <DailyUsageCard />
-          <TokenUsageCard />
-          <ProviderSpeedCard />
+          <DailyUsageCard usage={usage} />
+          <TokenUsageCard fullUsage={usage} />
+          <ProviderSpeedCard logs={items} />
         </>
       )}
 

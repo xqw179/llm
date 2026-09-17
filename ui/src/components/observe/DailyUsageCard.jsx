@@ -1,22 +1,15 @@
-import { useState, useEffect, useCallback } from 'react';
-import { api } from '../../api.js';
-import { useVisiblePolling } from '../../useVisiblePolling.js';
+import { useState } from 'react';
 import { formatTokens } from '../../tokenUsage.js';
 
 // 日用量卡：置顶展示今天（UTC）的用量大数字，下方是完整日桶逐日表。
-// 与 TokenUsageCard 的窗口切换解耦——直接拉全量 /api/usage 的 days，
-// 不受「近7天/近30天/全部」选择影响；默认只铺最近 14 天，更早的收进
-// 「显示全部」按钮，避免账本用久之后把页面顶成双份长表。
+// 数据由 ObservePage 统一拉取下发（与 TokenUsageCard 共享同一份 /api/usage，
+// 不再各自重复请求）；窗口切换不影响本卡——直接铺完整日桶。
+// 默认只铺最近 14 天，更早的收进「显示全部」按钮，避免账本用久之后把页面
+// 顶成双份长表。
 const DAILY_TABLE_DEFAULT_ROWS = 14;
 
-export default function DailyUsageCard() {
-  const [usage, setUsage] = useState(null);
+export default function DailyUsageCard({ usage }) {
   const [showAll, setShowAll] = useState(false);
-  const load = useCallback(async () => {
-    try { setUsage(await api.usage()); } catch {}
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  useVisiblePolling(load, 3000, [load]);
 
   const days = usage?.days || [];
   // 服务端日桶按 UTC 日落账，今日行必须同口径定位，不能用本地日期

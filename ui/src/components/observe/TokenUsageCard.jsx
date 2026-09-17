@@ -34,18 +34,23 @@ function UsageWindowSwitch({ windowDays, onChange }) {
 // 模型区块默认折叠成一行汇总（模型名+总量），点击展开明细——模型多时页面不至于被刷穿。
 // 近7天/近30天的顶部总量来自精确 UTC 日桶；模型/Provider 明细仍是累计组，
 // 仅按最后活跃时间筛选，因此在窗口模式下明确标注口径，避免把累计组误认成日账。
-export default function TokenUsageCard() {
-  const [usage, setUsage] = useState(null);
+// 默认「全部」窗口时复用 ObservePage 下发的完整账本（与 DailyUsageCard 共享，
+// 不重复请求）；只有切到近7天/近30天才单独按窗口拉取。
+export default function TokenUsageCard({ fullUsage }) {
   const [expandedModels, setExpandedModels] = useState(() => new Set());
-  // 时间窗口：null=全部累计，7/30=只看最后活跃时间在最近 N 天的分组（按 updated_at）；
-  // 分组内仍返回从总账开始的累计值。
+  // 时间窗口：null=全部累计（复用 fullUsage），7/30=只看最后活跃时间在最近 N 天
+  // 的分组（按 updated_at）；分组内仍返回从总账开始的累计值。
   const [windowDays, setWindowDays] = useState(null);
-  const load = useCallback(async () => {
-    try { setUsage(await api.usage(windowDays)); } catch {}
+  const [windowUsage, setWindowUsage] = useState(null);
+  const loadWindow = useCallback(async () => {
+    if (!windowDays) { setWindowUsage(null); return; }
+    try { setWindowUsage(await api.usage(windowDays)); } catch {}
   }, [windowDays]);
-  useEffect(() => { load(); }, [load]);
-  // 总账变化节奏比日志慢，跟随观测页 3 秒轮询刷新即可
-  useVisiblePolling(load, 3000, [load]);
+  useEffect(() => { loadWindow(); }, [loadWindow]);
+  // 仅在选中窗口时轮询；默认「全部」走 fullUsage，不发额外请求
+  useVisiblePolling(loadWindow, windowDays ? 3000 : null, [loadWindow, windowDays]);
+
+  const usage = windowDays ? windowUsage : fullUsage;
 
   const t = windowDays ? usage?.period_totals : usage?.totals;
   const windowLabel = windowDays ? `最近 ${windowDays} 天` : '全部';
