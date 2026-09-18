@@ -8,6 +8,7 @@ import { toast } from '../toast.jsx';
 import { confirmAction } from '../confirm.jsx';
 import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
+import SiteCards from '../components/SiteCards.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '' };
 
@@ -62,9 +63,13 @@ export default function ProvidersPage() {
   // 切换类型就跟着重派生，改过就不再覆盖。
   const [addTypeFor, setAddTypeFor] = useState(null);
   const [addTypeForm, setAddTypeForm] = useState({ id: '', type: '', base: '', autoId: '' });
-  // 列表视图：none / type / site。老版本只存过 '1'（按类型），进来时迁移。
-  // 「按站点」与 Models 页两步挂载是同一套站点概念，能一眼看出哪个站缺哪种协议。
-  const [view, setView] = useState(() => (localStorage.getItem('llgw_group_providers') === '1' ? 'type' : 'none'));
+  // 列表视图：site（默认，站点卡片）/ none（平铺表格）/ type（按类型分组）。
+  // 站点卡片是最直观的：站点身份、协议覆盖、缺哪种协议一眼可见。
+  // 老版本存过 '1'（按类型）/'0'（不分组），进来时迁移。
+  const [view, setView] = useState(() => {
+    const stored = localStorage.getItem('llgw_group_providers');
+    return stored === '1' ? 'type' : stored === '0' ? 'none' : 'site';
+  });
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
   const [providerFilter, setProviderFilter] = useState('');
   const [providerStatus, setProviderStatus] = useState('all');
@@ -164,6 +169,22 @@ export default function ProvidersPage() {
     const t = requestAnimationFrame(() => firstFieldRef.current?.focus());
     return () => cancelAnimationFrame(t);
   }, [formOpen]);
+
+  // 站点卡片视图的快捷补齐：站点没有行内表单的宿主行，直接打开新增弹窗，
+  // 预填派生 id、站点 base_url 与目标类型，省去用户手填重复信息
+  function quickAddType(group, type) {
+    const base = stripTypeSuffix(group.members[0].id);
+    cancelEdit();
+    setForm({
+      ...EMPTY_FORM,
+      id: idForType(base, type),
+      name: group.name,
+      base_url: group.baseUrl,
+    });
+    setSelectedTypes([type]);
+    setError('');
+    setFormOpen(true);
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -353,6 +374,24 @@ export default function ProvidersPage() {
       }
     }
   }
+  // 站点视图要用的缺失协议：条目级（给 TypeEntry 的添加类型按钮）与
+  // 站点级（整站都没覆盖的类型，给站点卡片的快捷补齐）
+  const cardGroups = siteGroups.map((g) => {
+    const siteHave = new Set(g.members.map((m) => m.type));
+    const byId = {};
+    for (const c of g.credentials) {
+      const missing = missingTypes(c);
+      for (const m of c.members) byId[m.id] = missing;
+    }
+    return {
+      ...g,
+      __missingSite: PROVIDER_TYPES.filter((t) => !siteHave.has(t)),
+      credentials: g.credentials.map((c) => ({
+        ...c,
+        members: c.members.map((m) => ({ ...m, __missing: byId[m.id] || [] })),
+      })),
+    };
+  });
 
   // 新增模式的创建计划与 id 冲突检测（实时预览、冲突即禁提交）
   const planned = editingId ? [] : plannedCreates(form.id, selectedTypes);
@@ -374,7 +413,7 @@ export default function ProvidersPage() {
 
   function changeView(next) {
     setView(next);
-    localStorage.setItem('llgw_group_providers', next === 'none' ? '0' : next);
+    localStorage.setItem('llgw_group_providers', next);
   }
 
   return (
@@ -397,10 +436,10 @@ export default function ProvidersPage() {
             <option value="enabled">仅启用</option>
             <option value="disabled">仅禁用</option>
           </select>
-          <select value={view} onChange={(e) => changeView(e.target.value)} title="列表分组方式">
-            <option value="none">不分组</option>
+          <select value={view} onChange={(e) => changeView(e.target.value)} title="列表展示方式">
+            <option value="site">按站点（卡片）</option>
+            <option value="none">平铺表格</option>
             <option value="type">按类型分组</option>
-            <option value="site">按站点分组</option>
           </select>
           <button className="btn" onClick={openAdd}>+ 新增 provider</button>
         </div>
@@ -409,6 +448,10 @@ export default function ProvidersPage() {
         同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
       </p>
 
+      {view === 'site' && !listLoading && !listError && (
+        <SiteCards groups={cardGroups} onEdit={startEdit} onAction={handleProviderAction} onQuickAddType={quickAddType} />
+      )}
+      {view !== 'site' && (
       <div className="card providers-card">
         <table className="provider-table">
           <thead>
@@ -560,6 +603,7 @@ export default function ProvidersPage() {
           </tbody>
         </table>
       </div>
+      )}
 
       {formOpen && (
         <div className="modal-backdrop" onClick={cancelEdit}>
