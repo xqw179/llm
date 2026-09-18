@@ -9,7 +9,7 @@ import { confirmAction } from '../confirm.jsx';
 import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
 
-const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '' };
+const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '' };
 
 // 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
 function isHttpUrl(s) {
@@ -175,6 +175,10 @@ export default function ProvidersPage() {
       if (rawLimit) payload.max_concurrency = Number(rawLimit);
       else if (editingId) payload.max_concurrency = null;
       else delete payload.max_concurrency;
+      // 成本估算：空串=未配置（不落字段），数字才提交。后端校验非负。
+      const rawCost = String(form.cost_usd ?? '').trim();
+      if (rawCost === '') { if (editingId) payload.cost_usd = ''; else delete payload.cost_usd; }
+      else payload.cost_usd = Number(rawCost);
       if (editingId) {
         const savedId = editingId;
         await api.updateProvider(editingId, payload);
@@ -357,8 +361,10 @@ export default function ProvidersPage() {
   const urlInvalid = form.base_url.trim() !== '' && !isHttpUrl(form.base_url.trim());
   const limitText = String(form.max_concurrency ?? '').trim();
   const concurrencyInvalid = limitText !== '' && (!Number.isInteger(Number(limitText)) || Number(limitText) <= 0);
-  const canSubmit = editingId ? !loading && !urlInvalid && !concurrencyInvalid
-    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid && !concurrencyInvalid;
+  const costText = String(form.cost_usd ?? '').trim();
+  const costInvalid = costText !== '' && (!Number.isFinite(Number(costText)) || Number(costText) < 0);
+  const canSubmit = editingId ? !loading && !urlInvalid && !concurrencyInvalid && !costInvalid
+    : !loading && form.id.trim() !== '' && planned.length > 0 && conflicts.length === 0 && !urlInvalid && !concurrencyInvalid && !costInvalid;
 
   const displayProviders = view === 'none' ? filteredProviders
     : view === 'type'
@@ -653,6 +659,18 @@ export default function ProvidersPage() {
             />
           </div>
           {concurrencyInvalid && <div className="form-grid"><label></label><span className="form-hint form-hint-error">并发上限必须是正整数</span></div>}
+          <div className="form-grid">
+            <label>成本估算 (USD/请求)</label>
+            <input
+              type="number"
+              min="0"
+              step="0.0001"
+              value={form.cost_usd ?? ''}
+              onChange={(e) => setForm({ ...form, cost_usd: e.target.value })}
+              placeholder="留空表示未配置，cost profile 按它排序"
+            />
+          </div>
+          {costInvalid && <div className="form-grid"><label></label><span className="form-hint form-hint-error">成本必须是 0 或正数</span></div>}
           <div className="row">
             <button className="btn" type="submit" disabled={!canSubmit}>{editingId ? '保存修改' : '添加'}</button>
             <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>

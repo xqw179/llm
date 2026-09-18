@@ -107,6 +107,12 @@ export function validateProviderConfig(provider, { partial = false } = {}) {
       }
     }
   }
+  // 成本估算（每请求美元）：adaptive 的 cost profile 与观测页成本统计都读它。
+  // 只接受非负数字符串或数字，空值表示未配置。route 级可用 routes 配置覆盖。
+  if (Object.hasOwn(provider, 'cost_usd') && provider.cost_usd !== '' && provider.cost_usd != null) {
+    const n = Number(provider.cost_usd);
+    if (!Number.isFinite(n) || n < 0) return 'cost_usd 必须是非负数字';
+  }
   return null;
 }
 

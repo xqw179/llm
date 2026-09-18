@@ -73,6 +73,7 @@ export function createAdminRouter(app) {
       api_key: p.api_key || '', enabled: p.enabled !== false,
       timeout_ms: p.timeout_ms ?? app.cfg.gateway.request_timeout_ms,
       headers: { ...(p.headers || {}) }, paths: { ...(p.paths || {}) },
+      ...(p.cost_usd !== undefined && p.cost_usd !== '' ? { cost_usd: Number(p.cost_usd) } : {}),
     };
     if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
     persistConfigMutation(() => app.cfg.providers.push(provider));
@@ -110,8 +111,15 @@ export function createAdminRouter(app) {
     if (invalid) return res.status(400).json({ error: { type: 'invalid_provider', message: invalid } });
 
     if (typeof patch.base_url === 'string') patch.base_url = patch.base_url.trim();
+    // 空串/undefined 都视为"未配置"：不落字段，保持旧配置兼容。只有显式
+    // 传非空数字才覆盖，传空串等于清除。
+    if (Object.hasOwn(patch, 'cost_usd') && (patch.cost_usd === '' || patch.cost_usd == null)) {
+      delete patch.cost_usd;
+      patch.$clearCost = true;
+    }
     persistConfigMutation(() => {
       const next = { ...existing, ...patch, id: existing.id };
+      if (patch.$clearCost) { delete next.cost_usd; delete next.$clearCost; }
       if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
       app.cfg.providers[idx] = next;
     });
@@ -374,6 +382,10 @@ export function createAdminRouter(app) {
       if (r.max_concurrency != null && (!Number.isInteger(r.max_concurrency) || r.max_concurrency <= 0)) {
         return res.status(400).json({ error: { type: 'invalid_body', message: 'max_concurrency 必须是正整数' } });
       }
+      // route 级成本覆盖：同一 provider 的不同模型定价常常不同
+      if (r.cost_usd != null && r.cost_usd !== '' && (!Number.isFinite(Number(r.cost_usd)) || Number(r.cost_usd) < 0)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'cost_usd 必须是非负数字' } });
+      }
     }
     const normalized = list.map((r, i) => {
       const entry = {
@@ -385,6 +397,8 @@ export function createAdminRouter(app) {
       const upstream = r.upstream_model?.trim();
       if (upstream) entry.upstream_model = upstream;
       if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
+      // 空串/undefined 都视为"未配置"，不落字段，保持旧配置兼容
+      if (r.cost_usd != null && r.cost_usd !== '') entry.cost_usd = Number(r.cost_usd);
       return entry;
     });
     // __proto__ 等名字用普通赋值会改对象原型而不是新增路由；defineProperty
@@ -657,6 +671,7 @@ function maskProvider(p) {
     max_concurrency: p.max_concurrency,
     headers: maskProviderHeaders(p.headers),
     paths: { ...(p.paths || {}) },
+    cost_usd: p.cost_usd ?? null,
   };
 }
 

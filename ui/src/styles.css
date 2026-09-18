@@ -286,7 +286,16 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .observe-hint { color: var(--muted); font-size: 12px; }
 .cooldown-left { color: var(--warn); font-size: 12px; }
 /* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
+/* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
 .cell-truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 健康表行内展开：次要列收进来，主表只留核心列 */
+.row-detail td { background: var(--panel-2); }
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 20px; padding: 6px 4px; font-size: 12px; }
+.detail-grid div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.detail-grid b { color: var(--muted); font-weight: 500; }
+.detail-grid span { word-break: break-all; }
+.cell-wrap { white-space: normal !important; }
+tr.row-expanded td { border-bottom: none; }
 .observe-tabs {
   display: flex; gap: 4px; margin-bottom: 14px;
   border-bottom: 1px solid var(--border);

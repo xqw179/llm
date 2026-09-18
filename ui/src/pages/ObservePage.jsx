@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React from 'react';
 import { api } from '../api.js';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
@@ -37,6 +38,8 @@ export default function ObservePage() {
     try { return JSON.parse(sessionStorage.getItem(FILTER_KEY))?.provider || ''; } catch { return ''; }
   });
   const [expanded, setExpanded] = useState(null);
+  // 健康表行内展开的次要列（选择次数/累计/最近成功/错误明细/成本）
+  const [healthDetail, setHealthDetail] = useState(null);
   // 成功日志默认只铺前几条：失败才是来这页的理由，成功量大时不该刷屏
   const [showAllSuccesses, setShowAllSuccesses] = useState(false);
   const [error, setError] = useState('');
@@ -250,37 +253,54 @@ export default function ObservePage() {
               <tr>
                 <SortTh label="Provider" sortKey="provider" sort={sort} onSort={toggleSort} />
                 <SortTh label="模型" sortKey="model" sort={sort} onSort={toggleSort} />
-                <th>可用</th>
+                <th>状态</th>
                 <SortTh label="成功率" sortKey="success" sort={sort} onSort={toggleSort} />
                 <SortTh label="EWMA 延迟" sortKey="ewma" sort={sort} onSort={toggleSort} />
-                <SortTh label="选择次数" sortKey="selections" sort={sort} onSort={toggleSort} />
                 <SortTh label="连续失败" sortKey="failures" sort={sort} onSort={toggleSort} />
-                <th>最近错误</th><th>冷却剩余</th>
-                <SortTh label="最近成功" sortKey="last_ok" sort={sort} onSort={toggleSort} />
+                <th>冷却剩余</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {sortedHealth.map((e) => (
-                <tr key={`${e.provider_id}::${e.model}`}>
-                  <td>{e.provider_id}</td>
-                  <td>{e.model}</td>
-                  <td><span className={`badge ${e.state === 'cooling' ? 'err' : e.state === 'degraded' ? 'warn' : 'ok'}`}>{e.state === 'cooling' ? '冷却中' : e.state === 'degraded' ? `告警 ${e.consecutive_failures}/${e.failure_threshold || 3}` : '可用'}</span></td>
-                  <td>{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
-                  <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
-                  <td>{e.selections || 0}</td>
-                  <td>{e.consecutive_failures}</td>
-                  <td className="cell-truncate" title={e.last_error || ''}>{e.last_error || '-'}</td>
-                  <td className="cooldown-left">{cooldownLeft(e)}</td>
-                  <td>{e.last_success_at ? fmtLogTime(e.last_success_at) : '-'}</td>
-                  <td>
-                    <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
-                    <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
-                  </td>
-                </tr>
-              ))}
+              {sortedHealth.map((e) => {
+                const rowKey = `${e.provider_id}::${e.model}`;
+                const open = healthDetail === rowKey;
+                return (
+                  <React.Fragment key={rowKey}>
+                    <tr className={open ? 'row-expanded' : ''}>
+                      <td>{e.provider_id}</td>
+                      <td>{e.model}</td>
+                      <td><span className={`badge ${e.state === 'cooling' ? 'err' : e.state === 'degraded' ? 'warn' : 'ok'}`}>{e.state === 'cooling' ? '冷却中' : e.state === 'degraded' ? `告警 ${e.consecutive_failures}/${e.failure_threshold || 3}` : '可用'}</span></td>
+                      <td>{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
+                      <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
+                      <td>{e.consecutive_failures}</td>
+                      <td className="cooldown-left">{cooldownLeft(e)}</td>
+                      <td>
+                        <button className="btn secondary" title="展开次要信息" onClick={() => setHealthDetail(open ? null : rowKey)}>{open ? '收起' : '详情'}</button>{' '}
+                        <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
+                        <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
+                      </td>
+                    </tr>
+                    {open && (
+                      <tr className="row-detail">
+                        <td colSpan={8}>
+                          <div className="detail-grid">
+                            <div><b>选择次数</b><span>{e.selections || 0}</span></div>
+                            <div><b>累计成功 / 失败</b><span>{e.successes || 0} / {e.failures || 0}</span></div>
+                            <div><b>最近成功</b><span>{e.last_success_at ? fmtLogTime(e.last_success_at) : '-'}</span></div>
+                            <div><b>最近错误</b><span className="cell-wrap">{e.last_error || '-'}</span></div>
+                            {Number.isFinite(e.ewma_cost_usd) && <div><b>EWMA 成本</b><span>${Number(e.ewma_cost_usd).toFixed(6)}</span></div>}
+                            {Number.isFinite(e.total_cost_usd) && e.total_cost_usd > 0 && <div><b>累计成本</b><span>${Number(e.total_cost_usd).toFixed(6)}</span></div>}
+                            {e.last_failure_at && <div><b>最近失败</b><span>{fmtLogTime(e.last_failure_at)}</span></div>}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
               {health.length === 0 && (
-                <tr><td colSpan={11} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
+                <tr><td colSpan={8} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
               )}
             </tbody>
           </table>
