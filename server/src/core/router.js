@@ -32,6 +32,10 @@ function routeEntries(cfg, model) {
 }
 
 function safeNumber(value, fallback = null) {
+  // null/undefined 必须走 fallback：Number(null)===0 会让"没有样本"被当成
+  // "样本值 0"，成本/延迟的配置兜底因此全部失效，cost profile 退化为
+  // 按 priority 排序
+  if (value == null) return fallback;
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
@@ -115,7 +119,11 @@ function decorate(entries, health, model, options, availableIds) {
   const maxPriority = Math.max(1, ...entries.map((x) => Number(x.route.priority ?? 999)));
   const totalSelections = typeof health?.selectionCount === 'function'
     ? health.selectionCount(model) : parts.reduce((n, s) => n + (Number(s.stats.selections) || 0), 0);
-  const coldStart = parts.some((s) => s.attempts === 0);
+  // 冷启动判定：无历史样本时按 priority 兜底，避免新部署全压到同一个
+  // provider。但如果候选里已有配置了静态成本（cost_usd）的，成本差异是
+  // 已知信息，不该被 priority 抹平——cost profile 下让配置成本参与排序。
+  const hasConfiguredCost = entries.some((x) => configuredCost(x) != null);
+  const coldStart = !hasConfiguredCost && parts.some((s) => s.attempts === 0);
   const explorationDue = options.explorationInterval >= 2
     && (totalSelections + 1) % options.explorationInterval === 0;
   const leastSampledIndex = parts.reduce((best, p, i) => {

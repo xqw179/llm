@@ -73,6 +73,7 @@ export function createAdminRouter(app) {
       api_key: p.api_key || '', enabled: p.enabled !== false,
       timeout_ms: p.timeout_ms ?? app.cfg.gateway.request_timeout_ms,
       headers: { ...(p.headers || {}) }, paths: { ...(p.paths || {}) },
+      ...(p.cost_usd !== undefined && p.cost_usd !== '' ? { cost_usd: Number(p.cost_usd) } : {}),
     };
     if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
     persistConfigMutation(() => app.cfg.providers.push(provider));
@@ -110,8 +111,15 @@ export function createAdminRouter(app) {
     if (invalid) return res.status(400).json({ error: { type: 'invalid_provider', message: invalid } });
 
     if (typeof patch.base_url === 'string') patch.base_url = patch.base_url.trim();
+    // 空串/undefined 都视为"未配置"：不落字段，保持旧配置兼容。只有显式
+    // 传非空数字才覆盖，传空串等于清除。
+    if (Object.hasOwn(patch, 'cost_usd') && (patch.cost_usd === '' || patch.cost_usd == null)) {
+      delete patch.cost_usd;
+      patch.$clearCost = true;
+    }
     persistConfigMutation(() => {
       const next = { ...existing, ...patch, id: existing.id };
+      if (patch.$clearCost) { delete next.cost_usd; delete next.$clearCost; }
       if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
       app.cfg.providers[idx] = next;
     });
@@ -374,6 +382,10 @@ export function createAdminRouter(app) {
       if (r.max_concurrency != null && (!Number.isInteger(r.max_concurrency) || r.max_concurrency <= 0)) {
         return res.status(400).json({ error: { type: 'invalid_body', message: 'max_concurrency 必须是正整数' } });
       }
+      // route 级成本覆盖：同一 provider 的不同模型定价常常不同
+      if (r.cost_usd != null && r.cost_usd !== '' && (!Number.isFinite(Number(r.cost_usd)) || Number(r.cost_usd) < 0)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'cost_usd 必须是非负数字' } });
+      }
     }
     const normalized = list.map((r, i) => {
       const entry = {
@@ -385,6 +397,8 @@ export function createAdminRouter(app) {
       const upstream = r.upstream_model?.trim();
       if (upstream) entry.upstream_model = upstream;
       if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
+      // 空串/undefined 都视为"未配置"，不落字段，保持旧配置兼容
+      if (r.cost_usd != null && r.cost_usd !== '') entry.cost_usd = Number(r.cost_usd);
       return entry;
     });
     // __proto__ 等名字用普通赋值会改对象原型而不是新增路由；defineProperty
@@ -494,7 +508,7 @@ export function createAdminRouter(app) {
     const { local_api_key, admin_api_key } = app.cfg.gateway;
     const rest = Object.fromEntries([
       'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
-      'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'routing_profile',
+      'cooldown_auth_ms', 'failure_threshold', 'max_log_entries', 'routing_strategy', 'routing_profile',
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
@@ -512,6 +526,29 @@ export function createAdminRouter(app) {
       admin_api_key_is_default: admin_api_key === DEFAULT_ADMIN_API_KEY,
       admin_api_key_uses_local_fallback: !admin_api_key,
     });
+  });
+
+  // 网关通用设置：统一编辑 gateway 下的可调参数（超时/冷却/阈值/日志/扫描等）。
+  // host/port 与 local_api_key/admin_api_key 不走这里：前者是启动期 socket 绑定，
+  // 后者是凭据，各有专门处理。routing/network 有独立的聚焦接口，但参数本身
+  // 也可在这里一并改，前端设置页只需调这一个接口。
+  router.put('/config/gateway', (req, res) => {
+    const patch = req.body || {};
+    const invalid = validateGatewayPatch(patch);
+    if (invalid) return res.status(400).json({ error: { type: 'invalid_gateway_settings', message: invalid } });
+    persistConfigMutation(() => {
+      for (const [field, value] of Object.entries(patch)) {
+        app.cfg.gateway[field] = value;
+      }
+      // 冷却/阈值/EWMA 是 HealthStore 的运行期参数，落盘同时要推进到内存实例，
+      // 否则只有重启才生效（applyConfig 的热重载路径也会刷，但自己改自己时
+      // mergeConfigInPlace 比较的是同一份 cfg，判定为无变化会跳过）
+      app.health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
+      app.health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+      app.health.ewmaAlpha = Math.min(1, Math.max(0.01, Number(app.cfg.gateway.health_ewma_alpha) || 0.2));
+      app.health.failureThreshold = Math.max(1, Math.floor(Number(app.cfg.gateway.failure_threshold) || 3));
+    });
+    res.json({ ok: true });
   });
 
   router.get('/routing/settings', (req, res) => {
@@ -634,7 +671,69 @@ function maskProvider(p) {
     max_concurrency: p.max_concurrency,
     headers: maskProviderHeaders(p.headers),
     paths: { ...(p.paths || {}) },
+    cost_usd: p.cost_usd ?? null,
   };
+}
+
+// 网关通用设置的可编辑字段白名单与校验。host/port 不收（启动期绑定，
+// 运行中改不了监听地址）；凭据类另走专门处理。
+const GATEWAY_EDITABLE = {
+  request_timeout_ms: 'positive',
+  body_idle_ms: 'positive',
+  cooldown_error_ms: 'positive',
+  cooldown_auth_ms: 'positive',
+  failure_threshold: 'threshold',
+  max_log_entries: 'positiveInt',
+  routing_strategy: 'strategy',
+  routing_profile: 'profile',
+  routing_exploration_interval: 'exploration',
+  health_ewma_alpha: 'ewma',
+  catalog_auto_scan_enabled: 'boolean',
+  catalog_scan_interval_minutes: 'positiveInt',
+  persistent_logs: 'boolean',
+  max_log_file_bytes: 'positiveInt',
+  log_retention: 'positiveInt',
+};
+
+function validateGatewayPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return '请求体必须是对象';
+  const known = new Set(Object.keys(GATEWAY_EDITABLE));
+  for (const field of Object.keys(patch)) {
+    if (!known.has(field)) return `不支持的设置项：${field}`;
+  }
+  for (const field of Object.keys(patch)) {
+    const kind = GATEWAY_EDITABLE[field];
+    const value = patch[field];
+    switch (kind) {
+      case 'positive':
+        if (!Number.isFinite(value) || value <= 0) return `${field} 必须是正数`;
+        break;
+      case 'positiveInt':
+        if (!Number.isInteger(value) || value <= 0) return `${field} 必须是正整数`;
+        break;
+      case 'threshold':
+        if (!Number.isInteger(value) || value < 1 || value > 100) return 'failure_threshold 必须是 1-100 的整数';
+        break;
+      case 'strategy':
+        if (!['priority', 'adaptive'].includes(value)) return 'routing_strategy 必须是 priority 或 adaptive';
+        break;
+      case 'profile':
+        if (!['balanced', 'reliability', 'latency', 'cost'].includes(value)) return 'routing_profile 必须是 balanced、reliability、latency 或 cost';
+        break;
+      case 'exploration':
+        // 0 关闭探索；1 会让每次都探索（退化为纯轮换），没有意义
+        if (!Number.isInteger(value) || value < 0 || value === 1) return 'routing_exploration_interval 必须是 0 或不小于 2 的整数';
+        break;
+      case 'ewma':
+        if (!Number.isFinite(value) || value <= 0 || value > 1) return 'health_ewma_alpha 必须大于 0 且不超过 1';
+        break;
+      case 'boolean':
+        if (typeof value !== 'boolean') return `${field} 必须是布尔值`;
+        break;
+      default: break;
+    }
+  }
+  return null;
 }
 
 function redactedConfig(cfg) {

@@ -231,6 +231,26 @@ export default function RoutesPage() {
     } catch (e) { toast.err(e.message); }
   }
 
+  // route 级成本覆盖：同一 provider 的不同模型定价常常不同，这里比 provider 级更细。
+  // 空串=清除覆盖，回退到 provider 的 cost_usd。
+  async function saveRouteCost(model, providerId, value) {
+    const trimmed = String(value ?? '').trim();
+    if (trimmed && (!Number.isFinite(Number(trimmed)) || Number(trimmed) < 0)) {
+      toast.err('路由成本必须是 0 或正数，留空表示继承 provider 配置');
+      return;
+    }
+    const next = (routes[model] || []).map((r) => {
+      if (r.provider_id !== providerId) return { ...r };
+      const { cost_usd: _drop, ...rest } = r;
+      return trimmed ? { ...rest, cost_usd: Number(trimmed) } : rest;
+    });
+    try {
+      await api.setRoute(model, next);
+      await reload();
+      toast.ok(trimmed ? `已将 ${providerId} 路由成本设为 ${trimmed}` : `已取消 ${providerId} 路由成本覆盖`);
+    } catch (e) { toast.err(e.message); }
+  }
+
   function provider(id) {
     return providers.find((x) => x.id === id);
   }
@@ -646,7 +666,24 @@ export default function RoutesPage() {
                               }}
                             />
                           </label>
-                          <button type="button" disabled={i === 0} onClick={() => move(model, i, -1)}>上移</button>
+                          <label className="route-limit" title="这条路由的成本估算（USD/请求），覆盖 provider 级；留空表示继承 provider 配置">
+                            成本
+                            <input
+                              key={`${editKey}:cost:${r.cost_usd ?? ''}`}
+                              className="route-limit-input"
+                              type="number"
+                              min="0"
+                              step="0.0001"
+                              defaultValue={r.cost_usd ?? ''}
+                              placeholder="继承"
+                              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                              onBlur={(e) => {
+                                if (String(r.cost_usd ?? '') !== e.currentTarget.value.trim()) {
+                                  saveRouteCost(model, r.provider_id, e.currentTarget.value);
+                                }
+                              }}
+                            />
+                          </label>
                           <button type="button" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>下移</button>
                           <button type="button" onClick={() => toggleRouteEnabled(model, r.provider_id)}>{r.enabled ? '禁用' : '启用'}</button>
                           <button type="button" className="danger-text" onClick={() => removeProviderFromModel(model, r.provider_id)}>移除</button>

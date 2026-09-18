@@ -211,6 +211,14 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-cell-nowrap { gap: 4px; flex-wrap: nowrap; }
 .provider-name-cell { gap: 6px; flex-wrap: nowrap; }
 .provider-url-cell { max-width: 360px; }
+/* 成本/并发列：数字右对齐，未配置时弱化显示 */
+.provider-meta-num { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12.5px; }
+.provider-meta-empty { color: var(--muted); font-size: 12px; }
+.provider-type-switch { font-size: 11.5px !important; padding: 2px 8px !important; }
+/* 批量创建预览的 chip 行：每个条目「类型徽章 + 派生 id」并排 */
+.planned-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.planned-chip { display: inline-flex; align-items: center; gap: 5px; }
+.planned-chip code { font-size: 11px; color: var(--muted); }
 .provider-url-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-title { margin-top: 0; }
 .provider-type-options { gap: 14px; }
@@ -254,7 +262,28 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .providers-page .providers-card .provider-menu-popover button:hover,
 .providers-page .providers-card .provider-menu-popover button:focus-visible { background: var(--provider-surface); }
 .provider-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.provider-menu { position: relative; }
+/* 站点卡片：一个中转站一张卡，协议条目平铺在卡内 */
+.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); gap: 12px; }
+.site-card { padding: 12px 14px; }
+.site-card-head { margin-bottom: 8px; }
+.site-card-name { font-size: 14px; }
+.site-card-url { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-card-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.site-credential { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+.site-credential-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.site-entry {
+  display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px;
+  border-bottom: 1px dashed var(--border);
+}
+.site-entry:last-child { border-bottom: none; }
+.site-entry-disabled { opacity: 0.55; }
+.site-entry-id { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-entry-cost { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+.site-entry-actions { display: inline-flex; align-items: center; gap: 4px; }
+.site-missing { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.site-missing-label { color: var(--muted); font-size: 11.5px; }
+.site-missing-btn { font-size: 11px !important; padding: 2px 8px !important; }
+@media (max-width: 760px) { .site-cards { grid-template-columns: 1fr; } }
 .provider-menu summary { list-style: none; }
 .provider-menu summary::-webkit-details-marker { display: none; }
 .provider-menu-popover {
@@ -286,7 +315,16 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .observe-hint { color: var(--muted); font-size: 12px; }
 .cooldown-left { color: var(--warn); font-size: 12px; }
 /* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
+/* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
 .cell-truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 健康表行内展开：次要列收进来，主表只留核心列 */
+.row-detail td { background: var(--panel-2); }
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 20px; padding: 6px 4px; font-size: 12px; }
+.detail-grid div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.detail-grid b { color: var(--muted); font-weight: 500; }
+.detail-grid span { word-break: break-all; }
+.cell-wrap { white-space: normal !important; }
+tr.row-expanded td { border-bottom: none; }
 .observe-tabs {
   display: flex; gap: 4px; margin-bottom: 14px;
   border-bottom: 1px solid var(--border);
@@ -429,7 +467,10 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   border-bottom: 1px solid var(--border); padding: 8px 0;
 }
-.log-section-title { font-size: 14px; font-weight: 600; }
+/* 设置页：三列表单（标签 / 输入 / 说明） */
+.settings-section-title { font-weight: 600; margin-bottom: 8px; }
+.field-err { color: var(--err); font-size: 11px; margin-top: 2px; }
+.input-err { border-color: var(--err) !important; }
 .log-show-more { width: 100%; margin: 8px 0; font-size: 12px; }
 .usage-days .observe-hint { margin-bottom: 5px; }
 .catalog-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }

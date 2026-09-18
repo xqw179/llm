@@ -36,13 +36,26 @@ test('adaptive profiles：reliability/latency/cost 按各自观测目标排序',
 });
 
 test('adaptive 冷启动和探索是确定性的，并提供中文原因与安全评分', () => {
+  // 这批候选没有配置 cost_usd，也没有历史样本 -> 冷启动按 priority 兜底
+  const providersNoCost = [
+    { id: 'cheap', name: 'Cheap', enabled: true, type: 'openai-chat', api_key: 'do-not-preview' },
+    { id: 'fast', name: 'Fast', enabled: true, type: 'openai-chat', headers: { Authorization: 'secret' } },
+  ];
+  const routesNoCost = { m: [
+    { provider_id: 'cheap', priority: 1 },
+    { provider_id: 'fast', priority: 2 },
+  ] };
+  const cfgNoCost = (profile, extra = {}) => ({
+    gateway: { routing_strategy: 'adaptive', routing_profile: profile, ...extra },
+    providers: providersNoCost, routes: routesNoCost,
+  });
   const h = new HealthStore({ now: () => 1000 });
-  const first = pickCandidates(cfg('balanced', { routing_exploration_interval: 2 }), h, 'm');
+  const first = pickCandidates(cfgNoCost('balanced', { routing_exploration_interval: 2 }), h, 'm');
   assert.equal(first[0].provider.id, 'cheap');
   assert.match(first[0].selection_reason, /冷启动/);
   assert.equal(typeof first[0].safety_score, 'number');
   h.recordSelection('cheap', 'm');
-  const explored = pickCandidates(cfg('balanced', { routing_exploration_interval: 2 }), h, 'm');
+  const explored = pickCandidates(cfgNoCost('balanced', { routing_exploration_interval: 2 }), h, 'm');
   assert.equal(explored[0].provider.id, 'cheap');
   assert.equal(explored[0].exploration, true);
   assert.match(explored[0].selection_reason, /探索/);
