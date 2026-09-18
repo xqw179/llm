@@ -111,12 +111,12 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
 
       // 租户级熔断：上一个候选连续失败达到阈值就切断转移，不再烧下一个 provider。
       // 这阻止 codex-local 之类的渠道在 TLS 抖动时把故障传染到 merge/pie（token 翻倍计）。
-      // 阈值不含 0：允许一次失败立刻尝试下一候选；3 次起说明上游在持续烧，切断。
+      // 阈值不含 0：允许未达阈值时继续尝试下一候选；达到配置阈值说明上游在持续烧，切断。
       if (i > 0 && !providerId) {
         const prev = candidates[i - 1];
         const prevStats = health.stats?.(prev.provider.id, model);
         const consecutiveFailures = Number(prevStats?.consecutive_failures ?? 0);
-        const threshold = Number(cfg.gateway?.max_consecutive_failures ?? 3);
+        const threshold = health.failureThreshold;
         if (consecutiveFailures >= threshold) {
           break; // 断转移，进入最后的 all_candidates_exhausted 响应
         }

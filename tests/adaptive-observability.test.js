@@ -8,8 +8,44 @@ import { LogRing } from '../server/src/core/logger.js';
 import { HealthStore } from '../server/src/core/health.js';
 import { ConcurrencyLimiter } from '../server/src/core/concurrency.js';
 import { pickCandidates } from '../server/src/core/router.js';
+import { loadConfig } from '../server/src/config/loader.js';
 
 const temp = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), `llgw-${name}-`)), 'data.json');
+
+test('配置：旧连续失败阈值迁移到正式键，正式键优先且非法值仍拒绝', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llgw-config-'));
+  const file = path.join(dir, 'providers.json');
+  const base = {
+    gateway: {
+      max_consecutive_failures: 7,
+      host: '127.0.0.1', port: 17888,
+      local_api_key: '', admin_api_key: '',
+    },
+    providers: [], routes: {},
+  };
+  try {
+    fs.writeFileSync(file, JSON.stringify(base));
+    const migrated = loadConfig(file);
+    assert.equal(migrated.gateway.failure_threshold, 7);
+    assert.equal(Object.hasOwn(migrated.gateway, 'max_consecutive_failures'), false);
+
+    fs.writeFileSync(file, JSON.stringify({
+      ...base,
+      gateway: { ...base.gateway, failure_threshold: 4 },
+    }));
+    const preferred = loadConfig(file);
+    assert.equal(preferred.gateway.failure_threshold, 4);
+
+    fs.writeFileSync(file, JSON.stringify({
+      ...base,
+      gateway: { ...base.gateway, max_consecutive_failures: 0 },
+    }));
+    assert.throws(() => loadConfig(file), /failure_threshold 必须是 1-100 的整数/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 test('UsageLedger：日桶和 cost 跨重启持久化，旧字段兼容', () => {
   let now = Date.parse('2026-09-01T12:00:00Z');

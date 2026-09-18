@@ -221,8 +221,16 @@ export function loadConfig(configPath = CONFIG_PATH) {
   if (raw.gateway != null && !isRecord(raw.gateway)) throw new Error('gateway 必须是对象');
   if (raw.providers != null && !Array.isArray(raw.providers)) throw new Error('providers 必须是数组');
   if (raw.routes != null && !isRecord(raw.routes)) throw new Error('routes 必须是对象');
+  const rawGateway = raw.gateway || {};
+  const gatewayOverrides = { ...rawGateway };
+  // 兼容旧配置名：运行时只保留 failure_threshold 作为唯一阈值来源。
+  if (!Object.hasOwn(gatewayOverrides, 'failure_threshold')
+      && Object.hasOwn(gatewayOverrides, 'max_consecutive_failures')) {
+    gatewayOverrides.failure_threshold = gatewayOverrides.max_consecutive_failures;
+  }
+  delete gatewayOverrides.max_consecutive_failures;
   const cfg = {
-    gateway: { ...GATEWAY_DEFAULTS, ...(raw.gateway || {}) },
+    gateway: { ...GATEWAY_DEFAULTS, ...gatewayOverrides },
     providers: Array.isArray(raw.providers) ? raw.providers : [],
     routes: raw.routes && typeof raw.routes === 'object' ? raw.routes : {},
   };
@@ -252,8 +260,7 @@ export function saveConfig(cfg, configPath = CONFIG_PATH) {
 // 网关里有一批组件在启动时捕获了 cfg 引用（localAuth、DNS rebinding 防护、
 // HealthStore 的冷却参数），热重载若用 `app.cfg = fresh` 整体替换引用，这些
 // 组件会继续读旧配置——旧 local_api_key 永远有效、新 key 反而被拒。
-// 返回 true 表示内容有变化；HealthStore 的冷却参数只有重启才能生效，变化时
-// 由调用方提示（本函数不负责建日志）。
+// 返回 true 表示内容有变化；HealthStore 的冷却参数和失败阈值由调用方同步更新。
 export function mergeConfigInPlace(cfg, fresh) {
   const comparable = (value) => ({
     ...value,

@@ -263,6 +263,35 @@ test('chat: 首选 provider 403 应自动故障转移到第二个并成功', asy
   assert.equal(json.choices[0].message.content, 'echo:hi');
 });
 
+test('failure_threshold 热重载后同时控制故障转移停止与健康冷却', async () => {
+  const originalThreshold = app.health.failureThreshold;
+  app.health.reset('primary', 'failover-model');
+  app.health.reset('secondary', 'failover-model');
+  app.applyConfig({ ...app.cfg, gateway: { ...app.cfg.gateway, failure_threshold: 2 } });
+  assert.equal(app.health.failureThreshold, 2);
+  try {
+    const first = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ model: 'failover-model', messages: [{ role: 'user', content: 'threshold-1' }] }),
+    });
+    assert.equal(first.status, 200);
+
+    const second = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ model: 'failover-model', messages: [{ role: 'user', content: 'threshold-2' }] }),
+    });
+    assert.equal(second.status, 502);
+    const body = await second.json();
+    assert.equal(body.error.type, 'all_candidates_exhausted');
+    assert.deepEqual(body.error.attempts.map((attempt) => attempt.provider_id), ['primary']);
+    assert.equal(app.health.stats('primary', 'failover-model').consecutive_failures, 2);
+  } finally {
+    app.health.reset('primary', 'failover-model');
+    app.health.reset('secondary', 'failover-model');
+    app.applyConfig({ ...app.cfg, gateway: { ...app.cfg.gateway, failure_threshold: originalThreshold } });
+  }
+});
+
 test('管理测试可指定单个 provider，不应自动故障转移', async () => {
   const primary = await fetch(`${baseUrl}/api/test`, {
     method: 'POST', headers: authHeaders(),
