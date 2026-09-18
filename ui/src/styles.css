@@ -211,6 +211,14 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-cell-nowrap { gap: 4px; flex-wrap: nowrap; }
 .provider-name-cell { gap: 6px; flex-wrap: nowrap; }
 .provider-url-cell { max-width: 360px; }
+/* 成本/并发列：数字右对齐，未配置时弱化显示 */
+.provider-meta-num { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12.5px; }
+.provider-meta-empty { color: var(--muted); font-size: 12px; }
+.provider-type-switch { font-size: 11.5px !important; padding: 2px 8px !important; }
+/* 批量创建预览的 chip 行：每个条目「类型徽章 + 派生 id」并排 */
+.planned-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.planned-chip { display: inline-flex; align-items: center; gap: 5px; }
+.planned-chip code { font-size: 11px; color: var(--muted); }
 .provider-url-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-title { margin-top: 0; }
 .provider-type-options { gap: 14px; }

@@ -299,6 +299,7 @@ export default function ProvidersPage() {
 
   function handleProviderAction(action, provider, event) {
     event?.currentTarget?.closest('details')?.removeAttribute('open');
+    if (action === 'toggle') toggleEnabled(provider);
     if (action === 'duplicate') startDuplicate(provider);
     if (action === 'add-type') startAddType(provider);
     if (action === 'balance') fetchBalance(provider.id);
@@ -411,15 +412,15 @@ export default function ProvidersPage() {
       <div className="card providers-card">
         <table className="provider-table">
           <thead>
-            <tr><th>ID</th><th>名称</th><th>Base URL</th><th>状态</th><th></th></tr>
+            <tr><th>ID</th><th>名称</th><th>类型</th><th>Base URL</th><th>成本</th><th>并发</th><th>状态</th><th></th></tr>
           </thead>
           <tbody>
             {listLoading && [82, 64, 74, 58].map((w, i) => (
-              <tr key={i}><td colSpan={5} className="list-state"><div className="skeleton-row" style={{ width: `${w}%` }} /></td></tr>
+              <tr key={i}><td colSpan={8} className="list-state"><div className="skeleton-row" style={{ width: `${w}%` }} /></td></tr>
             ))}
             {!listLoading && listError && (
               <tr>
-                <td colSpan={5} className="list-state list-state-error">
+                <td colSpan={8} className="list-state list-state-error">
                   <span>{listError}</span>
                   <button className="btn secondary" type="button" onClick={reload}>重试</button>
                 </td>
@@ -428,11 +429,11 @@ export default function ProvidersPage() {
             {!listLoading && !listError && displayProviders.map((p, index) => (
               <Fragment key={p.id}>
                 {view === 'type' && (index === 0 || displayProviders[index - 1].type !== p.type) && (
-                  <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={5}>{p.type}</th></tr>
+                  <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={8}>{p.type}</th></tr>
                 )}
                 {view === 'site' && (index === 0 || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key) && (
                   <tr className="provider-group-row provider-group-row--site">
-                    <th colSpan={5}>
+                    <th colSpan={8}>
                       <span>{siteById[p.id].name}</span>
                       <span className="provider-group-meta">
                         {siteById[p.id].baseUrl} · {siteById[p.id].credentials.length} 个凭据 · {siteById[p.id].members.length} 个条目
@@ -444,7 +445,7 @@ export default function ProvidersPage() {
                   || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key
                   || credentialById[displayProviders[index - 1].id].key !== credentialById[p.id].key) && (
                   <tr className="provider-credential-row">
-                    <th colSpan={5}>
+                    <th colSpan={8}>
                       <span>凭据</span>
                       <span className="provider-group-meta">{credentialById[p.id].label} · {credentialById[p.id].members.length} 个条目</span>
                     </th>
@@ -457,28 +458,26 @@ export default function ProvidersPage() {
                       <CopyButton text={p.id} title="复制 ID" />
                     </span>
                   </td>
-                  <td>
-                    <span className="row provider-name-cell">
-                      {p.name}
-                      <span className={`type-chip type-chip--${p.type}`}>{p.type}</span>
-                    </span>
-                  </td>
+                  <td><span className="row provider-name-cell">{p.name}</span></td>
+                  <td><span className={`type-chip type-chip--${p.type}`}>{p.type}</span></td>
                   <td className="provider-url-cell">
                     <span className="row provider-cell-nowrap">
                       <span className="provider-url-text">{p.base_url}</span>
                       <CopyButton text={p.base_url} title="复制 Base URL" />
                     </span>
                   </td>
+                  <td className="provider-meta-num">{p.cost_usd != null ? `$${Number(p.cost_usd).toFixed(4)}` : <span className="provider-meta-empty">-</span>}</td>
+                  <td className="provider-meta-num">{p.max_concurrency != null ? p.max_concurrency : <span className="provider-meta-empty">不限</span>}</td>
                   <td>
                     <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
                   </td>
                   <td>
                     <div className="provider-actions">
                       <button className="btn secondary" onClick={() => startEdit(p)}>编辑</button>
-                      <button className="btn secondary provider-toggle" onClick={() => toggleEnabled(p)}>{p.enabled ? '禁用' : '启用'}</button>
                       <details className="provider-menu">
                         <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
                         <div className="provider-menu-popover">
+                          <button type="button" onClick={(e) => handleProviderAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
                           <button type="button" onClick={(e) => handleProviderAction('duplicate', p, e)}>复制</button>
                           <button
                             type="button"
@@ -498,14 +497,14 @@ export default function ProvidersPage() {
                 </tr>
                 {balance[p.id] && (
                   <tr>
-                      <td colSpan={5} className="provider-inline-row">
+                      <td colSpan={8} className="provider-inline-row">
                         <BalanceDetail state={balance[p.id]} />
                       </td>
                   </tr>
                 )}
                 {duplicatingId === p.id && (
                   <tr>
-                      <td colSpan={5} className="provider-inline-row">
+                      <td colSpan={8} className="provider-inline-row">
                         <form className="row provider-inline-form" onSubmit={submitDuplicate}>
                           <span className="provider-inline-label">复制自 {p.id} →</span>
                         <input
@@ -532,7 +531,7 @@ export default function ProvidersPage() {
                 )}
                 {addTypeFor === p.id && (
                   <tr>
-                      <td colSpan={5} className="provider-inline-row">
+                      <td colSpan={8} className="provider-inline-row">
                         <form className="row provider-inline-form" onSubmit={submitAddType}>
                           <span className="provider-inline-label">为 {p.id} 添加类型 →</span>
                         <input
@@ -553,10 +552,10 @@ export default function ProvidersPage() {
               </Fragment>
             ))}
             {!listLoading && !listError && providers.length === 0 && (
-              <tr><td colSpan={5} className="list-state">暂无 provider，点右上角「+ 新增 provider」</td></tr>
+              <tr><td colSpan={8} className="list-state">暂无 provider，点右上角「+ 新增 provider」</td></tr>
             )}
             {!listLoading && !listError && providers.length > 0 && displayProviders.length === 0 && (
-              <tr><td colSpan={5} className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</td></tr>
+              <tr><td colSpan={8} className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</td></tr>
             )}
           </tbody>
         </table>
@@ -587,23 +586,41 @@ export default function ProvidersPage() {
               placeholder="展示用名称"
             />
           </div>
-          {!editingId && <div className="form-grid">
-            <label>类型</label>
-            <div className="row provider-type-options">
-              {PROVIDER_TYPES.map((t) => (
-                <label key={t} className="row provider-type-option">
-                  <input
-                    type="checkbox"
-                    checked={selectedTypes.includes(t)}
-                    onChange={(e) => setSelectedTypes((prev) =>
-                      e.target.checked ? [...prev, t] : prev.filter((x) => x !== t)
-                    )}
-                  />
-                  {t}
-                </label>
-              ))}
+          {editingId && (
+            <div className="form-grid">
+              <label>类型</label>
+              <span className="row provider-name-cell">
+                <span className={`type-chip type-chip--${form.type}`}>{form.type}</span>
+                <button
+                  type="button"
+                  className="btn secondary provider-type-switch"
+                  title="后端模型是「一个条目 = 一个类型」，换协议请用「添加类型」新建条目，原条目保留"
+                  onClick={() => { const cur = editingId; cancelEdit(); startAddType(providers.find((p) => p.id === cur)); }}
+                >
+                  换协议？用「添加类型」
+                </button>
+              </span>
             </div>
-          </div>}
+          )}
+          {!editingId && (
+            <div className="form-grid">
+              <label>类型</label>
+              <div className="row provider-type-options">
+                {PROVIDER_TYPES.map((t) => (
+                  <label key={t} className="row provider-type-option">
+                    <input
+                      type="checkbox"
+                      checked={selectedTypes.includes(t)}
+                      onChange={(e) => setSelectedTypes((prev) =>
+                        e.target.checked ? [...prev, t] : prev.filter((x) => x !== t)
+                      )}
+                    />
+                    {t}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           {!editingId && form.id.trim() && (
             <div className="form-grid">
               <label></label>
@@ -613,7 +630,15 @@ export default function ProvidersPage() {
                 </span>
               ) : planned.length > 0 ? (
                 <span className="form-hint form-hint-muted">
-                  将创建：{planned.map((c) => c.id).join('、')}
+                  将创建 {planned.length} 个条目：
+                  <span className="planned-chips">
+                    {planned.map((c) => (
+                      <span key={c.id} className="planned-chip">
+                        <span className={`type-chip type-chip--${c.type}`}>{c.type}</span>
+                        <code>{c.id}</code>
+                      </span>
+                    ))}
+                  </span>
                 </span>
               ) : (
                 <span className="form-hint form-hint-error">至少勾选一个类型</span>
