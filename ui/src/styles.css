@@ -429,7 +429,10 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   border-bottom: 1px solid var(--border); padding: 8px 0;
 }
-.log-section-title { font-size: 14px; font-weight: 600; }
+/* 设置页：三列表单（标签 / 输入 / 说明） */
+.settings-section-title { font-weight: 600; margin-bottom: 8px; }
+.field-err { color: var(--err); font-size: 11px; margin-top: 2px; }
+.input-err { border-color: var(--err) !important; }
 .log-show-more { width: 100%; margin: 8px 0; font-size: 12px; }
 .usage-days .observe-hint { margin-bottom: 5px; }
 .catalog-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }

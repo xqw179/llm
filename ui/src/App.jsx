@@ -6,6 +6,7 @@ import ObservePage from './pages/ObservePage.jsx';
 import TestConsolePage from './pages/TestConsolePage.jsx';
 import FreeRadarPage from './pages/FreeRadarPage.jsx';
 import OverviewPage from './pages/OverviewPage.jsx';
+import SettingsPage from './pages/SettingsPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
 import ToastHost from './toast.jsx';
 import { toast } from './toast.jsx';
@@ -17,6 +18,7 @@ const PAGES = [
   { id: 'providers', label: 'Providers' },
   { id: 'routes', label: 'Models / Routing' },
   { id: 'observe', label: '观测' },
+  { id: 'settings', label: '设置' },
   { id: 'test', label: '测试控制台' },
   // 扩展功能：上游免费模型实时探活。低频工具，沉到侧栏底部
   { id: 'radar', label: '免费雷达 ⚡' },
@@ -152,6 +154,7 @@ export default function App() {
         {page === 'overview' && <OverviewPage />}
         {page === 'routes' && <RoutesPage />}
         {page === 'observe' && <ObservePage />}
+        {page === 'settings' && <SettingsPage />}
         {page === 'test' && <TestConsolePage />}
         {page === 'radar' && <FreeRadarPage />}
       </main>

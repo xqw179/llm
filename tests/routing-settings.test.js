@@ -129,3 +129,76 @@ test('目录设置、变化历史、可信等级与路由预览完成管理闭�
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('网关通用设置 API：白名单校验、持久化与 HealthStore 热更新', async () => {
+  const dir = tempDir();
+  const configPath = path.join(dir, 'providers.json');
+  const app = createApp({
+    gateway: {
+      host: '127.0.0.1', port: 0, local_api_key: 'test-key', admin_api_key: '',
+      request_timeout_ms: 1000, body_idle_ms: 1000, cooldown_error_ms: 1000,
+      cooldown_auth_ms: 1000, failure_threshold: 3, max_log_entries: 10,
+      routing_strategy: 'priority', routing_profile: 'balanced',
+      routing_exploration_interval: 20, health_ewma_alpha: 0.2,
+      catalog_auto_scan_enabled: false, catalog_scan_interval_minutes: 360,
+      persistent_logs: false, max_log_file_bytes: 1024, log_retention: 1,
+    },
+    providers: [], routes: {},
+  }, {
+    configPath,
+    ledgerPath: path.join(dir, 'ledger.json'),
+    catalogPath: path.join(dir, 'catalog.json'),
+    logPath: path.join(dir, 'gateway.jsonl'),
+  });
+  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer test-key', 'Content-Type': 'application/json' };
+  try {
+    // 合法更新：阈值、冷却时长、超时
+    const ok = await fetch(`${base}/api/config/gateway`, {
+      method: 'PUT', headers,
+      body: JSON.stringify({ failure_threshold: 5, cooldown_error_ms: 30000, request_timeout_ms: 60000 }),
+    });
+    assert.equal(ok.status, 200);
+    // 落盘
+    const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.equal(saved.gateway.failure_threshold, 5);
+    assert.equal(saved.gateway.cooldown_error_ms, 30000);
+    // HealthStore 运行期实例同步生效（无需重启）
+    assert.equal(app.health.failureThreshold, 5);
+    assert.equal(app.health.cooldownErrorMs, 30000);
+    // GET 回显新值
+    const echoed = await fetch(`${base}/api/config/gateway`, { headers }).then((r) => r.json());
+    assert.equal(echoed.failure_threshold, 5);
+    assert.equal(echoed.cooldown_error_ms, 30000);
+
+    // 白名单外字段拒绝
+    const rogue = await fetch(`${base}/api/config/gateway`, {
+      method: 'PUT', headers,
+      body: JSON.stringify({ host: '0.0.0.0', port: 9999, local_api_key: 'evil' }),
+    });
+    assert.equal(rogue.status, 400);
+    assert.match((await rogue.json()).error.message, /不支持的设置项/);
+    const afterRogue = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.equal(afterRogue.gateway.host, '127.0.0.1');
+    assert.equal(afterRogue.gateway.local_api_key, 'test-key');
+
+    // 各类非法值
+    const bad = async (body) => (await fetch(`${base}/api/config/gateway`, {
+      method: 'PUT', headers, body: JSON.stringify(body),
+    })).status;
+    assert.equal(await bad({ failure_threshold: 0 }), 400);
+    assert.equal(await bad({ failure_threshold: 101 }), 400);
+    assert.equal(await bad({ cooldown_error_ms: -1 }), 400);
+    assert.equal(await bad({ routing_strategy: 'magic' }), 400);
+    assert.equal(await bad({ routing_profile: 'magic' }), 400);
+    assert.equal(await bad({ routing_exploration_interval: 1 }), 400);
+    assert.equal(await bad({ health_ewma_alpha: 0 }), 400);
+    assert.equal(await bad({ health_ewma_alpha: 1.5 }), 400);
+    assert.equal(await bad({ persistent_logs: 'yes' }), 400);
+    assert.equal(await bad({ max_log_entries: 1.5 }), 400);
+  } finally {
+    fs.unwatchFile(configPath);
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

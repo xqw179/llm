@@ -60,6 +60,7 @@ async function request(path, options = {}) {
 export const api = {
   ping: () => request('/api/ping', { timeoutMs: 5000 }),
   gatewayConfig: () => request('/api/config/gateway'),
+  setGatewayConfig: (patch) => request('/api/config/gateway', { method: 'PUT', body: JSON.stringify(patch) }),
   networkSettings: () => request('/api/network/settings'),
   setNetworkSettings: (settings) => request('/api/network/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   overview: () => request('/api/overview'),
