@@ -19,6 +19,10 @@ function providerSignature(items) {
 
 export default function RoutesPage() {
   const [routes, setRoutes] = useState({});
+  // 初始加载未完成时 models.length===0 会误渲染「还没有配置任何模型」空态，
+  // 用 loaded 区分「没加载完」和「真的没有」
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [providers, setProviders] = useState([]);
   const [newModel, setNewModel] = useState('');
   const [expanded, setExpanded] = useState(() => new Set());
@@ -49,6 +53,7 @@ export default function RoutesPage() {
       const [r, p] = await Promise.all([api.listRoutes(), api.listProviders()]);
       setRoutes(r);
       setProviders(p);
+      setLoadError('');
       // Load the persisted server-side catalog so the inventory survives page
       // changes, reloads, and browser restarts. Config failures must not hide
       // the existing routing list, hence this is deliberately best-effort.
@@ -74,8 +79,12 @@ export default function RoutesPage() {
         }
       }
       scanCache.signature = signature;
+      setLoaded(true);
     } catch (e) {
+      // 只 toast 的话首次加载失败会留下「空配置」假象：表格区域没有任何错误提示
+      setLoadError(e.message);
       toast.err(e.message);
+      setLoaded(true);
     }
   }
 
@@ -750,7 +759,14 @@ export default function RoutesPage() {
       })}
       {models.length === 0 && (
         <div className="card compact empty-state">
-          {allModels.length === 0 ? '还没有配置任何模型路由，先在上方新增一个模型 ID' : `没有匹配「${modelFilter}」的模型，请调整搜索条件`}
+          {!loaded
+            ? [88, 72, 80, 64].map((w, i) => (
+              <div key={i} className="skeleton-row" style={{ width: `${w}%`, marginBottom: 14 }} />
+            ))
+            : loadError
+              ? <span>加载路由配置失败：{loadError} <button className="btn secondary" type="button" onClick={() => reload()}>重试</button></span>
+              : allModels.length === 0 ? '还没有配置任何模型路由，先在上方新增一个模型 ID'
+              : `没有匹配「${modelFilter}」的模型，请调整搜索条件`}
         </div>
       )}
     </div>

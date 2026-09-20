@@ -228,8 +228,8 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .form-hint-muted { color: var(--provider-muted); }
 .provider-table { table-layout: auto; }
 .list-state { color: var(--provider-muted, var(--muted)); padding: 24px 10px; }
-.list-state-error { vertical-align: middle; }
-.list-state-error > span { margin-right: 10px; }
+.list-state-error { vertical-align: middle; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--danger, #e5484d); }
+.list-state-error > span { margin-right: 0; }
 .balance-detail { font-size: 13px; }
 .balance-detail-muted { color: var(--provider-muted, var(--muted)); }
 .balance-detail-error { color: var(--danger, var(--err)); }
@@ -541,6 +541,11 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 /* 列表加载骨架占位 */
 .skeleton-row { height: 14px; border-radius: 4px; background: linear-gradient(90deg, var(--panel-2) 25%, rgba(255,255,255,0.06) 50%, var(--panel-2) 75%); background-size: 200% 100%; animation: skeleton-shimmer 1.2s ease-in-out infinite; }
 @keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* 站点卡片骨架：三行分别对应站名/URL/协议条目 */
+.site-card-skeleton { gap: 12px; padding: 18px 20px; }
+.site-card-skeleton .skeleton-row { height: 16px; }
+.site-cards-loading { display: grid; gap: 14px; }
 
 /* 全局 toast:右上角固定,ok 类自动消失,err 类常驻到手动关 */
 .toast-stack {

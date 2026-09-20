@@ -27,6 +27,8 @@ export default function ObservePage() {
   const [tab, setTab] = useState(() => sessionStorage.getItem(TAB_KEY) || 'usage');
   const [health, setHealth] = useState([]);
   const [items, setItems] = useState([]);
+  // 首次拉取未完成时 health=[] 会闪一下「暂无健康记录」再被真实数据覆盖
+  const [booted, setBooted] = useState(false);
   const [auto, setAuto] = useState(true);
   const [onlyFail, setOnlyFail] = useState(() => {
     try { return !!JSON.parse(sessionStorage.getItem(FILTER_KEY))?.onlyFail; } catch { return false; }
@@ -67,8 +69,10 @@ export default function ObservePage() {
       setItems(l);
       lastSeq.current = l.reduce((m, x) => Math.max(m, x.seq || 0), 0);
       setError('');
+      setBooted(true);
     } catch (e) {
       setError(e.message);
+      setBooted(true);
     }
   }, []);
 
@@ -299,7 +303,10 @@ export default function ObservePage() {
                   </React.Fragment>
                 );
               })}
-              {health.length === 0 && (
+              {health.length === 0 && !booted && (
+                <tr><td colSpan={8} className="list-state"><div className="skeleton-row" style={{ width: '62%' }} /></td></tr>
+              )}
+              {health.length === 0 && booted && (
                 <tr><td colSpan={8} style={{ color: 'var(--muted)' }}>暂无健康记录（还没有任何请求发生过失败/成功）</td></tr>
               )}
             </tbody>

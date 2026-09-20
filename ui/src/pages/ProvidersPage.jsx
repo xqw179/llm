@@ -448,6 +448,23 @@ export default function ProvidersPage() {
         同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
       </p>
 
+      {view === 'site' && listLoading && (
+        <div className="card site-cards site-cards-loading">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="site-card site-card-skeleton">
+              <div className="skeleton-row" style={{ width: '42%' }} />
+              <div className="skeleton-row" style={{ width: '68%' }} />
+              <div className="skeleton-row" style={{ width: '30%' }} />
+            </div>
+          ))}
+        </div>
+      )}
+      {view === 'site' && !listLoading && listError && (
+        <div className="card list-state list-state-error">
+          <span>{listError}</span>
+          <button className="btn secondary" type="button" onClick={reload}>重试</button>
+        </div>
+      )}
       {view === 'site' && !listLoading && !listError && (
         <SiteCards groups={cardGroups} onEdit={startEdit} onAction={handleProviderAction} onQuickAddType={quickAddType} />
       )}

@@ -45,17 +45,24 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(null);
   const [draft, setDraft] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const cfg = await api.gatewayConfig();
       setSaved(cfg);
       setDraft(ALL_KEYS.reduce((acc, k) => ({ ...acc, [k]: cfg[k] }), {}));
       setErrors({});
-    } catch (e) { toast.err(e.message); }
+    } catch (e) {
+      // 只 toast 会让页面永久停在「加载设置中」：draft 一直是 null，
+      // 下面的早返回把错误态吞掉了，用户没有任何重试入口
+      setLoadError(e.message);
+      toast.err(e.message);
+    }
     finally { setLoading(false); }
   }, []);
 
@@ -114,7 +121,18 @@ export default function SettingsPage() {
 
   function reset() { setDraft(ALL_KEYS.reduce((acc, k) => ({ ...acc, [k]: saved[k] }), {})); setErrors({}); }
 
-  if (loading || !draft) return <div className="page"><p>加载设置中…</p></div>;
+  if (loading) return <div className="page"><p>加载设置中…</p></div>;
+  if (loadError) {
+    return (
+      <div className="page">
+        <div className="alert err">
+          无法读取网关设置：{loadError}
+        </div>
+        <button className="btn secondary" type="button" onClick={load}>重试</button>
+      </div>
+    );
+  }
+  if (!draft) return null;
 
   return (
     <div className="page settings-page">
