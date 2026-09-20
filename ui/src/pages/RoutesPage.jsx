@@ -6,6 +6,7 @@ import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { fmtLogTime } from '../timeFmt.js';
 import { confirmAction } from '../confirm.jsx';
+import CopyButton from '../components/CopyButton.jsx';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
 // Routing 页来回切换时上次的扫描结果不丢。
@@ -606,12 +607,13 @@ export default function RoutesPage() {
                 </span>
               </div>
               <div className="model-actions">
+                <CopyButton text={model} title="复制模型 ID" />
                 <button className="icon-btn" type="button" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); goTest(model); }}>测</button>
                 <button className="icon-btn danger" type="button" title="删除此模型" onClick={(e) => removeModel(model, e)}>✕</button>
               </div>
             </div>
             <div className="route-health-summary">
-              {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}`}><span className={`dot ${h.className}`} /> {r.provider_id}</span>; })}
+              {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}${r.enabled ? '' : '（已禁用）'}`}><span className={`dot ${h.className}`} />{!r.enabled ? <s>{r.provider_id}</s> : r.provider_id}</span>; })}
             </div>
 
             {isOpen && (

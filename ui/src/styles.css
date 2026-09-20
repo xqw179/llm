@@ -121,7 +121,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 /* ---- 紧凑列表（Models/Routing 页用，避免每个模型占一整张大卡片） ---- */
 .card.compact { padding: 10px 14px; margin-bottom: 8px; }
 .model-header { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
-.model-header .model-name { font-size: 14px; font-weight: 600; }
+.model-header .model-name { font-size: 13px; font-weight: 600; font-family: var(--mono, ui-monospace, monospace); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px; }
 .model-header .model-meta { color: var(--muted); font-size: 12px; margin-left: 8px; font-weight: 400; }
 .model-header .chevron { color: var(--muted); font-size: 12px; transition: transform 0.15s; }
 .model-header .chevron.open { transform: rotate(90deg); }
@@ -263,26 +263,27 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .providers-page .providers-card .provider-menu-popover button:focus-visible { background: var(--provider-surface); }
 .provider-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 /* 站点卡片：一个中转站一张卡，协议条目平铺在卡内 */
-.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); gap: 12px; }
-.site-card { padding: 12px 14px; }
-.site-card-head { margin-bottom: 8px; }
-.site-card-name { font-size: 14px; }
-.site-card-url { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 10px; }
+.site-card { padding: 9px 12px; }
+.site-card-head { margin-bottom: 6px; }
+.site-card-name { font-size: 13.5px; }
+.site-card-url { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-card-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
-.site-credential { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
-.site-credential-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.site-credential { border-top: 1px solid var(--border); padding-top: 4px; margin-top: 4px; }
+.site-credential-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
 .site-entry {
-  display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px;
+  display: flex; align-items: center; gap: 7px; padding: 3px 0; font-size: 12px;
   border-bottom: 1px dashed var(--border);
 }
 .site-entry:last-child { border-bottom: none; }
 .site-entry-disabled { opacity: 0.55; }
-.site-entry-id { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.site-entry-cost { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+.site-entry-id { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-entry-cost { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11.5px; }
 .site-entry-actions { display: inline-flex; align-items: center; gap: 4px; }
-.site-missing { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.site-missing { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .site-missing-label { color: var(--muted); font-size: 11.5px; }
 .site-missing-btn { font-size: 11px !important; padding: 2px 8px !important; }
+.site-entry .btn { font-size: 11.5px !important; padding: 2px 9px !important; }
 @media (max-width: 760px) { .site-cards { grid-template-columns: 1fr; } }
 .provider-menu summary { list-style: none; }
 .provider-menu summary::-webkit-details-marker { display: none; }
