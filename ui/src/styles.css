@@ -133,6 +133,14 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .model-health-counts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .model-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .model-card .route-health-summary { margin: 3px 0 0 20px; }
+
+/* 收起态的「当前首选」标记：不展开也能看到谁在扛量、健康与否 */
+.model-active { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); flex-shrink: 0; max-width: 200px; overflow: hidden; }
+.model-active > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-active.ok { color: var(--ok); }
+.model-active.cooling { color: var(--err); }
+.model-active.none { font-style: italic; opacity: 0.7; }
+.model-expand-btn { font-size: 11.5px !important; padding: 2px 9px !important; }
 .model-toolbar { display: grid; gap: 8px; }
 .model-create-form input { flex: 1; min-width: 0; }
 .model-filter-row { display: flex; align-items: center; gap: 8px; }

@@ -100,6 +100,10 @@ export default function RoutesPage() {
     });
   }
 
+  // 模型一多时逐个展开是痛点：一键全开方便对照，全收回到概览态
+  function expandAll() { setExpanded(new Set(models)); }
+  function collapseAll() { setExpanded(new Set()); }
+
   async function addModel(e) {
     e.preventDefault();
     const model = newModel.trim();
@@ -593,6 +597,8 @@ export default function RoutesPage() {
             value={modelFilter}
             onChange={(e) => setModelFilter(e.target.value)}
           />
+          <button className="btn secondary model-expand-btn" type="button" onClick={expandAll} disabled={models.length === 0 || expanded.size === models.length}>全部展开</button>
+          <button className="btn secondary model-expand-btn" type="button" onClick={collapseAll} disabled={expanded.size === 0}>全部收起</button>
           <span className="observe-hint">显示 {models.length} / {Object.keys(routes).length} 个模型</span>
         </div>
       </div>
@@ -603,6 +609,10 @@ export default function RoutesPage() {
         const isOpen = expanded.has(model);
         const enabledCount = list.filter((r) => r.enabled).length;
         const summary = healthSummary(model, list);
+        // 收起态也要能看到「谁在扛量」：第一个启用且 provider 存在的路由就是实际首选
+        const active = list.find((r) => r.enabled && providers.some((p) => p.id === r.provider_id));
+        const activeName = active ? (providers.find((p) => p.id === active.provider_id)?.name || active.provider_id) : null;
+        const activeHealth = active ? healthInfo(model, active.provider_id) : null;
 
         return (
           <div className="card compact model-card" key={model}>
@@ -617,12 +627,20 @@ export default function RoutesPage() {
               >
                 <span className={`chevron ${isOpen ? 'open' : ''}`}>▶</span>{' '}
                 <span className="model-name">{model}</span>
-                <span className="model-meta">{list.length} 条路由 · {enabledCount} 启用</span>
+                <span className="model-meta">{list.length} 路由 · {enabledCount} 启用</span>
                 <span className="model-health-counts">
                   {summary.ok > 0 && <span className="health-count ok">{summary.ok} 可用</span>}
                   {summary.cooling > 0 && <span className="health-count cooling">{summary.cooling} 冷却</span>}
                   {summary.unknown > 0 && <span className="health-count unknown">{summary.unknown} 未测试</span>}
                 </span>
+                {activeName ? (
+                  <span className={`model-active ${activeHealth.className}`} title={`首选 ${activeName}：${activeHealth.label}`}>
+                    <span className={`dot ${activeHealth.className}`} />
+                    {activeName}
+                  </span>
+                ) : (
+                  <span className="model-active none">无可用首选</span>
+                )}
               </div>
               <div className="model-actions">
                 <CopyButton text={model} title="复制模型 ID" />
