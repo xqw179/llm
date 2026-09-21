@@ -163,6 +163,9 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 }
 .provider-row:last-child { border-bottom: none; }
 .provider-row .priority { color: var(--muted); width: 18px; text-align: right; flex-shrink: 0; }
+.provider-row .route-reorder { display: inline-flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+.route-move-btn { width: 20px; height: 16px; font-size: 10px; padding: 0; border-radius: 3px; }
+.route-move-btn:disabled { opacity: 0.25; }
 .provider-row .pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-row .ptype { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-row .route-provider-title { font-weight: 600; }

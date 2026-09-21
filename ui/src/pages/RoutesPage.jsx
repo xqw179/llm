@@ -192,6 +192,24 @@ export default function RoutesPage() {
     }
   }
 
+  // 置顶：把指定 provider 提到 P1。这是路由调整最高频的操作
+  // （「现在主用切到它」），比连续点上移快得多。
+  async function moveToTop(model, providerId) {
+    const list = [...(routes[model] || [])];
+    const index = list.findIndex((r) => r.provider_id === providerId);
+    if (index <= 0) return;
+    const [item] = list.splice(index, 1);
+    list.unshift(item);
+    const next = list.map((r, i) => ({ ...r, priority: i + 1 }));
+    try {
+      await api.setRoute(model, next);
+      await reload();
+      toast.ok(`已把 ${providerId} 提为 ${model} 的 P1`);
+    } catch (e) {
+      toast.err(e.message);
+    }
+  }
+
   async function toggleRouteEnabled(model, providerId) {
     const next = (routes[model] || []).map((r) =>
       r.provider_id === providerId ? { ...r, enabled: !r.enabled } : r
@@ -625,6 +643,24 @@ export default function RoutesPage() {
                   return (
                     <div className={`provider-row${p ? '' : ' provider-row-missing'}`} key={r.provider_id}>
                       <span className="priority">P{r.priority}</span>
+                      <span className="route-reorder">
+                        <button
+                          className="icon-btn route-move-btn"
+                          type="button"
+                          title="上移（提高优先级）"
+                          aria-label="上移"
+                          disabled={i === 0}
+                          onClick={() => move(model, i, -1)}
+                        >↑</button>
+                        <button
+                          className="icon-btn route-move-btn"
+                          type="button"
+                          title="下移（降低优先级）"
+                          aria-label="下移"
+                          disabled={i === list.length - 1}
+                          onClick={() => move(model, i, 1)}
+                        >↓</button>
+                      </span>
                       <span className="pname">
                         <span className="route-provider-title">{p ? p.name : 'Provider 已删除'}</span>
                         <span className="route-provider-id">{r.provider_id}</span>
@@ -695,6 +731,8 @@ export default function RoutesPage() {
                               }}
                             />
                           </label>
+                          <button type="button" disabled={i === 0} onClick={() => moveToTop(model, r.provider_id)}>置顶</button>
+                          <button type="button" disabled={i === 0} onClick={() => move(model, i, -1)}>上移</button>
                           <button type="button" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>下移</button>
                           <button type="button" onClick={() => toggleRouteEnabled(model, r.provider_id)}>{r.enabled ? '禁用' : '启用'}</button>
                           <button type="button" className="danger-text" onClick={() => removeProviderFromModel(model, r.provider_id)}>移除</button>
