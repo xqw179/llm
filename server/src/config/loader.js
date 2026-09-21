@@ -205,6 +205,10 @@ function validateRoutes(routes, providerIds) {
       if (entry.max_concurrency != null && (!Number.isInteger(entry.max_concurrency) || entry.max_concurrency <= 0)) {
         throw new Error(`route ${model}[${index}].max_concurrency 必须是正整数`);
       }
+      // 豁免自动冷却：用户明确要让该条目失败后也留在候选里，只观察不切走
+      if (entry.cooldown_disabled != null && typeof entry.cooldown_disabled !== 'boolean') {
+        throw new Error(`route ${model}[${index}].cooldown_disabled 必须是布尔值`);
+      }
       if (entry.default_max_tokens != null && (!Number.isInteger(entry.default_max_tokens) || entry.default_max_tokens <= 0)) {
         throw new Error(`route ${model}[${index}].default_max_tokens 必须是正整数`);
       }

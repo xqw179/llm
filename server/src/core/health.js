@@ -57,7 +57,10 @@ export class HealthStore {
     this._observeCost(e, meta && typeof meta === 'object' ? (meta.cost_usd ?? meta.cost) : null);
   }
 
-  recordFailure(providerId, model, kind, meta = {}) {
+  // cooldownDisabled 由调用方从路由条目配置传入（router 在记录失败时
+  // 已经能拿到 route 对象）。豁免时仍累计失败计数用于观测，只是不置
+  // 冷却截止时间——用户明确要「先观察，不自动切走」。
+  recordFailure(providerId, model, kind, meta = {}, cooldownDisabled = false) {
     const e = this.entry(providerId, model);
     const now = this.now();
     const durationMs = typeof meta === 'number' ? meta : Number(meta?.duration_ms ?? meta?.durationMs);
@@ -69,6 +72,7 @@ export class HealthStore {
     // grace 期内只累计失败次数，不进入冷却：一次偶发抖动不该把健康 provider
     // 踢出候选。达到阈值才开始冷却，之后每次失败仍按指数退避延长。
     if (e.consecutive_failures < this.failureThreshold) return;
+    if (cooldownDisabled) return; // 计数照记，但不冷却
     const base = kind === 'auth_failed' ? this.cooldownAuthMs : this.cooldownErrorMs;
     // 阈值之上的第 1 次失败算 base，之后每次翻倍，上限 10 分钟
     const over = e.consecutive_failures - this.failureThreshold + 1;
@@ -120,6 +124,8 @@ export class HealthStore {
   isAvailable(providerId, model, now = this.now()) {
     const e = this.map.get(this.key(providerId, model));
     if (!e) return true;
+    // 手动豁免冷却的条目始终算可用：用户明确要它留在候选里
+    if (e.cooldown_disabled === true) return true;
     return e.cooldown_until <= now;
   }
 
@@ -143,6 +149,20 @@ export class HealthStore {
     return 'ok';
   }
 
+  // 豁免中的条目即使失败累积也不冷却，快照里标出来让前端显示「豁免中」
+  markCooldownDisabled(providerId, model, disabled) {
+    const e = this.entry(providerId, model);
+    e.cooldown_disabled = !!disabled;
+  }
+
+  isCooldownDisabled(providerId, model) {
+    return this.map.get(this.key(providerId, model))?.cooldown_disabled === true;
+  }
+
+  isCooldownDisabled(providerId, model) {
+    return this.map.get(this.key(providerId, model))?.cooldown_disabled === true;
+  }
+
   snapshot() {
     const now = this.now();
     return [...this.map.values()].map((e) => ({
@@ -151,5 +171,11 @@ export class HealthStore {
       state: this.state(e, now),
       failure_threshold: this.failureThreshold,
     }));
+  }
+
+  // 路由条目的豁免开关写入后，相关 health 条目要同步标记，
+  // 否则已经累积失败的条目不会立刻反映「现在豁免了」
+  applyRouteCooldownFlag(providerId, model, disabled) {
+    this.markCooldownDisabled(providerId, model, disabled);
   }
 }

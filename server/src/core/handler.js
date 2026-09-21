@@ -181,7 +181,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         // 记了会把一个健康的 provider 推进指数冷却，把同模型的正常流量挤去
         // 故障转移。错误本身仍照常返回给客户端。
         if (!result.errorInfo?.clientCaused) {
-          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown', { duration_ms: Date.now() - attemptStart });
+          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown', { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
         }
         attempts.push({
           provider_id: provider.id,
@@ -239,7 +239,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           const kind = typeof aggregateError?.code === 'string'
             ? aggregateError.code
             : 'stream_aggregate_failed';
-          health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart });
+          health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
           attempts.push({ provider_id: provider.id, status: result.status, kind });
           release();
           continue;
@@ -270,7 +270,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           routingReason: selectedCandidate?.selection_reason || candidates[0]?.selection_reason,
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
           clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs, clientAgent,
-          onRelease: release,
+          onRelease: release, cooldownDisabled: route?.cooldown_disabled === true,
         });
         return;
       }
@@ -294,7 +294,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (!json) {
         const kind = jsonError?.code === 'BODY_TOO_LARGE' ? 'body_too_large'
           : bodyIdleTimedOut ? 'body_idle_timeout' : 'invalid_json';
-        health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart });
+        health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
         attempts.push({ provider_id: provider.id, status: result.status, kind });
         release();
         continue;
@@ -426,6 +426,7 @@ const IDLE_TIMEOUT_MS = 120000;
 async function forwardStream({
   app, clientKind, providerType, providerId, model, upstreamModel, upstreamRes, req, res,
   traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs, clientAgent, onRelease, routingReason,
+  cooldownDisabled = false,
 }) {
   const { health, logs, ledger } = app;
   idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
@@ -545,7 +546,7 @@ async function forwardStream({
       // 头已经发出去了，没法改状态码，但至少给客户端一个合法的收尾，
       // 否则 OpenAI SDK 会报 "Stream ended without finish_reason" 或干等超时
       finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'error' });
-      health.recordFailure(providerId, model, upstreamError, { duration_ms: Date.now() - startedAt });
+      health.recordFailure(providerId, model, upstreamError, { duration_ms: Date.now() - startedAt }, cooldownDisabled);
       logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
         trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 599, duration_ms: Date.now() - startedAt,
@@ -590,7 +591,7 @@ async function forwardStream({
     // idle 超时通过 abort 触发,异常会落进这个 catch:用 upstreamError 区分
     // "空闲超时"和一般的中断,面板上才分得清"上游卡死"和"连接被掐断"。
     const kind = upstreamError || 'stream_interrupted';
-    health.recordFailure(providerId, model, kind, { duration_ms: Date.now() - startedAt });
+    health.recordFailure(providerId, model, kind, { duration_ms: Date.now() - startedAt }, cooldownDisabled);
     logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,

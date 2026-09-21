@@ -265,6 +265,23 @@ export default function RoutesPage() {
 
   // route 级成本覆盖：同一 provider 的不同模型定价常常不同，这里比 provider 级更细。
   // 空串=清除覆盖，回退到 provider 的 cost_usd。
+  // 豁免自动冷却：失败次数照记但不冷却，用于「先观察不自动切走」。
+  // 单条切换，其余路由条目原样保留。
+  async function toggleCooldownDisabled(model, providerId) {
+    const current = (routes[model] || []).find((r) => r.provider_id === providerId);
+    const next = (routes[model] || []).map((r) => {
+      if (r.provider_id !== providerId) return { ...r };
+      const { cooldown_disabled: _drop, ...rest } = r;
+      return { ...rest, cooldown_disabled: !current?.cooldown_disabled };
+    });
+    try {
+      await api.setRoute(model, next);
+      await reload();
+      const now = !current?.cooldown_disabled;
+      toast.ok(now ? `${providerId} 已豁免自动冷却（失败不切走）` : `${providerId} 恢复自动冷却`);
+    } catch (e) { toast.err(e.message); }
+  }
+
   async function saveRouteCost(model, providerId, value) {
     const trimmed = String(value ?? '').trim();
     if (trimmed && (!Number.isFinite(Number(trimmed)) || Number(trimmed) < 0)) {
@@ -709,6 +726,9 @@ export default function RoutesPage() {
                         </button>
                       )}
                       <span className={`badge ${r.enabled ? 'ok' : 'muted'}`}>{r.enabled ? '启用' : '禁用'}</span>
+                      {r.cooldown_disabled && (
+                        <span className="badge warn" title="失败达到阈值也不会自动冷却，始终留在候选里">豁免冷却</span>
+                      )}
                       {(() => { const h = healthInfo(model, r.provider_id); return <span className={`route-health route-health-${h.className}`} title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
                       <details className="provider-menu">
                         <summary className="icon-btn" aria-label={`${model} 在 ${r.provider_id} 上的更多操作`}>⋯</summary>
@@ -753,6 +773,14 @@ export default function RoutesPage() {
                           <button type="button" disabled={i === 0} onClick={() => move(model, i, -1)}>上移</button>
                           <button type="button" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>下移</button>
                           <button type="button" onClick={() => toggleRouteEnabled(model, r.provider_id)}>{r.enabled ? '禁用' : '启用'}</button>
+                          <button
+                            type="button"
+                            className={r.cooldown_disabled ? 'danger-text' : ''}
+                            title={r.cooldown_disabled ? '恢复自动冷却' : '豁免后失败达到阈值也不冷却，始终留在候选里'}
+                            onClick={() => toggleCooldownDisabled(model, r.provider_id)}
+                          >
+                            {r.cooldown_disabled ? '恢复冷却' : '豁免冷却'}
+                          </button>
                           <button type="button" className="danger-text" onClick={() => removeProviderFromModel(model, r.provider_id)}>移除</button>
                         </div>
                       </details>

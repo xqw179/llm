@@ -386,6 +386,9 @@ export function createAdminRouter(app) {
       if (r.cost_usd != null && r.cost_usd !== '' && (!Number.isFinite(Number(r.cost_usd)) || Number(r.cost_usd) < 0)) {
         return res.status(400).json({ error: { type: 'invalid_body', message: 'cost_usd 必须是非负数字' } });
       }
+      if (r.cooldown_disabled != null && typeof r.cooldown_disabled !== 'boolean') {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'cooldown_disabled 必须是布尔值' } });
+      }
     }
     const normalized = list.map((r, i) => {
       const entry = {
@@ -399,6 +402,8 @@ export function createAdminRouter(app) {
       if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
       // 空串/undefined 都视为"未配置"，不落字段，保持旧配置兼容
       if (r.cost_usd != null && r.cost_usd !== '') entry.cost_usd = Number(r.cost_usd);
+      // 豁免冷却：默认 false（正常冷却），只有显式传 true 才落字段
+      if (r.cooldown_disabled === true) entry.cooldown_disabled = true;
       return entry;
     });
     // __proto__ 等名字用普通赋值会改对象原型而不是新增路由；defineProperty
@@ -411,6 +416,11 @@ export function createAdminRouter(app) {
         writable: true,
       });
     });
+    // 豁免标记同步到 health：已存在失败计数的条目要立刻反映「现在豁免了」，
+    // 否则旧冷却状态还会让 isAvailable 返回 false，与配置矛盾
+    for (const entry of normalized) {
+      app.health.markCooldownDisabled(entry.provider_id, model, entry.cooldown_disabled === true);
+    }
     res.json(app.cfg.routes[model]);
   });
 
