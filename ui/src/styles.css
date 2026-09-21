@@ -2,11 +2,11 @@
   /* 暖深灰 + 低饱和紫；状态色保持语义但整体降饱和，避开冷蓝后台风 */
   --bg: #171512;
   --panel: #201d1a;
-  --panel-2: #292520;
-  --border: #4d463b;
+  --panel-2: #2c2823;
+  --border: #5f5748;
   --text: #ece7df;
   --muted: #b0a796;
-  --accent: #a08cc9;
+  --accent: #8268ad;
   --ok: #58a67a;
   --warn: #c9a04e;
   --err: #d97070;
@@ -20,7 +20,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 
 .sidebar {
   width: 200px;
-  background: var(--panel);
+  background: #1a1714;
   border-right: 1px solid var(--border);
   padding: 16px 0;
   flex-shrink: 0;
@@ -90,6 +90,8 @@ button.btn {
   background: var(--accent); color: white; border: none; padding: 6px 14px;
   border-radius: 4px; cursor: pointer; font-size: 13px;
 }
+button.btn:hover { background: #7a5fa8; }
+button.btn:active { background: #6f569c; }
 button.btn.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
 button.btn.danger { background: rgba(239,90,90,0.15); color: var(--err); border: 1px solid var(--err); }
 button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
