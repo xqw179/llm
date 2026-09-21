@@ -40,6 +40,9 @@ export default function HealthDashboard() {
   const todayUtc = new Date().toISOString().slice(0, 10);
   const today = usage?.days?.find((d) => d.date === todayUtc)
     || { calls: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+  // 累计 token：usage.totals 是持久总账的汇总，首页最该一眼看到总量
+  const totals = usage?.totals || {};
+  const totalTokens = (Number(totals.input_tokens) || 0) + (Number(totals.output_tokens) || 0);
 
   return (
     <div className="card compact overview-card" data-testid="health-dashboard">
@@ -70,6 +73,12 @@ export default function HealthDashboard() {
             value: String(today.calls),
             color: 'var(--text)',
             hint: `输入 ${formatTokens(today.input_tokens)} · 输出 ${formatTokens(today.output_tokens)}`,
+          },
+          {
+            label: '累计 Token',
+            value: formatTokens(totalTokens),
+            color: 'var(--text)',
+            hint: `累计调用 ${totals.calls ?? 0} 次 · 今日 ${formatTokens((Number(today.input_tokens) || 0) + (Number(today.output_tokens) || 0))}`,
           },
           {
             label: '今日花费',

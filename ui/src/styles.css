@@ -121,21 +121,18 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .alert.ok { background: rgba(53,195,122,0.1); border: 1px solid rgba(53,195,122,0.3); color: var(--ok); }
 
 /* ---- 紧凑列表（Models/Routing 页用，避免每个模型占一整张大卡片） ---- */
-.card.compact { padding: 10px 14px; margin-bottom: 8px; }
+.card.compact { padding: 8px 12px; margin-bottom: 8px; }
+.model-card { padding: 7px 12px; margin-bottom: 8px; }
 .model-header { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
-.model-header .model-name { font-size: 13px; font-weight: 600; font-family: var(--mono, ui-monospace, monospace); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px; }
-.model-header .model-meta { color: var(--muted); font-size: 12px; margin-left: 8px; font-weight: 400; }
-.model-header .chevron { color: var(--muted); font-size: 12px; transition: transform 0.15s; }
+.model-header .model-name { font-size: 12.5px; font-weight: 600; font-family: var(--mono, ui-monospace, monospace); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
+.model-header .model-meta { color: var(--muted); font-size: 11.5px; margin-left: 7px; font-weight: 400; }
+.model-header .chevron { color: var(--muted); font-size: 11px; transition: transform 0.15s; }
 .model-header .chevron.open { transform: rotate(90deg); }
-.model-heading { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.model-heading { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
 .model-heading .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-health-counts { display: inline-flex; gap: 5px; flex-wrap: wrap; }
-.health-count { font-size: 11px; font-weight: 500; }
-.health-count.ok { color: var(--ok); }
-.health-count.cooling { color: var(--warn); }
-.health-count.unknown { color: var(--muted); }
-.model-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.model-card .route-health-summary { margin: 5px 0 0 24px; }
+.model-health-counts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.model-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.model-card .route-health-summary { margin: 3px 0 0 20px; }
 .model-toolbar { display: grid; gap: 8px; }
 .model-create-form input { flex: 1; min-width: 0; }
 .model-filter-row { display: flex; align-items: center; gap: 8px; }
@@ -158,16 +155,16 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .route-picker { gap: 6px; margin-top: 6px; }
 
 .provider-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 3px 0; border-bottom: 1px solid var(--border); font-size: 12.5px;
 }
 .provider-row:last-child { border-bottom: none; }
-.provider-row .priority { color: var(--muted); width: 18px; text-align: right; flex-shrink: 0; }
-.provider-row .route-reorder { display: inline-flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
-.route-move-btn { width: 20px; height: 16px; font-size: 10px; padding: 0; border-radius: 3px; }
+.provider-row .priority { color: var(--muted); width: 16px; text-align: right; flex-shrink: 0; font-size: 11.5px; }
+.provider-row .route-reorder { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.route-move-btn { width: 18px; height: 18px; font-size: 10px; padding: 0; border-radius: 3px; }
 .route-move-btn:disabled { opacity: 0.25; }
 .provider-row .pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.provider-row .ptype { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-row .ptype { color: var(--muted); font-size: 10.5px; margin-left: 6px; }
 .provider-row .route-provider-title { font-weight: 600; }
 .provider-row .route-provider-id { margin-left: 6px; color: var(--muted); font-size: 11px; }
 .provider-row-missing .route-provider-title { color: var(--err); }
@@ -379,8 +376,8 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   overflow: hidden; max-width: 420px; white-space: nowrap;
 }
 .route-health-summary > span { display: inline-flex; align-items: center; gap: 3px; }
-.route-health { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); flex-shrink: 0; }
-.route-details { margin-top: 8px; }
+.route-health { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); flex-shrink: 0; }
+.route-details { margin-top: 5px; }
 
 /* ---- 全站模型扫描（Models/Routing 页） ---- */
 .scan-status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -577,10 +574,10 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 
 /* 统计块：HealthDashboard 与 DailyUsageCard 共用的大数字瓦片 */
 .stat-tile-row { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
-.stat-tile { flex: 1 1 140px; min-width: 140px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.stat-tile-value { font-size: 20px; font-weight: 700; }
-.stat-tile-label { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.stat-tile-hint { font-size: 11px; color: var(--muted); margin-top: 2px; opacity: 0.8; }
+.stat-tile { flex: 1 1 128px; min-width: 128px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
+.stat-tile-value { font-size: 19px; font-weight: 700; }
+.stat-tile-label { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.stat-tile-hint { font-size: 10.5px; color: var(--muted); margin-top: 2px; opacity: 0.8; }
 
 /* 列表加载骨架占位 */
 .skeleton-row { height: 14px; border-radius: 4px; background: linear-gradient(90deg, var(--panel-2) 25%, rgba(255,255,255,0.06) 50%, var(--panel-2) 75%); background-size: 200% 100%; animation: skeleton-shimmer 1.2s ease-in-out infinite; }
