@@ -433,6 +433,44 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .trust-chip.verified { color: var(--ok); border-color: rgba(53,195,122,0.35); }
 .trust-chip.declared { color: var(--accent); }
 .trust-chip.registered { color: var(--muted); }
+
+/* 模型可信度分布条：堆叠条 + 图例，比例一眼可见 */
+.trustbar { margin-top: 10px; }
+.trustbar-track { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--panel-2); border: 1px solid var(--border); }
+.trustbar-seg { height: 100%; transition: width 0.3s ease; }
+.trustbar-seg--ok { background: var(--ok); }
+.trustbar-seg--warn { background: var(--warn); }
+.trustbar-seg--muted { background: var(--muted); opacity: 0.55; }
+.trustbar-legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.trustbar-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.trustbar-legend-item b { color: var(--text); font-variant-numeric: tabular-nums; }
+.trustbar-legend-fail { color: var(--err); }
+.trustbar-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.trustbar-dot--ok { background: var(--ok); }
+.trustbar-dot--warn { background: var(--warn); }
+.trustbar-dot--muted { background: var(--muted); opacity: 0.55; }
+.trustbar-empty { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+/* Provider 状态网格：同屏可比，扫描结果/路由数/实时并发一格内 */
+.provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 8px; margin-top: 10px; }
+.provider-grid-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; min-width: 0; }
+.provider-grid-card--off { opacity: 0.55; }
+.provider-grid-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.provider-grid-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-grid-id { display: block; color: var(--muted); font-size: 10.5px; margin: 2px 0 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-grid-meta { display: flex; gap: 10px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.provider-grid-meta b { color: var(--text); font-variant-numeric: tabular-nums; }
+.provider-grid-concurrent b { color: var(--warn); }
+.provider-grid-error { margin-top: 5px; font-size: 10.5px; color: var(--err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-grid-hint { margin-top: 5px; font-size: 10.5px; color: var(--muted); }
+
+/* 路由候选安全评分条：替代纯数字，长短+颜色双重编码 */
+.routing-preview-safety { display: block; width: 110px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); }
+.routing-preview-safety-fill { display: block; height: 100%; border-radius: 3px; transition: width 0.3s ease; }
+.routing-preview-safety-fill.safety-ok { background: var(--ok); }
+.routing-preview-safety-fill.safety-warn { background: var(--warn); }
+.routing-preview-safety-fill.safety-err { background: var(--err); }
+.routing-preview-safety-fill.safety-muted { background: var(--muted); opacity: 0.5; }
 .routing-preview-list { margin-top: 10px; }
 .routing-preview-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .routing-preview-row:last-child { border-bottom: none; }

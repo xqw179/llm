@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import HealthDashboard from '../components/observe/HealthDashboard.jsx';
+import TrustBar from '../components/overview/TrustBar.jsx';
+import ProviderGrid from '../components/overview/ProviderGrid.jsx';
 import { fmtLogTime } from '../timeFmt.js';
 import { toast } from '../toast.jsx';
 
@@ -117,6 +119,7 @@ export default function OverviewPage() {
         <div className="catalog-legend" aria-label="模型可信等级">
           <span><b>已验证</b>：完成过真实推理</span><span><b>上游声明</b>：模型列表中存在</span><span><b>仅注册</b>：只有本地路由配置</span>
         </div>
+        <TrustBar trust={data.model_trust || []} />
         <div className="trust-list">
           {(data.model_trust || []).slice(0, 100).map((item) => <span key={item.model} className={`trust-chip ${item.trust_level}`} title={item.recent_failure ? '最近有失败记录' : ''}><code>{item.model}</code> · {trustLabel(item)}{item.recent_failure ? ' · 最近失败' : ''}</span>)}
         </div>
@@ -163,6 +166,12 @@ export default function OverviewPage() {
                         </span>
                         <span><span className={`badge ${status.className}`}>{status.label}</span></span>
                         <span className="routing-preview-score">{candidate.score == null ? '—' : candidate.score} <small>安全 {candidate.safety_score ?? '—'}/100</small></span>
+                        <span className="routing-preview-safety" title={`安全评分 ${candidate.safety_score ?? 0}/100`}>
+                          <span
+                            className={`routing-preview-safety-fill safety-${safetyTier(candidate.safety_score)}`}
+                            style={{ width: `${Math.max(2, Math.min(100, Number(candidate.safety_score) || 0))}%` }}
+                          />
+                        </span>
                         <span className="routing-preview-metrics">
                           <span>{formatMilliseconds(candidate.ewma_latency_ms)}</span>
                           <span>{formatCost(candidate.ewma_cost_usd)}</span>
@@ -190,14 +199,7 @@ export default function OverviewPage() {
           <span>活动并发：<b>{Object.values(data.runtime?.concurrency?.providers || {}).reduce((sum, n) => sum + Number(n || 0), 0)}</b></span>
           {data.runtime?.logs?.disk_free_bytes != null && <span className={data.runtime.logs.disk_warning ? 'runtime-warning' : ''}>磁盘可用：<b>{formatBytes(data.runtime.logs.disk_free_bytes)}</b></span>}
         </div>
-        <div className="overview-provider-list">
-          {(data.provider_status || []).map((p) => {
-            const catalog = p.catalog;
-            const status = !p.enabled ? '未启用' : catalog?.status === 'ok' ? `${catalog.models.length} 个上游模型` : catalog?.status === 'error' ? `扫描失败：${catalog.error || '未知错误'}` : '尚未扫描';
-            return <div className="overview-provider" key={p.id}><span className={`dot ${!p.enabled ? 'unknown' : catalog?.status === 'ok' ? 'ok' : catalog?.status === 'error' ? 'cooling' : 'unknown'}`} /><span className="overview-provider-name">{p.name} <code>{p.id}</code></span><span className="observe-hint">{status} · {p.route_count} 条路由</span></div>;
-          })}
-          {(data.provider_status || []).length === 0 && <span className="empty-state">暂无 Provider 或管理接口不可用。</span>}
-        </div>
+        <ProviderGrid providers={data.provider_status || []} concurrency={data.runtime?.concurrency} />
       </div>
       {net && netDraft && (
         <div className="card compact overview-card">
@@ -251,6 +253,15 @@ function trustLabel(item) {
   if (item.trust_level === 'declared') return '上游声明';
   if (item.trust_level === 'registered') return '仅注册';
   return '未知';
+}
+
+// 安全评分分档上色：>=70 可用、40-70 观察期、<40 高风险，与徽章语义一致
+function safetyTier(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return 'muted';
+  if (n >= 70) return 'ok';
+  if (n >= 40) return 'warn';
+  return 'err';
 }
 
 function eventLabel(event) {
