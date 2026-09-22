@@ -295,6 +295,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .site-missing-btn { font-size: 11px !important; padding: 2px 8px !important; }
 .site-entry .btn { font-size: 11.5px !important; padding: 2px 9px !important; }
 @media (max-width: 760px) { .site-cards { grid-template-columns: 1fr; } }
+.provider-menu { position: relative; }
 .provider-menu summary { list-style: none; }
 .provider-menu summary::-webkit-details-marker { display: none; }
 .provider-menu-popover {
@@ -310,6 +311,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-menu-popover button:hover,
 .provider-menu-popover button:focus-visible { background: var(--panel-2); }
 .provider-menu-popover button:disabled { opacity: 0.5; cursor: not-allowed; }
+.provider-menu-popover.flip-up { top: auto; bottom: calc(100% + 4px); }
 .provider-menu-popover .danger-text { color: var(--err); }
 .route-actions-popover { min-width: 170px; }
 .route-actions-popover .route-limit { padding: 6px 8px; margin-bottom: 4px; white-space: nowrap; }

@@ -9,6 +9,7 @@ import { confirmAction } from '../confirm.jsx';
 import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
+import { usePopoverFlip } from '../components/PopoverMenu.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '' };
 
@@ -49,6 +50,7 @@ function BalanceDetail({ state }) {
 }
 
 export default function ProvidersPage() {
+  const menuFlip = usePopoverFlip();
   const [providers, setProviders] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedTypes, setSelectedTypes] = useState(['openai-chat']);
@@ -536,7 +538,7 @@ export default function ProvidersPage() {
                       <button className="btn secondary" onClick={() => startEdit(p)}>编辑</button>
                       <details className="provider-menu">
                         <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
-                        <div className="provider-menu-popover">
+                        <div ref={menuFlip.ref} className={`provider-menu-popover${menuFlip.flipUp ? ' flip-up' : ''}`}>
                           <button type="button" onClick={(e) => handleProviderAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
                           <button type="button" onClick={(e) => handleProviderAction('duplicate', p, e)}>复制</button>
                           <button

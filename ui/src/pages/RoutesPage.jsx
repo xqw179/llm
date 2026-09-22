@@ -7,6 +7,7 @@ import { useVisiblePolling } from '../useVisiblePolling.js';
 import { fmtLogTime } from '../timeFmt.js';
 import { confirmAction } from '../confirm.jsx';
 import CopyButton from '../components/CopyButton.jsx';
+import { usePopoverFlip } from '../components/PopoverMenu.jsx';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
 // Routing 页来回切换时上次的扫描结果不丢。
@@ -19,6 +20,7 @@ function providerSignature(items) {
 }
 
 export default function RoutesPage() {
+  const routeFlip = usePopoverFlip();
   const [routes, setRoutes] = useState({});
   // 初始加载未完成时 models.length===0 会误渲染「还没有配置任何模型」空态，
   // 用 loaded 区分「没加载完」和「真的没有」
@@ -732,7 +734,7 @@ export default function RoutesPage() {
                       {(() => { const h = healthInfo(model, r.provider_id); return <span className={`route-health route-health-${h.className}`} title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
                       <details className="provider-menu">
                         <summary className="icon-btn" aria-label={`${model} 在 ${r.provider_id} 上的更多操作`}>⋯</summary>
-                        <div className="provider-menu-popover route-actions-popover">
+                        <div ref={routeFlip.ref} className={`provider-menu-popover route-actions-popover${routeFlip.flipUp ? ' flip-up' : ''}`}>
                           <label className="route-limit" title="这条模型路由的最大并发；留空表示不限">
                             并发
                             <input
