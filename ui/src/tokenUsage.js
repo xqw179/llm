@@ -60,12 +60,13 @@ export function aggregateTokenUsage(logs) {
   return { groups, totals };
 }
 
-// token 数展示格式：千位以下原样，过千用 k，过百万用 m，保留最多一位小数。
+// token 数展示格式：千位以下原样，过千用 k，过百万用 m，过十亿用 b，保留最多一位小数。
 export function formatTokens(n) {
   if (!Number.isFinite(n)) return '-';
   if (n < 1000) return String(n);
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  return `${(n / 1_000_000).toFixed(1)}m`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)}m`;
+  return `${(n / 1_000_000_000).toFixed(n < 10_000_000_000 ? 1 : 0)}b`;
 }
 
 // 命中率展示：null（无输入样本）显示 '-'，否则百分比保留一位小数。
