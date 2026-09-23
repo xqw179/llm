@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
-// 浮层方向自动翻转：details 打开后测视口剩余空间，下方放不下就翻到上方。
-// 纯 CSS 定位无法感知视口高度，固定方向在列表末行会把菜单顶出屏幕。
+// ⋯ 操作菜单：包裹 <details> + popover，处理两件纯 CSS 做不到的事：
+// 1. 视口空间不足时自动向上翻转（列表末行的菜单会被顶出屏幕）
+// 2. 同时只开一个菜单（原生 details 互不感知，叠在一起）
 //
-// popover 在「展开的模型」里按需渲染，effect 首次跑时 ref 常常还是 null
-// （未展开 → popover 不在 DOM 里）。这里用 ref 回调把挂载时机转成状态，
-// popover 出现后 effect 重跑，observer 才注册得上。
-export function usePopoverFlip() {
+// popover 内容按需渲染，effect 首跑时 ref 常常还是 null，这里用 ref
+// 回调把挂载时机转成状态，popover 出现后 effect 才会注册 observer。
+
+let lastOpened = null;
+
+export default function PopoverMenu({ summaryAriaLabel, children, className = '' }) {
   const [popEl, setPopEl] = useState(null);
   const [flipUp, setFlipUp] = useState(false);
 
@@ -36,5 +39,36 @@ export function usePopoverFlip() {
     };
   }, [popEl]);
 
-  return { ref: setPopEl, flipUp };
+  function onToggle(e) {
+    if (e.currentTarget.open) {
+      // 关掉上一个打开的菜单，避免两个 popover 叠在一起
+      if (lastOpened && lastOpened !== e.currentTarget) lastOpened.removeAttribute('open');
+      lastOpened = e.currentTarget;
+    } else if (lastOpened === e.currentTarget) {
+      lastOpened = null;
+    }
+  }
+
+  // 外部通过 removeAttribute('open') 关菜单（如 ProvidersPage 的 action 回调）
+  // 时不会触发 onToggle，这里监听子树变动同步引用，避免 lastOpened 指向已关闭的菜单
+  useEffect(() => {
+    const pop = popEl;
+    if (!pop) return;
+    const details = pop.closest('details');
+    if (!details) return;
+    const observer = new MutationObserver(() => {
+      if (!details.open && lastOpened === details) lastOpened = null;
+    });
+    observer.observe(details, { attributes: true, attributeFilter: ['open'] });
+    return () => observer.disconnect();
+  }, [popEl]);
+
+  return (
+    <details className="provider-menu" onToggle={onToggle}>
+      <summary className="icon-btn" aria-label={summaryAriaLabel}>⋯</summary>
+      <div ref={setPopEl} className={`provider-menu-popover${className ? ` ${className}` : ''}${flipUp ? ' flip-up' : ''}`}>
+        {children}
+      </div>
+    </details>
+  );
 }

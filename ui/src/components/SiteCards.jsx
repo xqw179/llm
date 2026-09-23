@@ -1,5 +1,6 @@
 import { PROVIDER_TYPES, idForType, stripTypeSuffix } from '../providerGroups.js';
 import CopyButton from './CopyButton.jsx';
+import PopoverMenu from './PopoverMenu.jsx';
 
 // 站点卡片里没有行内表单的宿主行，补齐协议要走通用新增弹窗，这里算派生 id
 function baseIdOf(memberId) {
@@ -21,24 +22,21 @@ function TypeEntry({ p, onEdit, onAction }) {
       {p.cost_usd != null && <span className="site-entry-cost">${Number(p.cost_usd).toFixed(4)}</span>}
       <div className="site-entry-actions">
         <button className="btn secondary" type="button" onClick={() => onEdit(p)}>编辑</button>
-        <details className="provider-menu">
-          <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
-          <div className="provider-menu-popover">
-            <button type="button" onClick={(e) => onAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
-            <button type="button" onClick={(e) => onAction('duplicate', p, e)}>复制</button>
-            <button
-              type="button"
-              disabled={missing.length === 0}
-              title={missing.length === 0 ? '该站点已覆盖全部三种类型' : `补齐：${missing.join(' / ')}`}
-              onClick={(e) => onAction('add-type', p, e)}
-            >
-              添加类型
-            </button>
-            <button type="button" onClick={(e) => onAction('copy-key', p, e)}>复制 API Key</button>
-            <button type="button" onClick={(e) => onAction('balance', p, e)}>查询余额</button>
-            <button type="button" className="danger-text" onClick={(e) => onAction('delete', p, e)}>删除</button>
-          </div>
-        </details>
+        <PopoverMenu summaryAriaLabel={`打开 ${p.id} 的更多操作`}>
+          <button type="button" onClick={(e) => onAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
+          <button type="button" onClick={(e) => onAction('duplicate', p, e)}>复制</button>
+          <button
+            type="button"
+            disabled={missing.length === 0}
+            title={missing.length === 0 ? '该站点已覆盖全部三种类型' : `补齐：${missing.join(' / ')}`}
+            onClick={(e) => onAction('add-type', p, e)}
+          >
+            添加类型
+          </button>
+          <button type="button" onClick={(e) => onAction('copy-key', p, e)}>复制 API Key</button>
+          <button type="button" onClick={(e) => onAction('balance', p, e)}>查询余额</button>
+          <button type="button" className="danger-text" onClick={(e) => onAction('delete', p, e)}>删除</button>
+        </PopoverMenu>
       </div>
     </div>
   );

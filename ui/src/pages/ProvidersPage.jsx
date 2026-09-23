@@ -9,7 +9,7 @@ import { confirmAction } from '../confirm.jsx';
 import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
-import { usePopoverFlip } from '../components/PopoverMenu.jsx';
+import PopoverMenu from '../components/PopoverMenu.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '' };
 
@@ -50,7 +50,6 @@ function BalanceDetail({ state }) {
 }
 
 export default function ProvidersPage() {
-  const menuFlip = usePopoverFlip();
   const [providers, setProviders] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedTypes, setSelectedTypes] = useState(['openai-chat']);
@@ -536,9 +535,7 @@ export default function ProvidersPage() {
                   <td>
                     <div className="provider-actions">
                       <button className="btn secondary" onClick={() => startEdit(p)}>编辑</button>
-                      <details className="provider-menu">
-                        <summary className="icon-btn" aria-label={`打开 ${p.id} 的更多操作`}>⋯</summary>
-                        <div ref={menuFlip.ref} className={`provider-menu-popover${menuFlip.flipUp ? ' flip-up' : ''}`}>
+                      <PopoverMenu summaryAriaLabel={`打开 ${p.id} 的更多操作`}>
                           <button type="button" onClick={(e) => handleProviderAction('toggle', p, e)}>{p.enabled ? '禁用' : '启用'}</button>
                           <button type="button" onClick={(e) => handleProviderAction('duplicate', p, e)}>复制</button>
                           <button
@@ -552,8 +549,7 @@ export default function ProvidersPage() {
                           <button type="button" onClick={(e) => handleProviderAction('copy-key', p, e)}>复制 API Key</button>
                           <button type="button" disabled={balance[p.id]?.loading} onClick={(e) => handleProviderAction('balance', p, e)}>{balance[p.id]?.loading ? '查询中…' : '查询余额'}</button>
                           <button type="button" className="danger-text" onClick={(e) => handleProviderAction('delete', p, e)}>删除</button>
-                        </div>
-                      </details>
+                        </PopoverMenu>
                     </div>
                   </td>
                 </tr>
