@@ -1,14 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api.js';
-import { groupProviders, credentialLabelOf } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
-import { fmtLogTime } from '../timeFmt.js';
 import { confirmAction } from '../confirm.jsx';
-import { useFocusTrap } from '../useFocusTrap.js';
-import CopyButton from '../components/CopyButton.jsx';
-import PopoverMenu from '../components/PopoverMenu.jsx';
+import ScanPanel from '../components/routes/ScanPanel.jsx';
+import ModelCard from '../components/routes/ModelCard.jsx';
+import CreateModelDialog from '../components/routes/CreateModelDialog.jsx';
 
 // 扫描结果放模块级（跨组件重挂载存活）：只手动触发、不自动扫描，
 // Routing 页来回切换时上次的扫描结果不丢。
@@ -27,7 +25,6 @@ export default function RoutesPage() {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [providers, setProviders] = useState([]);
-  // 新增模型弹窗的草稿见 createDraft；旧的内联输入框已移除
   const [expanded, setExpanded] = useState(() => new Set());
   const [health, setHealth] = useState([]);
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
@@ -103,8 +100,6 @@ export default function RoutesPage() {
       return next;
     });
   }
-
-  // 模型一多时逐个展开是痛点：一键全开方便对照，全收回到概览态
   function expandAll() { setExpanded(new Set(models)); }
   function collapseAll() { setExpanded(new Set()); }
 
@@ -163,8 +158,8 @@ export default function RoutesPage() {
     try {
       await api.deleteRoute(model);
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -176,8 +171,8 @@ export default function RoutesPage() {
     try {
       await api.setRoute(model, next);
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -194,8 +189,8 @@ export default function RoutesPage() {
         duration: 8000,
         action: { label: '撤销', onClick: () => restoreRoute(model, removed) },
       });
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -210,8 +205,8 @@ export default function RoutesPage() {
       list.splice(pos, 0, { ...removed });
       await api.setRoute(model, list.map((r, i) => ({ ...r, priority: i + 1 })));
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -224,8 +219,8 @@ export default function RoutesPage() {
     try {
       await api.setRoute(model, next);
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -242,8 +237,8 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
       toast.ok(`已把 ${providerId} 提为 ${model} 的 P1`);
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -254,8 +249,8 @@ export default function RoutesPage() {
     try {
       await api.setRoute(model, next);
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -273,8 +268,8 @@ export default function RoutesPage() {
       setUpstreamEdit((prev) => ({ ...prev, [`${model}::${providerId}`]: null }));
       await reload();
       toast.ok(value ? `已设 ${providerId} 上游模型 → ${value}` : `已恢复 ${providerId} 使用网关模型 ID`);
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -293,7 +288,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
       toast.ok(value ? `已将 ${providerId} 路由并发设为 ${value}` : `已取消 ${providerId} 路由并发限制`);
-    } catch (e) { toast.err(e.message); }
+    } catch (err) { toast.err(err.message); }
   }
 
   // route 级成本覆盖：同一 provider 的不同模型定价常常不同，这里比 provider 级更细。
@@ -312,7 +307,7 @@ export default function RoutesPage() {
       await reload();
       const now = !current?.cooldown_disabled;
       toast.ok(now ? `${providerId} 已豁免自动冷却（失败不切走）` : `${providerId} 恢复自动冷却`);
-    } catch (e) { toast.err(e.message); }
+    } catch (err) { toast.err(err.message); }
   }
 
   async function saveRouteCost(model, providerId, value) {
@@ -330,11 +325,7 @@ export default function RoutesPage() {
       await api.setRoute(model, next);
       await reload();
       toast.ok(trimmed ? `已将 ${providerId} 路由成本设为 ${trimmed}` : `已取消 ${providerId} 路由成本覆盖`);
-    } catch (e) { toast.err(e.message); }
-  }
-
-  function provider(id) {
-    return providers.find((x) => x.id === id);
+    } catch (err) { toast.err(err.message); }
   }
 
   // 两步挂载：选站点；该站只剩一个可挂条目时直接挂上，不弹第二步。
@@ -379,8 +370,8 @@ export default function RoutesPage() {
       scanCache.at = result.scanned_at ? Date.parse(result.scanned_at) : Date.now();
       setScanById({ ...byId });
       toast.ok(`扫描完成：${result.upstream_models?.length ?? 0} 个上游模型`);
-    } catch (e) {
-      if (run === scanRun.current) toast.err(e.message);
+    } catch (err) {
+      if (run === scanRun.current) toast.err(err.message);
     } finally {
       if (run === scanRun.current) setScanning(false);
     }
@@ -405,8 +396,8 @@ export default function RoutesPage() {
       } else {
         toast.err(`${providerId} 仍然失败：${item.error || '未知错误'}`);
       }
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     } finally {
       setRescanningId(null);
     }
@@ -430,8 +421,8 @@ export default function RoutesPage() {
         list = [...list, { provider_id: pid, priority: list.length + 1, enabled: true }];
       }
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -444,8 +435,8 @@ export default function RoutesPage() {
     try {
       await api.setRoute(model, supporters.map((pid, i) => ({ provider_id: pid, priority: i + 1, enabled: true })));
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+    } catch (err) {
+      toast.err(err.message);
     }
   }
 
@@ -489,8 +480,6 @@ export default function RoutesPage() {
   const addable = Object.keys(supportMap)
     .sort((a, b) => supportMap[b].length - supportMap[a].length || a.localeCompare(b))
     .filter((m) => !routes[m]);
-  const kw = addableFilter.trim().toLowerCase();
-  const visibleAddable = kw ? addable.filter((m) => m.toLowerCase().includes(kw)) : addable;
 
   return (
     <div>
@@ -499,136 +488,25 @@ export default function RoutesPage() {
         同一个模型 ID 可配置多个 provider，按优先级依次尝试，失败自动降级到下一个。点模型名展开/收起。
       </p>
 
-      <div className="card compact scan-card">
-        <details className="scan-details" open={Object.keys(scanById).length > 0 || scanning}>
-          <summary className="scan-summary">
-            <span className="scan-summary-title">
-              <span className="scan-title-icon" aria-hidden>⌕</span>
-              全站可用模型
-              {(patchable.length > 0 || addable.length > 0) && (
-                <span className="scan-summary-counts">
-                  {patchable.length > 0 && <span className="health-count cooling">可补挂 {patchable.length}</span>}
-                  {addable.length > 0 && <span className="health-count ok">可添加 {addable.length}</span>}
-                </span>
-              )}
-              {!scanning && scanCache.at > 0 && (
-                <span className="observe-hint">上次扫描 {fmtLogTime(scanCache.at)}</span>
-              )}
-            </span>
-            <button className="btn secondary" onClick={startScan} disabled={scanning}>
-              {scanning ? '扫描中…' : scanCache.at ? '重新扫描' : '扫描全部站点'}
-            </button>
-          </summary>
-
-          {(Object.keys(scanById).length > 0 || scanning) && (
-            <div className="scan-status">
-              {providers.map((p) => {
-                const s = scanById[p.id];
-                if (!p.enabled) return <span key={p.id} className="badge muted" title="未启用，不参与扫描">{p.id} · 未启用</span>;
-                if (!s) return <span key={p.id} className="badge muted">{p.id} · {p.api_key ? '待扫' : '匿名待扫'}</span>;
-                if (s.status === 'loading') return <span key={p.id} className="badge warn">{p.id} · 拉取中…</span>;
-                if (s.status === 'fail') return (
-                  <button
-                    key={p.id}
-                    className={`badge err scan-fail-badge${expandedScanError === p.id ? ' open' : ''}`}
-                    title="点击展开失败原因"
-                    onClick={() => setExpandedScanError(expandedScanError === p.id ? null : p.id)}
-                  >
-                    {p.id} · 获取不到 {expandedScanError === p.id ? '▾' : '▸'}
-                  </button>
-                );
-                return <span key={p.id} className="badge ok" title={`${s.models.length} 个可用模型`}>{p.id} · {s.models.length} 个</span>;
-              })}
-            </div>
-          )}
-          {expandedScanError && scanById[expandedScanError]?.status === 'fail' && (
-            <div className="scan-fail-error">
-              <span style={{ flex: 1 }}>{scanById[expandedScanError].error || '未知错误'}</span>
-              <button
-                className="btn secondary notif-action"
-                disabled={rescanningId === expandedScanError}
-                onClick={() => rescanProvider(expandedScanError)}
-              >
-                {rescanningId === expandedScanError ? '重扫中…' : '重扫此站点'}
-              </button>
-            </div>
-          )}
-
-          <div className="catalog-legend" aria-label="模型目录分类">
-            <span><b>已注册路由</b>：配置在网关 routes 中</span>
-            <span><b>上游声明</b>：最近扫描由 provider 返回</span>
-            <span><b>健康可用</b>：已实际请求成功且未处于冷却</span>
-          </div>
-
-          {/* 分类一：已注册路由 + 多站支持 + 有缺漏 -> 点标签补挂缺失的站 */}
-          {patchable.length > 0 && (
-            <div className="scan-section">
-              <div className="scan-section-title scan-section-title-strong">
-                <span className="scan-dot cooling" aria-hidden />
-                共有模型有缺挂（{patchable.length} 个，点标签补进优先级末尾）
-              </div>
-              <div className="model-chips chips-scroll">
-                {patchable.map(({ model, missing }) => (
-                  <code
-                    key={model}
-                    className="model-chip clickable selected"
-                    title={`补挂：${missing.join(', ')}`}
-                    onClick={() => attachMissing(model, missing)}
-                  >
-                    {model} <span className="chip-plus">+{missing.join('/')}</span>
-                  </code>
-                ))}
-              </div>
-            </div>
-          )}
-          {covered.length > 0 && (
-            <div className="observe-hint scan-covered">
-              另有 {covered.length} 个多站支持的模型已完整覆盖（{covered.slice(0, 5).join('、')}{covered.length > 5 ? ' …' : ''}）
-            </div>
-          )}
-
-          {/* 分类二：上游有、但还没注册任何路由 -> 点标签创建并挂上全部支持站 */}
-          {addable.length > 0 && (
-            <div className="scan-section">
-              <div className="row between scan-section-title scan-section-title-strong">
-                <span><span className="scan-dot ok" aria-hidden /> 可添加的新模型（{addable.length} 个，按支持站点数排序，点标签一键创建）</span>
-                <input
-                  placeholder="搜索模型 id…"
-                  value={addableFilter}
-                  onChange={(e) => setAddableFilter(e.target.value)}
-                  className="addable-filter"
-                />
-              </div>
-              {kw && (
-                <div className="observe-hint scan-match-count">
-                  匹配 {visibleAddable.length} / {addable.length} 个
-                </div>
-              )}
-              <div className="model-chips chips-scroll">
-                {visibleAddable.map((m) => (
-                  <code
-                    key={m}
-                    className="model-chip clickable"
-                    title={`支持：${supportMap[m].join(', ')}`}
-                    onClick={() => registerModel(m, supportMap[m])}
-                  >
-                    {m} <span className="chip-plus">+{supportMap[m].length}</span>
-                  </code>
-                ))}
-                {kw && visibleAddable.length === 0 && (
-                  <span className="observe-hint">没有匹配「{addableFilter}」的未注册模型</span>
-                )}
-              </div>
-            </div>
-          )}
-        </details>
-
-        {!scanning && Object.keys(scanById).length === 0 && (
-          <div className="observe-hint scan-hint">
-            点「扫描全部站点」用各家真实 Key 拉取可用模型列表；匿名 provider 也会参与扫描。
-          </div>
-        )}
-      </div>
+      <ScanPanel
+        providers={providers}
+        scanById={scanById}
+        scanning={scanning}
+        lastScannedAt={scanCache.at}
+        patchable={patchable}
+        addable={addable}
+        covered={covered}
+        supportMap={supportMap}
+        addableFilter={addableFilter}
+        setAddableFilter={setAddableFilter}
+        onStartScan={startScan}
+        onRescanProvider={rescanProvider}
+        rescanningId={rescanningId}
+        onAttachMissing={attachMissing}
+        onRegisterModel={registerModel}
+        expandedScanError={expandedScanError}
+        setExpandedScanError={setExpandedScanError}
+      />
 
       <div className="card compact model-toolbar">
         <div className="model-toolbar-row">
@@ -652,9 +530,7 @@ export default function RoutesPage() {
 
       {models.map((model) => {
         const list = [...(routes[model] || [])].sort((a, b) => a.priority - b.priority);
-        const unusedProviders = providers.filter((p) => !list.some((r) => r.provider_id === p.id));
         const isOpen = expanded.has(model);
-        const enabledCount = list.filter((r) => r.enabled).length;
         const summary = healthSummary(model, list);
         // 收起态也要能看到「谁在扛量」：第一个启用且 provider 存在的路由就是实际首选
         const active = list.find((r) => r.enabled && providers.some((p) => p.id === r.provider_id));
@@ -662,212 +538,34 @@ export default function RoutesPage() {
         const activeHealth = active ? healthInfo(model, active.provider_id) : null;
 
         return (
-          <div className="card compact model-card" key={model}>
-            <div className="model-header">
-              <div
-                className="model-heading"
-                role="button"
-                tabIndex={0}
-                aria-expanded={isOpen}
-                onClick={() => toggleExpanded(model)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(model); } }}
-              >
-                <span className={`chevron ${isOpen ? 'open' : ''}`}>▶</span>{' '}
-                <span className="model-name">{model}</span>
-                <span className="model-meta">{list.length} 路由 · {enabledCount} 启用</span>
-                <span className="model-health-counts">
-                  {summary.ok > 0 && <span className="health-count ok">{summary.ok} 可用</span>}
-                  {summary.cooling > 0 && <span className="health-count cooling">{summary.cooling} 冷却</span>}
-                  {summary.unknown > 0 && <span className="health-count unknown">{summary.unknown} 未测试</span>}
-                </span>
-                {activeName ? (
-                  <span className={`model-active ${activeHealth.className}`} title={`首选 ${activeName}：${activeHealth.label}`}>
-                    <span className={`dot ${activeHealth.className}`} />
-                    {activeName}
-                  </span>
-                ) : (
-                  <span className="model-active none">无可用首选</span>
-                )}
-              </div>
-              <div className="model-actions">
-                <CopyButton text={model} title="复制模型 ID" />
-                <button className="icon-btn" type="button" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); goTest(model); }}>测</button>
-                <button className="icon-btn danger" type="button" title="删除此模型" onClick={(e) => removeModel(model, e)}>✕</button>
-              </div>
-            </div>
-            <div className="route-health-summary">
-              {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}${r.enabled ? '' : '（已禁用）'}`}><span className={`dot ${h.className}`} />{!r.enabled ? <s>{r.provider_id}</s> : r.provider_id}</span>; })}
-            </div>
-
-            {isOpen && (
-              <div className="route-details">
-                {list.map((r, i) => {
-                  const p = provider(r.provider_id);
-                  const editKey = `${model}::${r.provider_id}`;
-                  const editing = upstreamEdit[editKey] != null;
-                  return (
-                    <div className={`provider-row${p ? '' : ' provider-row-missing'}`} key={r.provider_id}>
-                      <span className="priority">P{r.priority}</span>
-                      <span className="route-reorder">
-                        <button
-                          className="icon-btn route-move-btn"
-                          type="button"
-                          title="上移（提高优先级）"
-                          aria-label="上移"
-                          disabled={i === 0}
-                          onClick={() => move(model, i, -1)}
-                        >↑</button>
-                        <button
-                          className="icon-btn route-move-btn"
-                          type="button"
-                          title="下移（降低优先级）"
-                          aria-label="下移"
-                          disabled={i === list.length - 1}
-                          onClick={() => move(model, i, 1)}
-                        >↓</button>
-                      </span>
-                      <span className="pname">
-                        <span className="route-provider-title">{p ? p.name : 'Provider 已删除'}</span>
-                        <span className="route-provider-id">{r.provider_id}</span>
-                        {p && <span className="ptype">{p.type} · {credentialLabelOf(p)}</span>}
-                      </span>
-                      {editing ? (
-                        <input
-                          className="upstream-model-edit"
-                          autoFocus
-                          value={upstreamEdit[editKey]}
-                          placeholder={`上游模型名，留空=同 ${model}`}
-                          title="Enter 保存，Esc 取消"
-                          onChange={(e) => setUpstreamEdit((prev) => ({ ...prev, [editKey]: e.target.value }))}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') { e.preventDefault(); saveUpstreamModel(model, r.provider_id, upstreamEdit[editKey]); }
-                            if (e.key === 'Escape') setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }));
-                          }}
-                          onBlur={() => setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }))}
-                        />
-                      ) : (
-                        <button
-                          className="upstream-model-chip"
-                          type="button"
-                          title={`发往该 provider 的上游模型名，点击编辑${r.upstream_model ? '' : '（当前与网关模型 ID 相同）'}`}
-                          onClick={() => setUpstreamEdit((prev) => ({ ...prev, [editKey]: r.upstream_model || '' }))}
-                        >
-                          {r.upstream_model ? <>→ <code>{r.upstream_model}</code></> : <span className="upstream-model-default">同模型 ID</span>}
-                        </button>
-                      )}
-                      <span className={`badge ${r.enabled ? 'ok' : 'muted'}`}>{r.enabled ? '启用' : '禁用'}</span>
-                      {r.cooldown_disabled && (
-                        <span className="badge warn" title="失败达到阈值也不会自动冷却，始终留在候选里">豁免冷却</span>
-                      )}
-                      {(() => { const h = healthInfo(model, r.provider_id); return <span className={`route-health route-health-${h.className}`} title={h.label}><span className={`dot ${h.className}`} /> {h.label}</span>; })()}
-                       <PopoverMenu summaryAriaLabel={`${model} 在 ${r.provider_id} 上的更多操作`} className="route-actions-popover">
-                          <label className="route-limit" title="这条模型路由的最大并发；留空表示不限">
-                            并发
-                            <input
-                              key={`${editKey}:${r.max_concurrency ?? ''}`}
-                              className="route-limit-input"
-                              type="number"
-                              min="1"
-                              step="1"
-                              defaultValue={r.max_concurrency ?? ''}
-                              placeholder="不限"
-                              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                              onBlur={(e) => {
-                                if (String(r.max_concurrency ?? '') !== e.currentTarget.value.trim()) {
-                                  saveMaxConcurrency(model, r.provider_id, e.currentTarget.value);
-                                }
-                              }}
-                            />
-                          </label>
-                          <label className="route-limit" title="这条路由的成本估算（USD/请求），覆盖 provider 级；留空表示继承 provider 配置">
-                            成本
-                            <input
-                              key={`${editKey}:cost:${r.cost_usd ?? ''}`}
-                              className="route-limit-input"
-                              type="number"
-                              min="0"
-                              step="0.0001"
-                              defaultValue={r.cost_usd ?? ''}
-                              placeholder="继承"
-                              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                              onBlur={(e) => {
-                                if (String(r.cost_usd ?? '') !== e.currentTarget.value.trim()) {
-                                  saveRouteCost(model, r.provider_id, e.currentTarget.value);
-                                }
-                              }}
-                            />
-                          </label>
-                          <button type="button" disabled={i === 0} onClick={() => moveToTop(model, r.provider_id)}>置顶</button>
-                          <button type="button" disabled={i === 0} onClick={() => move(model, i, -1)}>上移</button>
-                          <button type="button" disabled={i === list.length - 1} onClick={() => move(model, i, 1)}>下移</button>
-                          <button type="button" onClick={() => toggleRouteEnabled(model, r.provider_id)}>{r.enabled ? '禁用' : '启用'}</button>
-                          <button
-                            type="button"
-                            className={r.cooldown_disabled ? 'danger-text' : ''}
-                            title={r.cooldown_disabled ? '恢复自动冷却' : '豁免后失败达到阈值也不冷却，始终留在候选里'}
-                            onClick={() => toggleCooldownDisabled(model, r.provider_id)}
-                          >
-                            {r.cooldown_disabled ? '恢复冷却' : '豁免冷却'}
-                          </button>
-                          <button type="button" className="danger-text" onClick={() => removeProviderFromModel(model, r.provider_id)}>移除</button>
-                        </PopoverMenu>
-                    </div>
-                  );
-                })}
-                {list.length === 0 && (
-                  <div className="empty-state-inline">还没有配置任何 provider</div>
-                )}
-                {(() => {
-                  // 未挂载条目按站点分组：先选站点，再选该站内未挂载的类型。
-                  // 没有可挂内容时给出明确空态，不能让控件凭空消失（看起来像坏了）。
-                  if (providers.length === 0) {
-                    return <div className="empty-state-inline">还没有 provider，先去 Providers 页添加</div>;
-                  }
-                  const groups = groupProviders(unusedProviders);
-                  if (groups.length === 0) {
-                    return <div className="empty-state-inline">该模型已挂载全部站点</div>;
-                  }
-                  const chosenKey = picker[model] || '';
-                  const chosen = groups.find((g) => g.key === chosenKey);
-                  return (
-                    <span className="row route-picker">
-                      <select
-                        className="add-provider-select"
-                        value={chosenKey}
-                        onChange={(e) => chooseSite(model, e.target.value, groups)}
-                      >
-                        <option value="">+ 选择站点…</option>
-                        {groups.map((g) => {
-                          const types = new Set(g.members.map((m) => m.type)).size;
-                          return (
-                            <option key={g.key} value={g.key}>
-                              {g.name} · {g.credentials.length} 个凭据{types > 1 ? ` · ${types} 类型` : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
-                      {chosen && chosen.members.length > 1 && (
-                        <select
-                          className="add-provider-select"
-                          value=""
-                          onChange={(e) => chooseProviderEntry(model, e.target.value)}
-                        >
-                          <option value="">选择类型…</option>
-                          {chosen.members.map((m) => {
-                            const dup = chosen.members.filter((x) => x.type === m.type).length > 1;
-                            const credential = credentialLabelOf(m);
-                            return <option key={m.id} value={m.id}>
-                              {dup ? `${m.type} (${credential} · ${m.id})` : `${m.type} · ${credential}`}
-                            </option>;
-                          })}
-                        </select>
-                      )}
-                    </span>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
+          <ModelCard
+            key={model}
+            model={model}
+            list={list}
+            providers={providers}
+            isOpen={isOpen}
+            healthInfo={healthInfo}
+            activeName={activeName}
+            activeHealth={activeHealth}
+            expandedSummary={summary}
+            picker={picker}
+            upstreamEdit={upstreamEdit}
+            onToggle={() => toggleExpanded(model)}
+            onRemove={removeModel}
+            onGoTest={goTest}
+            onMove={move}
+            onMoveToTop={moveToTop}
+            onToggleEnabled={toggleRouteEnabled}
+            onToggleCooldown={toggleCooldownDisabled}
+            onEditUpstream={(editKey, value) => setUpstreamEdit((prev) => ({ ...prev, [editKey]: value }))}
+            onSaveUpstream={saveUpstreamModel}
+            onCancelUpstream={(editKey) => setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }))}
+            onSaveConcurrency={saveMaxConcurrency}
+            onSaveCost={saveRouteCost}
+            onRemoveProvider={removeProviderFromModel}
+            onChooseSite={chooseSite}
+            onChooseProviderEntry={chooseProviderEntry}
+          />
         );
       })}
       {models.length === 0 && (
@@ -894,90 +592,6 @@ export default function RoutesPage() {
           onClose={() => setCreateDraft(null)}
         />
       )}
-    </div>
-  );
-}
-
-// 新增模型弹窗：填模型 ID，顺手勾上要挂载的站点（同类型互斥），一次建好
-// 完整路由。旧的内联输入框只能建空路由，挂站点得再展开模型逐个选。
-function CreateModelDialog({ draft, providers, routes, onIdChange, onTogglePick, onSubmit, onClose }) {
-  const cardRef = useRef(null);
-  const idInputRef = useRef(null);
-  useFocusTrap(cardRef, true);
-  const idInputId = 'create-model-id';
-
-  useEffect(() => {
-    const t = requestAnimationFrame(() => idInputRef.current?.focus());
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => { cancelAnimationFrame(t); window.removeEventListener('keydown', onKey); };
-  }, [onClose]);
-
-  const id = draft.id.trim();
-  const dupe = id && routes[id];
-  const valid = id && !dupe;
-
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form
-        className="modal-card create-model-card"
-        ref={cardRef}
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={onSubmit}
-      >
-        <div className="create-model-head">
-          <h3>新增模型路由</h3>
-          <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>✕</button>
-        </div>
-        <p className="create-model-hint">
-          填一个模型 ID，再勾选要挂载的站点。同类型只能挂一个（协议不同则可共存）。不勾直接创建空路由，之后展开模型手动挂。
-        </p>
-        <label className="create-model-label" htmlFor={idInputId}>模型 ID</label>
-        <input
-          id={idInputId}
-          ref={idInputRef}
-          className={dupe ? 'invalid' : ''}
-          placeholder="例如 glm-5.3"
-          value={draft.id}
-          onChange={(e) => onIdChange(e.target.value)}
-          aria-invalid={dupe ? 'true' : 'false'}
-        />
-        {dupe && <div className="create-model-error">模型 "{id}" 已存在，请换一个</div>}
-
-        <div className="create-model-label">挂载站点 <span className="observe-hint">{draft.picked.length} 已选</span></div>
-        <div className="create-pick-list">
-          {groupProviders(providers).map((g) => (
-            <div key={g.key} className="create-pick-group">
-              <div className="create-pick-group-head">{g.name}</div>
-              {g.members.map((m) => {
-                const on = draft.picked.includes(m.id);
-                return (
-                  <label key={m.id} className={`create-pick-item${on ? ' on' : ''}${!m.enabled ? ' disabled' : ''}`}>
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      disabled={!m.enabled}
-                      onChange={() => onTogglePick(m.id)}
-                    />
-                    <span className={`type-chip type-chip--${m.type}`}>{m.type}</span>
-                    <span className="create-pick-name">{m.id}</span>
-                    {!m.enabled && <span className="badge muted">未启用</span>}
-                  </label>
-                );
-              })}
-            </div>
-          ))}
-          {providers.length === 0 && <div className="observe-hint">还没有 provider，先去 Providers 页添加</div>}
-        </div>
-
-        <div className="row create-model-actions">
-          <span className="observe-hint">
-            {valid ? (draft.picked.length ? `将创建并挂载 ${draft.picked.length} 个站点` : '将创建空路由') : '请先填写模型 ID'}
-          </span>
-          <button type="button" className="btn secondary" onClick={onClose}>取消</button>
-          <button type="submit" className="btn" disabled={!valid}>创建路由</button>
-        </div>
-      </form>
     </div>
   );
 }

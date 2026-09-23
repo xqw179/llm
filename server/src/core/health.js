@@ -88,6 +88,7 @@ export class HealthStore {
   }
 
   _observeCost(e, cost) {
+    if (cost == null) return; // 数字形态的 recordSuccess（只传延迟）不应该污染成本统计
     const value = Number(cost);
     if (!Number.isFinite(value) || value < 0) return;
     e.cost_samples += 1;
@@ -153,10 +154,6 @@ export class HealthStore {
   markCooldownDisabled(providerId, model, disabled) {
     const e = this.entry(providerId, model);
     e.cooldown_disabled = !!disabled;
-  }
-
-  isCooldownDisabled(providerId, model) {
-    return this.map.get(this.key(providerId, model))?.cooldown_disabled === true;
   }
 
   isCooldownDisabled(providerId, model) {
