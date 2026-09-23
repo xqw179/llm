@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import HealthDashboard from '../components/observe/HealthDashboard.jsx';
 import TrustBar from '../components/overview/TrustBar.jsx';
 import ProviderGrid from '../components/overview/ProviderGrid.jsx';
+import QuickConnect from '../components/overview/QuickConnect.jsx';
 import { fmtLogTime } from '../timeFmt.js';
 import { toast } from '../toast.jsx';
 
@@ -19,6 +20,11 @@ export default function OverviewPage() {
   const [net, setNet] = useState(null);
   const [netDraft, setNetDraft] = useState(null);
   const [netSaving, setNetSaving] = useState(false);
+  // 首页「快速接入」需要网关的 local_api_key（掩码）与 host/port
+  const [gateway, setGateway] = useState(null);
+  useEffect(() => {
+    api.gatewayConfig().then(setGateway).catch(() => setGateway(null));
+  }, []);
   const loadNetwork = useCallback(async () => {
     try {
       const settings = await api.networkSettings();
@@ -92,6 +98,7 @@ export default function OverviewPage() {
         <button className="btn secondary" onClick={load} disabled={loading}>{loading ? '刷新中…' : '刷新'}</button>
       </div>
       {error && <div className="alert err">无法读取管理状态：{error}。请确认网关在线并填写正确的管理面板 Key。</div>}
+      {gateway && <QuickConnect gateway={gateway} />}
       <HealthDashboard />
       <div className="overview-grid">
         <Stat label="Providers" value={`${c.enabled_providers ?? 0} / ${c.providers ?? 0}`} hint="已启用 / 已配置" />

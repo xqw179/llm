@@ -454,6 +454,21 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .overview-stat-hint { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .overview-card { margin-bottom: 12px; }
 .overview-control-row { gap: 12px; flex-wrap: wrap; }
+
+/* 快速接入：协议端点与 API Key 一行一条，末尾复制按钮 */
+.connect-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
+.connect-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.connect-protocol { font-size: 11.5px; font-weight: 600; color: var(--muted); width: 118px; flex-shrink: 0; }
+.connect-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 3px 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; }
+.connect-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 3px 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; }
+.connect-key.full { color: var(--ok); }
+.connect-key-edit { flex: 1; min-width: 0; gap: 6px; }
+.connect-key-edit-btn { font-size: 11.5px !important; padding: 2px 9px !important; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .connect-row { flex-wrap: wrap; }
+  .connect-protocol { width: auto; }
+  .connect-url, .connect-key { flex: 1 1 100%; }
+}
 .overview-inline-control { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .overview-inline-control input { width: auto; }
 .overview-model-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
