@@ -18,13 +18,17 @@ export default function PopoverMenu({ summaryAriaLabel, children, className = ''
     if (!pop) return;
     const details = pop.closest('details');
     if (!details) return;
+    const summary = details.querySelector('summary');
+    if (!summary) return;
 
+    // 测触发按钮而非 popover 自身：翻转后 popover 已在上面，再测它会
+    // 得到「不溢出」的错误结论，下次滚动时来回翻转。
     const align = () => {
-      // 忽略隐藏中的浮层，测不到真实高度
       if (!details.open) return;
-      const b = pop.getBoundingClientRect();
-      if (b.height === 0) return;
-      setFlipUp(b.bottom > window.innerHeight);
+      const b = summary.getBoundingClientRect();
+      const h = pop.offsetHeight;
+      if (h === 0) return;
+      setFlipUp(b.bottom + 4 + h > window.innerHeight);
     };
 
     align();
