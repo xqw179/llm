@@ -6,6 +6,7 @@ import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { fmtLogTime } from '../timeFmt.js';
 import { confirmAction } from '../confirm.jsx';
+import { useFocusTrap } from '../useFocusTrap.js';
 import CopyButton from '../components/CopyButton.jsx';
 import PopoverMenu from '../components/PopoverMenu.jsx';
 
@@ -26,7 +27,7 @@ export default function RoutesPage() {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [providers, setProviders] = useState([]);
-  const [newModel, setNewModel] = useState('');
+  // 新增模型弹窗的草稿见 createDraft；旧的内联输入框已移除
   const [expanded, setExpanded] = useState(() => new Set());
   const [health, setHealth] = useState([]);
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
@@ -38,6 +39,8 @@ export default function RoutesPage() {
   // 模型列表与扫描结果各自独立筛选，避免把已注册模型隐藏后误以为未注册。
   const [modelFilter, setModelFilter] = useState('');
   const [addableFilter, setAddableFilter] = useState('');
+  // 新增模型弹窗：打开时记录正在创建的 id 与预选站点；关闭即丢弃草稿
+  const [createDraft, setCreateDraft] = useState(null);
   // 挂载 provider 的两步选择器：{ [model]: 已选站点分组键 }。先选站点，
   // 站点有多个可挂类型时才需要第二步选类型；只有一个可挂项时选完站点直接挂。
   const [picker, setPicker] = useState({});
@@ -107,17 +110,46 @@ export default function RoutesPage() {
 
   async function addModel(e) {
     e.preventDefault();
-    const model = newModel.trim();
+    const model = createDraft.id.trim();
     if (!model) return;
     if (routes[model]) { toast.err(`模型 "${model}" 已存在`); return; }
+    // 弹窗里勾选的站点按勾选顺序排优先级；一个没选就建空路由，之后手动挂
+    const picked = (createDraft.picked || [])
+      .map((pid) => providers.find((p) => p.id === pid))
+      .filter(Boolean);
+    if (picked.length > 0) {
+      const dupe = picked.filter((p) => picked.some((q) => q !== p && p.type === q.type));
+      if (dupe.length > 0) {
+        toast.err(`同类型站点只能挂一个：${[...new Set(dupe.map((p) => p.type))].join('、')} 有重复`);
+        return;
+      }
+    }
     try {
-      await api.setRoute(model, []);
-      setNewModel('');
+      await api.setRoute(model, picked.map((p, i) => ({ provider_id: p.id, priority: i + 1, enabled: true })));
+      setCreateDraft(null);
       setExpanded((prev) => new Set(prev).add(model));
       await reload();
-    } catch (e) {
-      toast.err(e.message);
+      toast.ok(picked.length > 0 ? `已创建 ${model}，挂载 ${picked.length} 个站点` : `已创建空路由 ${model}，请展开挂载站点`);
+    } catch (err) {
+      toast.err(err.message);
     }
+  }
+
+  function openCreateDialog(presetId = '') {
+    setCreateDraft({ id: presetId, picked: [], error: '' });
+  }
+
+  function togglePickInDraft(pid) {
+    setCreateDraft((prev) => {
+      if (!prev) return prev;
+      const has = prev.picked.includes(pid);
+      // 同类型互斥：勾一个就把已勾的同类型替换掉
+      const target = providers.find((p) => p.id === pid);
+      const picked = has
+        ? prev.picked.filter((x) => x !== pid)
+        : [...prev.picked.filter((x) => providers.find((p) => p.id === x)?.type !== target?.type), pid];
+      return { ...prev, picked };
+    });
   }
 
   async function removeModel(model, e) {
@@ -468,9 +500,10 @@ export default function RoutesPage() {
       </p>
 
       <div className="card compact scan-card">
-        <details className="scan-details">
+        <details className="scan-details" open={Object.keys(scanById).length > 0 || scanning}>
           <summary className="scan-summary">
             <span className="scan-summary-title">
+              <span className="scan-title-icon" aria-hidden>⌕</span>
               全站可用模型
               {(patchable.length > 0 || addable.length > 0) && (
                 <span className="scan-summary-counts">
@@ -530,8 +563,9 @@ export default function RoutesPage() {
           {/* 分类一：已注册路由 + 多站支持 + 有缺漏 -> 点标签补挂缺失的站 */}
           {patchable.length > 0 && (
             <div className="scan-section">
-              <div className="scan-section-title">
-                共有模型有缺挂（已注册、但下面这些站支持却没挂上），点标签补进优先级末尾：
+              <div className="scan-section-title scan-section-title-strong">
+                <span className="scan-dot cooling" aria-hidden />
+                共有模型有缺挂（{patchable.length} 个，点标签补进优先级末尾）
               </div>
               <div className="model-chips chips-scroll">
                 {patchable.map(({ model, missing }) => (
@@ -541,7 +575,7 @@ export default function RoutesPage() {
                     title={`补挂：${missing.join(', ')}`}
                     onClick={() => attachMissing(model, missing)}
                   >
-                    {model} ← 缺 {missing.join('/')}
+                    {model} <span className="chip-plus">+{missing.join('/')}</span>
                   </code>
                 ))}
               </div>
@@ -556,10 +590,8 @@ export default function RoutesPage() {
           {/* 分类二：上游有、但还没注册任何路由 -> 点标签创建并挂上全部支持站 */}
           {addable.length > 0 && (
             <div className="scan-section">
-              <div className="row between scan-section-title">
-                <span>
-                  可添加的新模型（上游有、还没注册路由，按支持的站点数排序），点标签一键创建：
-                </span>
+              <div className="row between scan-section-title scan-section-title-strong">
+                <span><span className="scan-dot ok" aria-hidden /> 可添加的新模型（{addable.length} 个，按支持站点数排序，点标签一键创建）</span>
                 <input
                   placeholder="搜索模型 id…"
                   value={addableFilter}
@@ -580,7 +612,7 @@ export default function RoutesPage() {
                     title={`支持：${supportMap[m].join(', ')}`}
                     onClick={() => registerModel(m, supportMap[m])}
                   >
-                    {m} ({supportMap[m].length}) +
+                    {m} <span className="chip-plus">+{supportMap[m].length}</span>
                   </code>
                 ))}
                 {kw && visibleAddable.length === 0 && (
@@ -599,25 +631,22 @@ export default function RoutesPage() {
       </div>
 
       <div className="card compact model-toolbar">
-        <form className="row model-create-form" onSubmit={addModel}>
-          <input
-            placeholder="新增模型 ID，例如 glm-5.3"
-            value={newModel}
-            onChange={(e) => setNewModel(e.target.value)}
-          />
-          <button className="btn" type="submit">新增模型</button>
-        </form>
-        <div className="model-filter-row">
-          <input
-            aria-label="搜索已注册模型"
-            className="model-filter"
-            placeholder="搜索模型 ID…"
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-          />
-          <button className="btn secondary model-expand-btn" type="button" onClick={expandAll} disabled={models.length === 0 || expanded.size === models.length}>全部展开</button>
-          <button className="btn secondary model-expand-btn" type="button" onClick={collapseAll} disabled={expanded.size === 0}>全部收起</button>
-          <span className="observe-hint">显示 {models.length} / {Object.keys(routes).length} 个模型</span>
+        <div className="model-toolbar-row">
+          <button className="btn model-create-btn" type="button" onClick={() => openCreateDialog()}>
+            <span aria-hidden>＋</span> 新增模型
+          </button>
+          <div className="model-filter-row">
+            <input
+              aria-label="搜索已注册模型"
+              className="model-filter"
+              placeholder="搜索模型 ID…"
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+            />
+            <button className="btn secondary model-expand-btn" type="button" onClick={expandAll} disabled={models.length === 0 || expanded.size === models.length}>全部展开</button>
+            <button className="btn secondary model-expand-btn" type="button" onClick={collapseAll} disabled={expanded.size === 0}>全部收起</button>
+            <span className="observe-hint">显示 {models.length} / {Object.keys(routes).length} 个模型</span>
+          </div>
         </div>
       </div>
 
@@ -853,6 +882,102 @@ export default function RoutesPage() {
               : `没有匹配「${modelFilter}」的模型，请调整搜索条件`}
         </div>
       )}
+
+      {createDraft && (
+        <CreateModelDialog
+          draft={createDraft}
+          providers={providers}
+          routes={routes}
+          onIdChange={(id) => setCreateDraft((prev) => prev && { ...prev, id })}
+          onTogglePick={togglePickInDraft}
+          onSubmit={addModel}
+          onClose={() => setCreateDraft(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// 新增模型弹窗：填模型 ID，顺手勾上要挂载的站点（同类型互斥），一次建好
+// 完整路由。旧的内联输入框只能建空路由，挂站点得再展开模型逐个选。
+function CreateModelDialog({ draft, providers, routes, onIdChange, onTogglePick, onSubmit, onClose }) {
+  const cardRef = useRef(null);
+  const idInputRef = useRef(null);
+  useFocusTrap(cardRef, true);
+  const idInputId = 'create-model-id';
+
+  useEffect(() => {
+    const t = requestAnimationFrame(() => idInputRef.current?.focus());
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => { cancelAnimationFrame(t); window.removeEventListener('keydown', onKey); };
+  }, [onClose]);
+
+  const id = draft.id.trim();
+  const dupe = id && routes[id];
+  const valid = id && !dupe;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-card create-model-card"
+        ref={cardRef}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={onSubmit}
+      >
+        <div className="create-model-head">
+          <h3>新增模型路由</h3>
+          <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>✕</button>
+        </div>
+        <p className="create-model-hint">
+          填一个模型 ID，再勾选要挂载的站点。同类型只能挂一个（协议不同则可共存）。不勾直接创建空路由，之后展开模型手动挂。
+        </p>
+        <label className="create-model-label" htmlFor={idInputId}>模型 ID</label>
+        <input
+          id={idInputId}
+          ref={idInputRef}
+          className={dupe ? 'invalid' : ''}
+          placeholder="例如 glm-5.3"
+          value={draft.id}
+          onChange={(e) => onIdChange(e.target.value)}
+          aria-invalid={dupe ? 'true' : 'false'}
+        />
+        {dupe && <div className="create-model-error">模型 "{id}" 已存在，请换一个</div>}
+
+        <div className="create-model-label">挂载站点 <span className="observe-hint">{draft.picked.length} 已选</span></div>
+        <div className="create-pick-list">
+          {groupProviders(providers).map((g) => (
+            <div key={g.key} className="create-pick-group">
+              <div className="create-pick-group-head">{g.name}</div>
+              {g.members.map((m) => {
+                const on = draft.picked.includes(m.id);
+                return (
+                  <label key={m.id} className={`create-pick-item${on ? ' on' : ''}${!m.enabled ? ' disabled' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      disabled={!m.enabled}
+                      onChange={() => onTogglePick(m.id)}
+                    />
+                    <span className={`type-chip type-chip--${m.type}`}>{m.type}</span>
+                    <span className="create-pick-name">{m.id}</span>
+                    {!m.enabled && <span className="badge muted">未启用</span>}
+                  </label>
+                );
+              })}
+            </div>
+          ))}
+          {providers.length === 0 && <div className="observe-hint">还没有 provider，先去 Providers 页添加</div>}
+        </div>
+
+        <div className="row create-model-actions">
+          <span className="observe-hint">
+            {valid ? (draft.picked.length ? `将创建并挂载 ${draft.picked.length} 个站点` : '将创建空路由') : '请先填写模型 ID'}
+          </span>
+          <button type="button" className="btn secondary" onClick={onClose}>取消</button>
+          <button type="submit" className="btn" disabled={!valid}>创建路由</button>
+        </div>
+      </form>
     </div>
   );
 }
