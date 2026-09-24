@@ -412,9 +412,76 @@ export default function ProvidersPage() {
       ? [...filteredProviders].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
       : siteGroups.flatMap((g) => g.credentials.flatMap((c) => c.members));
 
-  function changeView(next) {
-    setView(next);
-    localStorage.setItem('llgw_group_providers', next);
+  // 批量迁移：导出下载 + 导入弹窗。导入默认只看校验结果（preview），
+  // 用户确认后才真正落盘；导出带明文 key 前要二次确认
+  const [importDraft, setImportDraft] = useState(null);
+  const [exporting, setExporting] = useState(false);
+
+  async function doExport(includeSecrets) {
+    setExporting(true);
+    try {
+      const data = await api.transferExport(null, includeSecrets);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const name = includeSecrets
+        ? `llgw-transfer-secret-${stamp}.json`
+        : `llgw-transfer-redacted-${stamp}.json`;
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.ok(includeSecrets
+        ? `已导出 ${data.providers.length} 个 provider（含明文 key，请妥善保管）`
+        : `已导出 ${data.providers.length} 个 provider 的脱敏结构`);
+    } catch (e) {
+      toast.err(e.message);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function onExportClick() {
+    const withSecrets = await confirmAction({
+      title: '批量导出',
+      message: '导出内容用于迁移到另一台机器。脱敏版不含 API Key（可安全分享结构），含密钥版可完整恢复，请妥善保管。',
+      confirmText: '导出含密钥版',
+      cancelText: '导出脱敏版',
+    });
+    doExport(withSecrets);
+  }
+
+  function onImportFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 允许重复选同一个文件
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const payload = JSON.parse(String(reader.result));
+        // 先 preview 一次：只校验不落盘，把结果给用户确认
+        api.transferImport(payload, { preview: true })
+          .then((result) => setImportDraft({ payload, result, overwrite: false }))
+          .catch((err) => toast.err(err.message));
+      } catch (err) {
+        toast.err(`文件不是合法 JSON：${err.message}`);
+      }
+    };
+    reader.onerror = () => toast.err('读取文件失败');
+    reader.readAsText(file);
+  }
+
+  async function confirmImport() {
+    if (!importDraft) return;
+    try {
+      const result = await api.transferImport(importDraft.payload, { overwrite: importDraft.overwrite });
+      setImportDraft(null);
+      toast.ok(`导入完成：${result.imported.providers} 个 provider、${result.imported.models} 个模型路由；跳过已存在 ${result.skipped.length} 个`);
+      await reload();
+    } catch (e) {
+      toast.err(e.message);
+    }
   }
 
   return (
@@ -443,6 +510,24 @@ export default function ProvidersPage() {
             <option value="type">按类型分组</option>
           </select>
           <button className="btn" onClick={openAdd}>+ 新增 provider</button>
+          <button className="btn secondary" onClick={onExportClick} disabled={exporting || providers.length === 0} title="导出全部 provider 与路由，用于迁移到另一台机器">
+            {exporting ? '导出中…' : '导出'}
+          </button>
+          <button
+            className="btn secondary"
+            type="button"
+            title="从导出文件导入 provider 与路由"
+            onClick={() => document.getElementById('import-file-input')?.click()}
+          >
+            导入
+          </button>
+          <input
+            id="import-file-input"
+            type="file"
+            accept=".json,application/json"
+            style={{ display: 'none' }}
+            onChange={onImportFile}
+          />
         </div>
       </div>
       <p className="providers-hint">
@@ -760,6 +845,51 @@ export default function ProvidersPage() {
             <button className="btn secondary" type="button" onClick={cancelEdit}>取消</button>
           </div>
         </form>
+          </div>
+        </div>
+      )}
+
+      {importDraft && (
+        <div className="modal-backdrop" onClick={() => setImportDraft(null)}>
+          <div className="modal-card import-card" onClick={(e) => e.stopPropagation()}>
+            <div className="create-model-head">
+              <h3>确认导入</h3>
+              <button type="button" className="icon-btn" aria-label="关闭" onClick={() => setImportDraft(null)}>✕</button>
+            </div>
+            <div className="import-summary">
+              <div className="stat-tile">
+                <div className="stat-tile-value">{importDraft.result.imported.providers}</div>
+                <div className="stat-tile-label">将导入的 provider</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-value">{importDraft.result.imported.models}</div>
+                <div className="stat-tile-label">将导入的模型路由</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-value">{importDraft.result.skipped.length}</div>
+                <div className="stat-tile-label">跳过（已存在）</div>
+              </div>
+            </div>
+            {importDraft.result.errors.length > 0 && (
+              <div className="import-warnings">
+                {importDraft.result.errors.map((err, i) => (
+                  <div key={i} className="import-warning-row">⚠ {err}</div>
+                ))}
+              </div>
+            )}
+            <label className="import-overwrite">
+              <input
+                type="checkbox"
+                checked={importDraft.overwrite}
+                onChange={(e) => setImportDraft((prev) => prev && { ...prev, overwrite: e.target.checked })}
+              />
+              覆盖同名 provider（默认跳过已存在的站点）
+            </label>
+            <div className="row create-model-actions">
+              <span className="observe-hint">导入后路由会追加到现有模型末尾</span>
+              <button type="button" className="btn secondary" onClick={() => setImportDraft(null)}>取消</button>
+              <button type="button" className="btn" onClick={confirmImport}>确认导入</button>
+            </div>
           </div>
         </div>
       )}

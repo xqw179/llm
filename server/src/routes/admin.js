@@ -21,6 +21,7 @@ import {
   isEnvReference,
   redactSecretValue,
 } from '../security/secrets.js';
+import { buildTransferExport, validateTransferImport } from './transfer.js';
 
 // 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
@@ -636,6 +637,87 @@ export function createAdminRouter(app) {
         message: '出于安全原因不提供原始配置导出，请使用 /api/config/export/redacted',
       },
     });
+  });
+
+  // ---- 批量导出 / 导入：把配置搬到另一个实例 ----
+  // 导出默认脱敏（可安全分享结构）；include_secrets=true 才带明文 key。
+  // ?ids=a,b 只导出指定 provider；不带 ids 导出全部。
+  router.get('/transfer/export', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const includeSecrets = req.query.include_secrets === 'true' || req.query.include_secrets === '1';
+    const ids = typeof req.query.ids === 'string' && req.query.ids.trim()
+      ? req.query.ids.split(',').map((s) => s.trim()).filter(Boolean)
+      : null;
+    res.json(buildTransferExport(app.cfg, { providerIds: ids, includeSecrets }));
+  });
+
+  // 导入是按 id 合并：已存在的 provider 默认跳过（不覆盖现有 key），
+  // overwrite=true 才覆盖。body 可带 preview=true 只校验不落盘，
+  // 让用户先看导入结果再决定。
+  router.post('/transfer/import', (req, res) => {
+    const overwrite = req.body?.overwrite === true;
+    const preview = req.body?.preview === true;
+    const payload = req.body?.payload;
+    if (!payload) {
+      return res.status(400).json({ error: { type: 'invalid_import', message: '缺少 payload（导入内容）' } });
+    }
+    const existingIds = overwrite ? [] : app.cfg.providers.map((p) => p.id);
+    const result = validateTransferImport(payload, { existingIds });
+    if (!result.ok) {
+      return res.status(400).json({
+        error: {
+          type: 'import_validation_failed',
+          message: `导入校验未通过：${result.errors.join('；')}`,
+          errors: result.errors,
+          skipped: result.skipped,
+        },
+      });
+    }
+    if (preview) {
+      return res.json({
+        imported: { providers: result.providers.length, models: Object.keys(result.routes).length },
+        skipped: result.skipped,
+        errors: result.errors,
+        preview: true,
+      });
+    }
+    try {
+      persistConfigMutation(() => {
+        // 覆盖模式：先按导入的 id 移除旧的，再整体写入；其它 provider 原样保留
+        if (overwrite) {
+          const incomingIds = new Set(result.providers.map((p) => p.id));
+          app.cfg.providers = [
+            ...app.cfg.providers.filter((p) => !incomingIds.has(p.id)),
+            ...result.providers.map((p) => ({ ...p })),
+          ];
+        } else {
+          app.cfg.providers = [...app.cfg.providers, ...result.providers.map((p) => ({ ...p }))];
+        }
+        // 路由按模型合并：导入的条目追加到现有路由末尾，优先级接着现有长度编号
+        for (const [model, entries] of Object.entries(result.routes)) {
+          const current = app.cfg.routes[model] || [];
+          const existingPids = new Set(current.map((r) => r.provider_id));
+          const merged = [...current];
+          for (const entry of entries) {
+            if (existingPids.has(entry.provider_id)) continue;
+            merged.push({ ...entry, priority: merged.length + 1 });
+          }
+          if (merged.length > 0) app.cfg.routes[model] = merged;
+        }
+      });
+      app.logs.add({
+        type: 'config_imported',
+        final_status: 200,
+        message: `导入 ${result.providers.length} 个 provider、${Object.keys(result.routes).length} 个模型路由${overwrite ? '（覆盖模式）' : ''}；跳过已存在 ${result.skipped.length} 个`,
+      });
+      res.json({
+        imported: { providers: result.providers.length, models: Object.keys(result.routes).length },
+        skipped: result.skipped,
+        errors: result.errors,
+      });
+    } catch (err) {
+      res.status(500).json({ error: { type: 'import_failed', message: err.message } });
+    }
   });
 
   // ---- 手动热重载：从磁盘重读 providers.json 并就地合并 ----

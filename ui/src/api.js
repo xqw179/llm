@@ -87,6 +87,17 @@ export const api = {
   listRoutes: () => request('/api/routes'),
   setRoute: (model, list) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'PUT', body: JSON.stringify(list) }),
   deleteRoute: (model) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'DELETE' }),
+  // 批量迁移：导出含明文 key（自用迁移）或脱敏（分享结构）；
+  // 导入按 id 合并，已存在的默认跳过
+  transferExport: (ids = null, includeSecrets = false) => {
+    const q = new URLSearchParams();
+    if (ids && ids.length) q.set('ids', ids.join(','));
+    if (includeSecrets) q.set('include_secrets', 'true');
+    const qs = q.toString();
+    return request(`/api/transfer/export${qs ? `?${qs}` : ''}`);
+  },
+  transferImport: (payload, { overwrite = false, preview = false } = {}) =>
+    request('/api/transfer/import', { method: 'POST', body: JSON.stringify({ payload, overwrite, preview }) }),
 
   health: () => request('/api/health'),
   resetHealth: (provider_id, model) => request('/api/health/reset', { method: 'POST', body: JSON.stringify({ provider_id, model }) }),

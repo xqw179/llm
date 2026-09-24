@@ -71,7 +71,7 @@ export default function ConfirmDialogHost() {
           >
             {req.confirmText || '确认'}
           </button>
-          <button className="btn secondary" onClick={() => finish(false)}>取消</button>
+          <button className="btn secondary" onClick={() => finish(false)}>{req.cancelText || '取消'}</button>
         </div>
       </div>
     </div>
