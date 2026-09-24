@@ -28,9 +28,9 @@ Anthropic Messages 三种客户端协议归一到同一套模型路由，并支�
 
 ## 快速开始
 
-安装依赖并构建面板：
+安装依赖并构建面板（macOS / Linux / Windows 通用）：
 
-```powershell
+```bash
 npm install
 npm --prefix ui install
 npm run ui:build
@@ -52,7 +52,15 @@ npm run ui:build
 }
 ```
 
-PowerShell 示例（当前进程有效）：
+macOS / Linux（当前终端有效，写进 `~/.zshrc` 或 `~/.bashrc` 可持久化）：
+
+```bash
+export LLGW_LOCAL_API_KEY='生成一个随机长 key'
+export LLGW_ADMIN_API_KEY='生成另一个随机长 key'
+export MERGE_API_KEY='你的上游 key'
+```
+
+PowerShell（当前进程有效）：
 
 ```powershell
 $env:LLGW_LOCAL_API_KEY = '生成一个随机长 key'
@@ -69,18 +77,28 @@ provider 的 `api_key` 和自定义 header 值。引用必须是整个值，格�
 环境变量凭据仅显示变量名。`GET /api/config/export` 明确拒绝原始配置导出，避免误把
 凭据打包带走。
 
-启动：
+启动（前台运行，终端关闭即停止）：
 
-```powershell
+```bash
 npm start
 ```
 
 打开 `http://127.0.0.1:17888/`，在左侧填写 `admin_api_key`。推理客户端使用
-`local_api_key`，两者不要相同。
+`local_api_key`，两者不要相同。首页「快速接入」卡可以直接复制三种协议的 Base URL
+和 API Key 到客户端。
 
-Windows 后台运行还可以使用：
+后台运行：
+
+```bash
+# macOS / Linux
+./scripts/start-background.sh    # 后台启动，日志写 logs/gateway.log
+./scripts/health-check.sh        # 检查在线状态
+./scripts/stop.sh                # 停止
+./scripts/restart-background.sh  # 重启
+```
 
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File scripts/start-background.ps1
 powershell -ExecutionPolicy Bypass -File scripts/health-check.ps1
 powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
@@ -177,6 +195,13 @@ EWMA 延迟、已观测成本和选择次数排序。`routing_profile` 可选 `b
 
 OpenAI Chat：
 
+```bash
+curl http://127.0.0.1:17888/v1/chat/completions \
+  -H "Authorization: Bearer client-secret" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"my-model","messages":[{"role":"user","content":"你好"}]}'
+```
+
 ```powershell
 $headers = @{ Authorization = "Bearer client-secret"; "Content-Type" = "application/json" }
 $body = @{ model = "my-model"; messages = @(@{ role = "user"; content = "你好" }) } | ConvertTo-Json -Depth 8
@@ -235,7 +260,7 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 
 ## 测试与验证
 
-```powershell
+```bash
 npm test
 npm run ui:build
 npm run test:e2e
@@ -253,7 +278,7 @@ server/src/          Express 服务、协议适配、路由、健康与用量逻
 ui/src/              React 管理面板
 config/              示例配置；真实 providers.json 被忽略
 tests/               Node 集成与回归测试
-scripts/             Windows 启停、健康检查和代理入口
+scripts/             启停、健康检查和代理入口（Windows .ps1 + macOS/Linux .sh）
 vendor/mgw_proxy.py  可选的 Merge Python 反代
 docs/                项目索引、接口草稿与集成说明
 ```
