@@ -24,6 +24,56 @@ test('priority 模式：严格按 priority 升序返回全部候选', () => {
   assert.equal(got.length, 3);
 });
 
+test('priority 模式：同优先级按 weight 加权抽样，分布大致符合权重比', () => {
+  const h = new HealthStore({ now: () => 1000 });
+  const weightedCfg = {
+    gateway: { routing_strategy: 'priority' },
+    providers,
+    routes: { m: [
+      { provider_id: 'alpha', priority: 1, weight: 9 },
+      { provider_id: 'beta', priority: 1, weight: 1 },
+    ] },
+  };
+  const counts = { alpha: 0, beta: 0 };
+  for (let i = 0; i < 200; i++) {
+    const got = pickCandidates(weightedCfg, h, 'm');
+    counts[got[0].provider.id] += 1;
+  }
+  // 200 次抽样下 9:1 期望约 180/20，允许较宽统计波动
+  assert.ok(counts.alpha > counts.beta, '权重大的应更常排在首位');
+  assert.ok(counts.alpha > 120, `alpha 应占多数，实际 ${JSON.stringify(counts)}`);
+  // 两个候选都在序列里，故障转移顺序完整
+  assert.deepEqual(pickCandidates(weightedCfg, h, 'm').map((x) => x.provider.id).sort(), ['alpha', 'beta']);
+});
+
+test('priority 模式：weight 配 0 或负数时兜底成 1，候选仍全部可用', () => {
+  const h = new HealthStore({ now: () => 1000 });
+  const badWeightCfg = {
+    gateway: { routing_strategy: 'priority' },
+    providers,
+    routes: { m: [
+      { provider_id: 'alpha', priority: 1, weight: 0 },
+      { provider_id: 'beta', priority: 1, weight: -3 },
+    ] },
+  };
+  const ids = new Set();
+  for (let i = 0; i < 50; i++) {
+    for (const c of pickCandidates(badWeightCfg, h, 'm')) ids.add(c.provider.id);
+  }
+  assert.ok(ids.has('alpha') && ids.has('beta'), '权重非法时两个候选都应留在序列里');
+});
+
+test('adaptive 模式：priority 不参与加权求和，实测延迟差异主导排序', () => {
+  const h = new HealthStore({ now: () => 1000 });
+  // 三个候选都给样本，避免冷启动兜底（无样本的候选会被强制提前探索）
+  h.recordSuccess('alpha', 'm', { duration_ms: 1000 });
+  h.recordSuccess('beta', 'm', { duration_ms: 10 });
+  h.recordSuccess('gamma', 'm', { duration_ms: 500 });
+  const got = pickCandidates(cfg({ routing_strategy: 'adaptive' }), h, 'm');
+  // alpha priority=1 但慢 100 倍，adaptive 下最快的 beta 应排首位
+  assert.equal(got[0].provider.id, 'beta');
+});
+
 test('priority 模式：返回值携带 provider、route、upstreamModel', () => {
   const h = new HealthStore({ now: () => 1000 });
   const got = pickCandidates(cfg(), h, 'm');

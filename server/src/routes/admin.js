@@ -401,6 +401,10 @@ export function createAdminRouter(app) {
       const upstream = r.upstream_model?.trim();
       if (upstream) entry.upstream_model = upstream;
       if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
+      // 同优先级路由之间的权重抽样（priority 策略）。缺省 1；0/负数视为 1，
+      // 避免配错权重把候选永久排除。
+      const weight = Number(r.weight);
+      entry.weight = Number.isFinite(weight) && weight > 0 ? weight : 1;
       // 空串/undefined 都视为"未配置"，不落字段，保持旧配置兼容
       if (r.cost_usd != null && r.cost_usd !== '') entry.cost_usd = Number(r.cost_usd);
       // 豁免冷却：默认 false（正常冷却），只有显式传 true 才落字段
@@ -571,9 +575,11 @@ export function createAdminRouter(app) {
   });
 
   router.put('/routing/settings', (req, res) => {
-    const strategy = req.body?.strategy;
-    const profile = req.body?.profile;
-    const explorationInterval = req.body?.exploration_interval;
+    // 部分更新：strategy / profile / exploration_interval 各自可选，
+    // 省略的保持原值。切换路由策略不该强制连带改成本档位。
+    const strategy = req.body?.strategy ?? app.cfg.gateway.routing_strategy;
+    const profile = req.body?.profile ?? app.cfg.gateway.routing_profile;
+    const explorationInterval = req.body?.exploration_interval ?? app.cfg.gateway.routing_exploration_interval;
     if (!['priority', 'adaptive'].includes(strategy)) {
       return res.status(400).json({ error: { type: 'invalid_routing_settings', message: 'strategy 必须是 priority 或 adaptive' } });
     }

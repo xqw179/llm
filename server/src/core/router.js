@@ -90,6 +90,39 @@ function normalized(value, values, fallback = 0.5) {
   return max === min ? 0.5 : (value - min) / (max - min);
 }
 
+// priority 策略下的分层加权排序。候选按 priority 分层，最高优先级层
+// 内按 weight 加权随机打乱顺序（作为故障转移的尝试序列），其余层按
+// priority 升序跟在后面。这样既支持「同优先级负载分担」，也保留了
+// 「不同 priority 做故障梯度」的故障转移能力。weight 缺省 1，配 0 或
+// 负数时兜底成 1，避免配错导致候选永久不被选中。
+function weightedByPriority(entries, model) {
+  const sorted = [...entries].sort((a, b) => Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999));
+  const top = Number(sorted[0].route.priority ?? 999);
+  const toOut = (x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model });
+  const tier = sorted.filter((x) => Number(x.route.priority ?? 999) === top);
+  const rest = sorted.filter((x) => Number(x.route.priority ?? 999) !== top);
+  if (tier.length <= 1) return [...tier, ...rest].map(toOut);
+  const weighted = tier.map((x) => {
+    const w = Number(x.route.weight);
+    const weight = Number.isFinite(w) && w > 0 ? w : 1;
+    return { x, weight, key: Math.random() ** (1 / weight) };
+  });
+  // 全部权重相等时保持配置顺序 + id 字母序（确定性），只在权重真的有差异
+  // 时才随机：默认配置下用户预期的是稳定可预测的排序，随机化会让
+  // 相同配置每次请求选不同的 provider，排障困难。
+  const allEqual = weighted.every((e) => e.weight === weighted[0].weight);
+  if (allEqual) {
+    return [...tier, ...rest]
+      .sort((a, b) => (Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999))
+        || a.provider.id.localeCompare(b.provider.id))
+      .map(toOut);
+  }
+  // 权重有差异时按指数分布抽样：权重越大越可能排前，但每个候选都保留
+  // 在序列里，handler 依次尝试，第一个失败还能转移到序列的下一个。
+  weighted.sort((a, b) => b.key - a.key);
+  return [...weighted.map((e) => e.x), ...rest].map(toOut);
+}
+
 function profileWeights(profile) {
   switch (profile) {
     case 'reliability': return { reliability: 0.65, latency: 0.1, cost: 0.05, priority: 0.2 };
@@ -116,7 +149,6 @@ function decorate(entries, health, model, options, availableIds) {
   const costValues = parts.map((s) => s.cost);
   const weights = profileWeights(options.profile);
   const maxWeight = Math.max(weights.reliability, weights.latency, weights.cost, weights.priority);
-  const maxPriority = Math.max(1, ...entries.map((x) => Number(x.route.priority ?? 999)));
   const totalSelections = typeof health?.selectionCount === 'function'
     ? health.selectionCount(model) : parts.reduce((n, s) => n + (Number(s.stats.selections) || 0), 0);
   // 冷启动判定：无历史样本时按 priority 兜底，避免新部署全压到同一个
@@ -136,7 +168,6 @@ function decorate(entries, health, model, options, availableIds) {
   }, -1);
   return entries.map((candidate, index) => {
     const p = parts[index];
-    const priorityNorm = Number(candidate.route.priority ?? 999) / maxPriority;
     const reliabilityLoss = 1 - p.reliability;
     const latencyNorm = normalized(p.latency, latencyValues);
     const costNorm = normalized(p.cost, costValues);
@@ -144,8 +175,12 @@ function decorate(entries, health, model, options, availableIds) {
     // profile 的最大权重上，保证「刚失败过」的 provider 在任何 profile 下都
     // 无法仅凭最强项（如极低延迟）压过健康候选——可用不等于该优先。
     const degradedPenalty = maxWeight * p.degraded;
+    // priority 不参与加权求和。它是静态配置信息，与实测维度量纲不同：
+    // 归一化后「priority=1 vs 2」的差距和「1000ms vs 10ms」的差距被拉平，
+    // 一个慢 100 倍的 provider 能靠 priority=1 抹平延迟劣势，adaptive 就
+    // 名存实亡。priority 只在实测维度全同分时作为 tiebreaker（见排序处）。
     const score = weights.reliability * reliabilityLoss + weights.latency * latencyNorm
-      + weights.cost * costNorm + weights.priority * priorityNorm + degradedPenalty;
+      + weights.cost * costNorm + degradedPenalty;
     const forcedExplore = explorationDue && index === leastSampledIndex;
     const forcedCold = !explorationDue && coldStart && p.attempts === 0;
     return {
@@ -173,7 +208,10 @@ export function pickCandidates(cfg, health, model, now) {
   const options = routingOptions(cfg);
   if (available.length > 0) {
     if (options.strategy !== 'adaptive') {
-      return available.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model }));
+      // priority 策略：按 priority 分层，同层内按 weight 加权抽样。
+      // 全部同优先级时 weight 才真正发挥作用——这是「主备 + 负载分担」
+      // 的常见配法：同 priority 分散流量，不同 priority 做故障梯度。
+      return weightedByPriority(available, model);
     }
     const decorated = decorate(available, health, model, options, new Set(available.map((x) => x.provider.id)));
     const forced = decorated.find((x) => x.exploration || x.cold_start);
