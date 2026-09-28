@@ -62,6 +62,18 @@ test('路由设置 API 校验并持久化 profile 与探索间隔', async () => 
       body: JSON.stringify({ strategy: 'adaptive', profile: 'magic', exploration_interval: 1 }),
     });
     assert.equal(invalid.status, 400);
+
+    // 部分更新：只切 strategy，profile 与 exploration_interval 应保持原值
+    const partial = await fetch(`${base}/api/routing/settings`, {
+      method: 'PUT', headers,
+      body: JSON.stringify({ strategy: 'priority' }),
+    });
+    assert.equal(partial.status, 200);
+    assert.deepEqual(await partial.json(), { strategy: 'priority', profile: 'latency', exploration_interval: 10 });
+    const partialSaved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.equal(partialSaved.gateway.routing_strategy, 'priority');
+    assert.equal(partialSaved.gateway.routing_profile, 'latency');
+    assert.equal(partialSaved.gateway.routing_exploration_interval, 10);
   } finally {
     fs.unwatchFile(configPath);
     await new Promise((resolve) => server.close(resolve));
