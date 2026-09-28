@@ -104,6 +104,10 @@ powershell -ExecutionPolicy Bypass -File scripts/health-check.ps1
 powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
 ```
 
+Windows 登录自启可把 `scripts/start.vbs` 的快捷方式放入当前用户的“启动”文件夹。
+该入口会在本地代理尚未启动时先启动网关；代理就绪前，经代理的上游请求可能失败。
+启动入口的记录写在 `logs/startup.log`，启动后的服务状态写在 `logs/health.log`。
+
 ## Provider 与路由
 
 支持的 provider 类型：

@@ -10,10 +10,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Background
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -Proxy http://127.0.0.1:10808
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1 -DirectUpstreams -Background
+#   -AllowUnavailableProxy 仅供登录自启：代理稍后启动时，网关仍先监听本地端口。
 param(
     [string]$Proxy = 'http://127.0.0.1:10808',
     [switch]$Background,
     [switch]$DirectUpstreams,
+    [switch]$AllowUnavailableProxy,
     [switch]$LockHeld
 )
 
@@ -64,7 +66,7 @@ function Get-ConfigNetworkDefaults {
 }
 
 function Assert-ProxyEndpoint {
-    param([string]$ProxyUrl)
+    param([string]$ProxyUrl, [switch]$AllowUnavailable)
     try {
         $uri = [Uri]$ProxyUrl
     } catch {
@@ -73,6 +75,7 @@ function Assert-ProxyEndpoint {
     if ($uri.Scheme -ne 'http' -or -not $uri.Host -or $uri.Port -le 0) {
         throw "代理地址必须是可用的 http://host:port URI（当前为 $ProxyUrl）"
     }
+    if ($AllowUnavailable) { return }
 
     $client = New-Object System.Net.Sockets.TcpClient
     try {
@@ -116,7 +119,7 @@ try {
         'http://127.0.0.1:10808'
     }
 
-    Assert-ProxyEndpoint $effectiveProxy
+    Assert-ProxyEndpoint $effectiveProxy -AllowUnavailable:$AllowUnavailableProxy
     # sidecar 的远程请求独立受控，避免依赖父进程代理是否开启。
     $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $effectiveProxy
     if ($mode -eq 'split') {

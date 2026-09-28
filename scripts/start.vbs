@@ -5,9 +5,9 @@
 ' non-ASCII comments corrupt parsing (same class of issue as the .bat/.ps1 traps).
 Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-psScript = scriptDir & "\start-with-proxy.ps1"
+psScript = scriptDir & "\start-at-login.ps1"
 
 Set sh = CreateObject("WScript.Shell")
-cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """ -Background -Proxy ""http://127.0.0.1:10808"""
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """"
 sh.Run cmd, 0, False
 Set sh = Nothing
