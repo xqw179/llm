@@ -1,24 +1,16 @@
-import { useState } from 'react';
-import { api } from '../../api.js';
-import { toast } from '../../toast.jsx';
 import CopyButton from '../CopyButton.jsx';
 
 // 首页「快速接入」：三种协议的 Base URL + 推理 API Key，一键复制。
-// 推理 key 不存在服务端返回的掩码里，用户在面板里填一次存 localStorage，
-// 之后复制的就是完整值。清空回到掩码态。
-const INFER_KEY_STORAGE = 'llgw_infer_api_key';
-
+// local_api_key 由 /api/config/gateway 明文返回——能进管理面板的请求
+// 本就用这个 key 鉴权过，没必要再让用户手动填一次同一个值。
+// 环境变量形态（${VAR}）返回的是引用名，不解析，提示用户去环境变量里看。
 export default function QuickConnect({ gateway }) {
-  const [storedKey, setStoredKey] = useState(() => localStorage.getItem(INFER_KEY_STORAGE) || '');
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-
-  // local_api_key 为空说明网关根本没启用本地 key（单机模式），此时
-  // 复制给用户一段占位提示反而误导，禁用复制。
-  const masked = gateway?.local_api_key || '';
+  const apiKey = gateway?.local_api_key || '';
+  const isEnv = gateway?.local_api_key_is_env;
   const isDefault = gateway?.local_api_key_is_default;
-  const fullKey = storedKey || masked;
-  const showKey = fullKey || (isDefault ? '未设置（推理不需要 key）' : '—');
+  // local_api_key 为空说明网关根本没启用本地 key（loopback 单机模式），
+  // 此时显示占位提示反而误导，禁用复制。
+  const hasKey = !!apiKey;
 
   const base = gateway ? `${location.protocol}//${location.host}` : '';
   const endpoints = gateway ? [
@@ -26,21 +18,6 @@ export default function QuickConnect({ gateway }) {
     { label: 'OpenAI Responses', path: '/v1/responses' },
     { label: 'Anthropic Messages', path: '/v1/messages' },
   ] : [];
-
-  function saveKey() {
-    const value = draft.trim();
-    if (value) {
-      localStorage.setItem(INFER_KEY_STORAGE, value);
-      setStoredKey(value);
-      toast.ok('已保存，之后复制的是完整 key');
-    } else {
-      localStorage.removeItem(INFER_KEY_STORAGE);
-      setStoredKey('');
-      toast.ok('已清除，复制回退到掩码值');
-    }
-    setEditing(false);
-    setDraft('');
-  }
 
   return (
     <div className="card compact overview-card">
@@ -60,49 +37,26 @@ export default function QuickConnect({ gateway }) {
         ))}
         <div className="connect-row">
           <span className="connect-protocol">API Key</span>
-          {editing ? (
-            <span className="row connect-key-edit">
-              <input
-                type="password"
-                placeholder="粘贴完整的推理 key（local_api_key）"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') saveKey(); if (e.key === 'Escape') { setEditing(false); setDraft(''); } }}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              <button className="btn secondary" type="button" onClick={saveKey}>保存</button>
-              <button className="btn secondary" type="button" onClick={() => { setEditing(false); setDraft(''); }}>取消</button>
-            </span>
-          ) : (
-            <>
-              <code className={`connect-key${storedKey ? ' full' : ''}`}>
-                {storedKey ? '••••••••（已保存完整值）' : (showKey || '—')}
-              </code>
-              <CopyButton text={fullKey} title="复制 API Key" disabled={!fullKey} />
-              <button
-                className="btn secondary connect-key-edit-btn"
-                type="button"
-                onClick={() => { setDraft(storedKey); setEditing(true); }}
-              >
-                {storedKey ? '更新' : '填入完整 key'}
-              </button>
-              {storedKey && (
-                <button
-                  className="btn secondary connect-key-edit-btn"
-                  type="button"
-                  onClick={saveKey}
-                  title="清除本地保存的完整 key，复制回退到掩码值"
-                >
-                  清除
-                </button>
-              )}
-            </>
-          )}
+          <code className="connect-key full">
+            {hasKey ? apiKey : '未设置（回环监听，推理不需要 key）'}
+          </code>
+          <CopyButton text={apiKey} title="复制 API Key" disabled={!hasKey} />
         </div>
       </div>
-      {isDefault && (
+      {isEnv && (
         <div className="observe-hint" style={{ marginTop: 6 }}>
-          网关使用默认 key（{masked || 'llgw-local-key-please-change'}）。单机自用可直接复制；要对外暴露请在「设置」页改 local_api_key。
+          推理 key 由环境变量提供（{apiKey}），实际值不在配置文件里，去对应环境变量查看。
+        </div>
+      )}
+      {!hasKey && !isEnv && (
+        <div className="observe-hint" style={{ marginTop: 6 }}>
+          网关在回环地址监听且未配置 local_api_key：本机进程可直接调用推理接口。
+          要对外暴露请在「设置」页配置 local_api_key。
+        </div>
+      )}
+      {isDefault && hasKey && (
+        <div className="observe-hint" style={{ marginTop: 6 }}>
+          网关使用公开的默认 key，单机自用无妨；要对外暴露请在「设置」页改 local_api_key。
         </div>
       )}
     </div>

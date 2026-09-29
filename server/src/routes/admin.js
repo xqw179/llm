@@ -529,13 +529,20 @@ export function createAdminRouter(app) {
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
       'network_mode', 'mgw_proxy',
     ].map((field) => [field, app.cfg.gateway[field]]));
-    // is_default 供面板挂常驻告警条;本接口在本地鉴权之后,不构成信息泄露
+    // local_api_key 返回明文：能进到这个接口的请求已经通过了 admin 鉴权
+    // （loopback 下 admin 就是 local key），掩码纯属自我遮挡——首页「快速
+    // 接入」要靠它让用户一键复制，掩码会逼用户再手动填一次自己刚刚才用来
+    // 登录的同一个 key。环境变量形态（${VAR}）仍返回引用名，不解析不泄露。
+    const localKeyValue = isEnvReference(local_api_key)
+      ? redactSecretValue(local_api_key)
+      : (local_api_key || '');
     res.json({
       ...rest,
       network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
       mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
-      local_api_key: maskKey(local_api_key),
+      local_api_key: localKeyValue,
       local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
+      local_api_key_is_env: isEnvReference(local_api_key),
       admin_api_key: maskKey(admin_api_key),
       admin_api_key_configured: !!admin_api_key,
       admin_api_key_is_default: admin_api_key === DEFAULT_ADMIN_API_KEY,
