@@ -68,3 +68,30 @@ test('missingTypes：按凭据子组计算，不能跨 key 借用协议', () => 
   assert.deepEqual(missingTypes(group.credentials[0]), ['openai-responses', 'anthropic-messages']);
   assert.deepEqual(missingTypes(group.credentials[1]), ['openai-chat', 'openai-responses']);
 });
+
+test('groupProviders 分组名：成员 name 完全一致时用 name', () => {
+  const [group] = groupProviders([
+    { id: 'a1', name: '稳定站 C', type: 'openai-chat', base_url: 'https://c.com/v1', api_key: 'k1' },
+    { id: 'a2', name: '稳定站 C', type: 'openai-responses', base_url: 'https://c.com/v1', api_key: 'k1' },
+  ]);
+  assert.equal(group.name, '稳定站 C');
+});
+
+test('groupProviders 分组名：成员 name 不一致时退回 host，不取第一个成员的名字', () => {
+  const [group] = groupProviders([
+    { id: 'a1', name: '主入口', type: 'openai-chat', base_url: 'https://pie.com/v1', api_key: 'k1' },
+    { id: 'a2', name: '低价入口', type: 'openai-chat', base_url: 'https://pie.com/v1', api_key: 'k1' },
+  ]);
+  assert.equal(group.name, 'pie.com');
+});
+
+test('groupProviders 分组名：多组凭据（同站不同 key）时退回 host', () => {
+  const [group] = groupProviders([
+    { id: 'a1', name: '便宜站 A', type: 'openai-chat', base_url: 'https://a.com/v1', api_key: '***', api_key_fingerprint: 'key-1' },
+    { id: 'a2', name: '另一个 A', type: 'openai-responses', base_url: 'https://a.com/v1', api_key: '***', api_key_fingerprint: 'key-2' },
+  ]);
+  assert.equal(group.name, 'a.com');
+  // 凭据层各自保留自己的 name
+  assert.equal(group.credentials[0].name, '便宜站 A');
+  assert.equal(group.credentials[1].name, '另一个 A');
+});

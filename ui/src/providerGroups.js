@@ -86,6 +86,7 @@ function groupCredentials(members) {
     return {
       key,
       label: credentialLabelOf(first || {}),
+      name: first?.name || first?.id || '未命名站点',
       fingerprint: first?.api_key_fingerprint || '',
       members: sorted,
     };
@@ -103,12 +104,20 @@ export function groupProviders(providers) {
   }
   return [...byKey.entries()].map(([key, members]) => {
     const sorted = sortMembers(members);
+    // 同一站点（同 base_url）可能挂了多组凭据，各组 name 常不同；单组凭据
+    // 里也可能有多个 name 不同的入口（同账号的低价/主入口）。只有组内
+    // name 完全一致时才用 name，否则退回 base_url 的 host，避免分组名
+    // 和成员对不上号。凭据层各自显示自己的 name 和 key 标签。
+    const creds = groupCredentials(sorted);
+    const names = new Set(sorted.map((m) => m.name));
+    const uniformName = names.size === 1 ? sorted[0].name : null;
+    const hostName = (() => { try { return new URL(key).host || key; } catch { return key; } })();
     return {
       key,
-      name: sorted[0]?.name || sorted[0]?.id || '未命名站点',
+      name: uniformName || hostName,
       baseUrl: key,
       members: sorted,
-      credentials: groupCredentials(sorted),
+      credentials: creds,
     };
   });
 }
