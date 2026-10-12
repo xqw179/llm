@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { ensureMgwProxy, getMgwProxyPid, stopMgwProxy } from './core/mgw-proxy.js';
+import { ensureCowAgent, getCowAgentPid, stopCowAgent } from './core/cowagent-proxy.js';
 import { DEFAULT_ADMIN_API_KEY, DEFAULT_LOCAL_API_KEY, ROOT } from './config/loader.js';
 import { gatewayExposureError } from './middleware/auth.js';
 
@@ -39,17 +40,48 @@ if (needsMgwProxy) {
   }
 }
 
+// CowAgent 多 Agent 编排 sidecar（9899）。与 mgw 同理：只在确实启用了
+// agent 编排开关时才拉起，缺 Python / 缺依赖都不阻塞网关启动 ——
+// /v1 推理入口不依赖它，观测页会显示 agent_enabled=false。
+let cowAgentStatus = 'disabled';
+if (app.cfg.gateway.cowagent_enabled === true) {
+  // 出口指向本网关自己：agent 的每次模型调用都走同一套优先级/健康度/冷却。
+  // local key 给模型出口（/v1），admin key 给观测/管理面（/api）——分开传，
+  // 用户只想让 agent 调模型时可以不配 admin key，工具就只剩观测能力。
+  const gatewayBaseUrl = `http://127.0.0.1:${port}/v1`;
+  const cowStatus = await ensureCowAgent({
+    gatewayBaseUrl,
+    gatewayApiKey: app.cfg.gateway.local_api_key || '',
+    gatewayAdminKey: app.cfg.gateway.admin_api_key || '',
+    // 模型分组规则在网关侧设置（providers.json 的 agent_model_groups），
+    // sidecar 读成自己的分组表，主对话派活时按分组挑模型。
+    modelGroups: app.cfg.agent_model_groups || {},
+  });
+  cowAgentStatus = cowStatus;
+  if (cowStatus === 'started' || cowStatus === 'reused-running') {
+    console.log(`[cowagent] multi-agent console on http://127.0.0.1:9899 (${cowStatus === 'started' ? 'spawned' : 'reused running instance'})`);
+  } else if (cowStatus === 'occupied-unverified') {
+    throw new Error('9899 端口的进程未通过 CowAgent sidecar 身份校验，网关拒绝启动');
+  } else {
+    console.warn(`[cowagent] not ensured: ${cowStatus} (agent console unavailable; /v1 inference unaffected)`);
+  }
+}
+
 // 控制台输出统一用英文：Windows PowerShell 5.1 默认代码页多为 936(GBK)，
 // Node 按 UTF-8 写 stdout 会被该代码页错误解码成乱码；英文在任何代码页下都安全。
 const runtimePath = path.join(ROOT, 'logs', 'gateway.runtime.json');
 const runtimeTmpPath = `${runtimePath}.tmp`;
+// sidecar 的 pid 用 getter：自愈重拉会换子进程，静态快照会让停止脚本按旧 pid
+// 去杀，留下真正的孤儿监听端口。
 const runtime = {
   pid: process.pid,
   parent_pid: process.ppid,
   // The lifecycle scripts can match this non-secret instance id against
   // /api/ping even when Windows denies process command-line inspection.
   boot_id: app.logs.bootId,
-  mgw_pid: getMgwProxyPid(),
+  get mgw_pid() { return getMgwProxyPid(); },
+  get cowagent_pid() { return getCowAgentPid(); },
+  cowagent_status: cowAgentStatus,
   host,
   port,
   entry: path.join(ROOT, 'server', 'src', 'index.js'),
@@ -63,6 +95,10 @@ const writeRuntime = () => {
 
 const server = app.listen(port, host, () => {
   writeRuntime();
+  // sidecar 自愈重拉会换子进程，只在启动时写一次清单会让停止脚本按旧 pid 去杀、
+  // 留下真正的孤儿监听端口。低频刷新把 pid 补齐；unref 不拖住进程退出。
+  const runtimeRefresh = setInterval(writeRuntime, 5000);
+  runtimeRefresh.unref?.();
   console.log(`[local-llm-gateway] listening on http://${host}:${port}`);
   console.log(`  OpenAI Chat:      http://${host}:${port}/v1/chat/completions`);
   console.log(`  OpenAI Responses: http://${host}:${port}/v1/responses`);
@@ -95,6 +131,7 @@ async function shutdown(signal) {
       try { app.ledger.flush(); } catch {}
       try { app.catalogScheduler?.stop(); } catch {}
       try { stopMgwProxy(); } catch {}
+      try { stopCowAgent(); } catch {}
       try { fs.unlinkSync(runtimePath); } catch {}
       try { fs.unlinkSync(runtimeTmpPath); } catch {}
       process.exit(1);
@@ -121,6 +158,7 @@ async function shutdown(signal) {
     } finally {
       // sidecar 最后停止，确保正在 drain 的 Merge 请求不会被提前掐断。
       stopMgwProxy();
+      stopCowAgent();
       clearTimeout(forceTimer);
     }
     if (closeError) process.exit(1);

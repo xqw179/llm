@@ -527,7 +527,7 @@ export function createAdminRouter(app) {
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
-      'network_mode', 'mgw_proxy',
+      'network_mode', 'mgw_proxy', 'cowagent_enabled',
     ].map((field) => [field, app.cfg.gateway[field]]));
     // local_api_key 返回明文：能进到这个接口的请求已经通过了 admin 鉴权
     // （loopback 下 admin 就是 local key），掩码纯属自我遮挡——首页「快速
@@ -798,6 +798,10 @@ const GATEWAY_EDITABLE = {
   persistent_logs: 'boolean',
   max_log_file_bytes: 'positiveInt',
   log_retention: 'positiveInt',
+  // agent 编排 sidecar 开关。注意它是启动期行为：改这里只落盘，真正拉起/收起
+  // sidecar 要等下次网关启动（与 mgw_proxy 同口径，避免运行中杀子进程把正在
+  // 跑的 agent 任务打断）。
+  cowagent_enabled: 'boolean',
 };
 
 function validateGatewayPatch(patch) {

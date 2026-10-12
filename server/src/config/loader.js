@@ -38,6 +38,10 @@ const GATEWAY_DEFAULTS = {
   default_max_tokens: 8192,
   network_mode: 'proxy-all',
   mgw_proxy: '',
+  // CowAgent 多 Agent 编排 sidecar（9899）。默认关：它要额外装 Python 依赖、
+  // 占一个端口，只有真要用 agent 编排时才开。开了之后每个 agent 的模型都走
+  // 本网关出口，复用优先级/健康度/冷却与用量统计。
+  cowagent_enabled: false,
   allowed_hosts: [],
 };
 
@@ -168,6 +172,9 @@ function validateGateway(gateway) {
   if (gateway.mgw_proxy && !validHttpUrl(gateway.mgw_proxy)) {
     throw new Error('gateway.mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串');
   }
+  if (typeof gateway.cowagent_enabled !== 'boolean') {
+    throw new Error('gateway.cowagent_enabled 必须是布尔值');
+  }
   if (gateway.allowed_hosts != null) {
     if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {
       throw new Error('gateway.allowed_hosts 必须是字符串数组');
@@ -216,6 +223,46 @@ function validateRoutes(routes, providerIds) {
   }
 }
 
+// 模型分组校验。规则引用不存在的路由是配置错误而非可忽略的拼写问题：
+// 分组的作用就是"从这里挑模型"，挑出一个网关不认识的 ID，agent 下一次
+// 调用必然 404，而那时已经看不出是哪次改动造成的。
+function validateAgentModelGroups(groups, routes) {
+  if (groups == null) return;
+  if (!isRecord(groups)) throw new Error('agent_model_groups 必须是对象');
+  const routeIds = new Set(Object.keys(routes || {}));
+  for (const [name, group] of Object.entries(groups)) {
+    if (!isRecord(group)) throw new Error(`agent_model_groups.${name} 必须是对象`);
+    const models = group.models;
+    if (!Array.isArray(models) || models.length === 0) {
+      throw new Error(`agent_model_groups.${name}.models 必须是非空数组`);
+    }
+    for (const [index, model] of models.entries()) {
+      if (typeof model !== 'string' || !model.trim()) {
+        throw new Error(`agent_model_groups.${name}.models[${index}] 必须是非空字符串`);
+      }
+      if (!routeIds.has(model.trim())) {
+        throw new Error(`agent_model_groups.${name}.models[${index}] 引用了未配置的模型路由: ${model}`);
+      }
+    }
+    if (group.fallback_models != null) {
+      if (!Array.isArray(group.fallback_models)) {
+        throw new Error(`agent_model_groups.${name}.fallback_models 必须是数组`);
+      }
+      for (const [index, model] of group.fallback_models.entries()) {
+        if (typeof model !== 'string' || !model.trim()) {
+          throw new Error(`agent_model_groups.${name}.fallback_models[${index}] 必须是非空字符串`);
+        }
+        if (!routeIds.has(model.trim())) {
+          throw new Error(`agent_model_groups.${name}.fallback_models[${index}] 引用了未配置的模型路由: ${model}`);
+        }
+      }
+    }
+    if (group.description != null && typeof group.description !== 'string') {
+      throw new Error(`agent_model_groups.${name}.description 必须是字符串`);
+    }
+  }
+}
+
 // configPath 可覆盖，默认才是真实的 config/providers.json。
 // 测试/隔离场景必须显式传入一个临时路径，绝不能让测试触发对真实配置文件的写入
 // —— 这里曾经因为 saveConfig 硬编码 CONFIG_PATH，导致一次测试运行直接覆盖了
@@ -243,8 +290,13 @@ export function loadConfig(configPath = CONFIG_PATH) {
     gateway: { ...GATEWAY_DEFAULTS, ...gatewayOverrides },
     providers: Array.isArray(raw.providers) ? raw.providers : [],
     routes: raw.routes && typeof raw.routes === 'object' ? raw.routes : {},
+    // 模型分组规则：给 agent 编排层用的"这一组有哪些模型、按什么顺序兜底"。
+    // 定义在网关侧（这里）而不是 sidecar 里，是为了让分组和路由同源 ——
+    // 分组里的模型名必须真的是 routes 的键，否则分到个不存在的模型只会 404。
+    agent_model_groups: raw.agent_model_groups && typeof raw.agent_model_groups === 'object' ? raw.agent_model_groups : {},
   };
   validateGateway(cfg.gateway);
+  validateAgentModelGroups(cfg.agent_model_groups, cfg.routes);
   const providerIds = new Set();
   for (const p of cfg.providers) {
     const invalid = validateProviderConfig(p);

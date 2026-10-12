@@ -37,6 +37,10 @@ const FIELDS = [
     { key: 'catalog_scan_interval_minutes', label: '扫描间隔', unit: '分钟', min: 5, int: true,
       hint: '自动扫描的触发间隔' },
   ] },
+  { section: 'Agent 编排', items: [
+    { key: 'cowagent_enabled', label: '启用多 Agent 编排', unit: '', bool: true,
+      hint: '开启后启动 CowAgent sidecar，控制台在 127.0.0.1:9899；每个 Agent 可单独绑定模型，模型调用走本网关出口。需要 Python 3.9+，改动要重启网关生效' },
+  ] },
 ];
 
 const ALL_KEYS = FIELDS.flatMap((s) => s.items.map((i) => i.key));

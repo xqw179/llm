@@ -20,7 +20,8 @@
     "log_retention": 5,
     "default_max_tokens": 8192,
     "network_mode": "proxy-all",
-    "mgw_proxy": ""
+    "mgw_proxy": "",
+    "cowagent_enabled": false
   },
   "providers": [
     {
