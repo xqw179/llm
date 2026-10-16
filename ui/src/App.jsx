@@ -5,6 +5,7 @@ import RoutesPage from './pages/RoutesPage.jsx';
 import ObservePage from './pages/ObservePage.jsx';
 import TestConsolePage from './pages/TestConsolePage.jsx';
 import FreeRadarPage from './pages/FreeRadarPage.jsx';
+import FingerprintPage from './pages/FingerprintPage.jsx';
 import OverviewPage from './pages/OverviewPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
@@ -21,8 +22,13 @@ const PAGES = [
   { id: 'settings', label: '设置' },
   { id: 'test', label: '测试控制台' },
   // 扩展功能：上游免费模型实时探活。低频工具，沉到侧栏底部
-  { id: 'radar', label: '免费雷达 ⚡' },
+  { id: 'radar', label: '免费雷达 ⚡', ext: true },
+  // 扩展功能：模型指纹核对。同样低频、按次计费，一并沉到底部
+  { id: 'fingerprint', label: '指纹检测', ext: true },
 ];
+
+const MAIN_PAGES = PAGES.filter((p) => !p.ext);
+const EXT_PAGES = PAGES.filter((p) => p.ext);
 
 function pageFromHash() {
   const h = window.location.hash.replace(/^#\/?/, '');
@@ -125,7 +131,7 @@ export default function App() {
         <aside className={`sidebar${navOpen ? ' open' : ''}`}>
         <h1>Local LLM Gateway</h1>
         <nav>
-          {PAGES.slice(0, -1).map((p) => (
+          {MAIN_PAGES.map((p) => (
             <button
               key={p.id}
               className={page === p.id ? 'active' : ''}
@@ -138,7 +144,7 @@ export default function App() {
         </nav>
         <div style={{ padding: '16px', borderTop: '1px solid var(--border)', marginTop: 12 }}>
           <nav>
-            {PAGES.slice(-1).map((p) => (
+            {EXT_PAGES.map((p) => (
               <button
                 key={p.id}
                 className={`radar-nav ${page === p.id ? 'active' : ''}`}
@@ -221,6 +227,7 @@ export default function App() {
         {page === 'settings' && <SettingsPage />}
         {page === 'test' && <TestConsolePage />}
         {page === 'radar' && <FreeRadarPage />}
+        {page === 'fingerprint' && <FingerprintPage />}
       </main>
       </div>
     </>

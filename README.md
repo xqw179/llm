@@ -22,12 +22,15 @@ Anthropic Messages 三种客户端协议归一到同一套模型路由，并支�
   `GET /api/diagnostics` 可导出一份脱敏诊断包（运行时、健康快照、告警、路由冗余、最近日志）。
 - provider 可单独声明出站网络策略（`inherit` / `direct` / `proxy`）：标为 `direct` 的主机在启动时写入 `NO_PROXY`，用于「代理节点对某个上游直接 RST、但本机直连正常」的场景。
 - 模型目录支持安全持久化、手动/定时扫描及新增、移除、失败、恢复历史；定时扫描默认关闭。
+- 内置模型指纹检测：让模型随手写几百个整数，用数字分布指纹核对接口背后真正是哪个模型。
+  支持定点检测单个 provider（经 `/v1/pin/:providerId/*` 只走该上游），结果与报告落盘、可离线重算。
 
 ## 环境要求
 
 - Node.js 22 的 `22.21.0` 或更高补丁版本，或 Node.js `24.5.0` 及以上。
 - npm。
 - 只有使用项目内置 Merge 本地反代时才需要 Python 3；其他 provider 不依赖 Python。
+- 模型指纹检测需要可选依赖 `lmfpd`（随 `npm install` 一起装，约 40MB）；缺失时只有该功能不可用。
 
 ## 快速开始
 
@@ -340,11 +343,36 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 - `/api/diagnostics`：脱敏诊断包（运行时、健康快照、失败率告警、路由冗余、最近 100 条请求日志），用于离线排障。
 - `/api/spend`：仅统计当前进程日志环中仍保留的 `usage.cost`，不是持久账单。
 - `/api/test`：从管理面板发起单次协议测试。
+- `/api/fingerprint`、`/api/fingerprint/run`：模型指纹检测的进度查询与发起（入队后异步跑）。
+- `/api/fingerprint/targets`：某模型下各 provider 的可检测性，用于定点检测下拉框。
+- `/api/fingerprint/runs/:id/cancel`、`DELETE /api/fingerprint/runs`：取消单次检测、清空记录。
 - `/api/reload`：从磁盘立即热重载配置。
 
 更完整的结构说明见 `docs/项目索引.md` 与 `docs/接口规范.md`。这两份文档由
 `scripts/docs-index.mjs` 静态扫描源码生成；源码改动后运行 `npm run docs:index` 刷新，
 不要手工编辑。遇到差异时以 `server/src/routes` 下的实现和测试为准。
+
+## 模型指纹检测
+
+中转站声称提供某个模型、实际接的是另一个，是这类网关最常见的坑，而 `routes`
+记录的只是"声明"。指纹检测用 `lmfpd`（lm.ikale.io 的 CLI）核对这一点：让模型
+凭第一反应写几百个 1–355 的整数，再把这组数字的分布与参考库比对，给出最接近的
+候选模型。面板入口是「指纹检测」页。
+
+- 检测器是 npm **可选依赖** `lmfpd`。没装上时该页会提示，运行 `npm install`
+  后重启网关即可；装失败不影响网关其它功能。
+- 检测在服务端以子进程方式跑，一次数分钟，所以接口是**入队 + 轮询**：
+  `POST /api/fingerprint/run` 立即返回记录，面板轮询 `GET /api/fingerprint`。
+- **定点检测**：`/v1/pin/:providerId/chat/completions`（以及 `/responses`、
+  `/messages`）把请求强制发给指定 provider，不走优先级、健康度与故障转移，
+  因此能回答"这条上游单独看给的是什么"。检测 CLI 保留 base URL 路径的行为
+  正是靠这个入口实现的。该入口仍受 `/v1` 的本地鉴权保护，且 provider 必须
+  确实在该模型的路由里。
+- 报告存 `logs/fingerprint/<run-id>.json`，摘要索引存 `logs/fingerprint-runs.json`。
+  报告已剥离凭据，且可用 `fpd --input <报告> --json` 离线重算。
+- 结果只是**参考库内的封闭集合排序**，不是身份证明；单轮两样本只给排名不给
+  置信度。开关是 `gateway.fingerprint_enabled`，默认开——它会真实调用上游并
+  按上游计费规则扣费。
 
 ## Merge 本地反代
 

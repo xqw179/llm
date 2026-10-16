@@ -9,6 +9,8 @@ import { UsageLedger } from './core/usageLedger.js';
 import { createV1Router } from './routes/v1.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createCatalogRouter } from './routes/catalog.js';
+import { createFingerprintRouter, createTargetResolver } from './routes/fingerprint.js';
+import { createFingerprintRunner } from './core/fingerprint.js';
 import { createModelCatalog } from './core/modelCatalog.js';
 import { createModelCatalogScheduler } from './core/modelCatalogScheduler.js';
 import { adminAuth, localAuth } from './middleware/auth.js';
@@ -17,7 +19,7 @@ import { adminAuth, localAuth } from './middleware/auth.js';
 // admin 路由必须调用 app.saveConfig()（而不是直接 import saveConfig）来落盘，
 // 这样测试传入 configPath 指向临时文件时，写入也会落在同一个隔离路径，
 // 不会碰到真实的 config/providers.json。
-export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath } = {}) {
+export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath, fingerprintRunsDir, fingerprintIndexPath, fingerprintEntry } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
   const persistentLogPath = logPath || path.join(ROOT, 'logs', 'gateway.jsonl');
   // 健康/冷却快照按配置文件派生：providers.json -> providers.health.json。
@@ -25,6 +27,8 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   // 下，固定文件名会让上一次运行的冷却状态泄漏到下一次，表现为"故障转移测试
   // 只在跑过一遍之后开始挂"。
   const healthFilePath = healthPath || `${configPath.replace(/\.json$/i, '')}.health.json`;
+  const runsDir = fingerprintRunsDir || path.join(ROOT, 'logs', 'fingerprint');
+  const indexPath = fingerprintIndexPath || path.join(ROOT, 'logs', 'fingerprint-runs.json');
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
@@ -63,6 +67,16 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
     },
   });
   app.catalogScheduler.start();
+  // 模型指纹检测：以子进程方式调用 CLI（lmfpd 只发布 CLI，无编程导出），
+  // 结果落盘在 logs/fingerprint/ 并在索引里保留摘要。队列强制串行——检测很贵，
+  // 并发跑会互相抢上游配额、把结果搅浑。测试可传临时目录避免污染开发机记录。
+  app.fingerprint = createFingerprintRunner({
+    runsDir,
+    indexPath,
+    resolveTarget: createTargetResolver(app),
+    // 测试注入假 CLI 用；生产走 resolveFpdEntry() 解析真实安装位置。
+    ...(fingerprintEntry ? { fpdEntry: fingerprintEntry } : {}),
+  });
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
 
@@ -177,6 +191,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   // 监听时才临时回退到 local_api_key；LAN 监听必须显式配置 admin_api_key。
   app.use('/api', adminAuth(cfg), createAdminRouter(app));
   app.use('/api', adminAuth(cfg), createCatalogRouter(app));
+  app.use('/api', adminAuth(cfg), createFingerprintRouter(app));
 
   // 静态前端（ui 构建产物），不存在时给出提示而不是 500
   const uiDist = path.join(ROOT, 'ui', 'dist');

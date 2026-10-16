@@ -591,7 +591,7 @@ export function createAdminRouter(app) {
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
-      'network_mode', 'mgw_proxy',
+      'network_mode', 'mgw_proxy', 'fingerprint_enabled',
       // 嵌套对象，设置页按 budget.daily_usd 这类点号路径读取
       'budget',
     ].map((field) => [field, app.cfg.gateway[field]]));
@@ -899,6 +899,7 @@ const GATEWAY_EDITABLE = {
   log_retention: 'positiveInt',
   // 嵌套对象：按其自身字段校验，见下面的 case 'budget'
   budget: 'budget',
+  fingerprint_enabled: 'boolean',
 };
 
 function validateGatewayPatch(patch) {

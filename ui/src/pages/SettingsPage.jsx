@@ -52,6 +52,10 @@ const FIELDS = [
     { key: 'budget.enforce', label: '超限拦截', unit: '', bool: true,
       hint: '关闭时只告警不拦截（默认）。成本是估算值——没配 cost_usd 的通道记 0，所以默认不硬拦' },
   ] },
+  { section: '模型指纹检测', items: [
+    { key: 'fingerprint_enabled', label: '启用指纹检测', unit: '', bool: true,
+      hint: '开启后可在「指纹检测」页核对接口背后真正的模型。检测会让模型现写几百个整数，按次计费的上游照常扣费；需要 npm 可选依赖 lmfpd（缺失时该页会提示）' },
+  ] },
 ];
 
 const ALL_KEYS = FIELDS.flatMap((s) => s.items.map((i) => i.key));

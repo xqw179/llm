@@ -1,10 +1,10 @@
 {
-  "root": "D:\\workspace\\local-llm-gateway",
-  "commit": "cdcb3d1",
-  "generated_at": "2026-10-19",
-  "file_count": 103,
-  "route_count": 48,
-  "symbol_count": 368,
+  "root": "<repo-root>",
+  "commit": "f3d9162",
+  "generated_at": "2026-10-20",
+  "file_count": 120,
+  "route_count": 132,
+  "symbol_count": 467,
   "routes": [
     {
       "file": "server/src/routes/v1.js",
@@ -30,7 +30,7 @@
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 118,
+      "line": 159,
       "method": "POST",
       "path": "/messages/count_tokens",
       "params": [],
@@ -41,13 +41,52 @@
     },
     {
       "file": "server/src/routes/v1.js",
-      "line": 106,
+      "line": 147,
       "method": "GET",
       "path": "/models",
       "params": [],
       "source": "router.get('/models', (req, res) => {",
       "comment": "同一份响应两边都能解析，避免按客户端协议再分叉一个端点。",
       "fullPath": "/v1/models",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 139,
+      "method": "POST",
+      "path": "/pin/:providerId/chat/completions",
+      "params": [
+        "providerId"
+      ],
+      "source": "router.post('/pin/:providerId/chat/completions', pinHandler('chat', { messages: true }));",
+      "comment": "",
+      "fullPath": "/v1/pin/:providerId/chat/completions",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 141,
+      "method": "POST",
+      "path": "/pin/:providerId/messages",
+      "params": [
+        "providerId"
+      ],
+      "source": "router.post('/pin/:providerId/messages', pinHandler('messages', { messages: true }));",
+      "comment": "",
+      "fullPath": "/v1/pin/:providerId/messages",
+      "group": "v1"
+    },
+    {
+      "file": "server/src/routes/v1.js",
+      "line": 140,
+      "method": "POST",
+      "path": "/pin/:providerId/responses",
+      "params": [
+        "providerId"
+      ],
+      "source": "router.post('/pin/:providerId/responses', pinHandler('responses'));",
+      "comment": "",
+      "fullPath": "/v1/pin/:providerId/responses",
       "group": "v1"
     },
     {
@@ -131,7 +170,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 675,
+      "line": 715,
       "method": "GET",
       "path": "/config/export",
       "params": [],
@@ -142,7 +181,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 659,
+      "line": 715,
+      "method": "GET",
+      "path": "/config/export",
+      "params": [],
+      "source": "router.get('/config/export', (req, res) => {",
+      "comment": "a future route to silently serialize app.cfg.",
+      "fullPath": "/api/config/export",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 715,
+      "method": "GET",
+      "path": "/config/export",
+      "params": [],
+      "source": "router.get('/config/export', (req, res) => {",
+      "comment": "a future route to silently serialize app.cfg.",
+      "fullPath": "/api/config/export",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 699,
       "method": "GET",
       "path": "/config/export/redacted",
       "params": [],
@@ -153,7 +214,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 536,
+      "line": 699,
+      "method": "GET",
+      "path": "/config/export/redacted",
+      "params": [],
+      "source": "router.get('/config/export/redacted', (req, res) => {",
+      "comment": "reference, and the routes themselves contain no credentials.",
+      "fullPath": "/api/config/export/redacted",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 699,
+      "method": "GET",
+      "path": "/config/export/redacted",
+      "params": [],
+      "source": "router.get('/config/export/redacted', (req, res) => {",
+      "comment": "reference, and the routes themselves contain no credentials.",
+      "fullPath": "/api/config/export/redacted",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 572,
       "method": "GET",
       "path": "/config/gateway",
       "params": [],
@@ -164,7 +247,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 571,
+      "line": 572,
+      "method": "GET",
+      "path": "/config/gateway",
+      "params": [],
+      "source": "router.get('/config/gateway', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/config/gateway",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 572,
+      "method": "GET",
+      "path": "/config/gateway",
+      "params": [],
+      "source": "router.get('/config/gateway', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/config/gateway",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 608,
       "method": "PUT",
       "path": "/config/gateway",
       "params": [],
@@ -175,7 +280,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 666,
+      "line": 608,
+      "method": "PUT",
+      "path": "/config/gateway",
+      "params": [],
+      "source": "router.put('/config/gateway', (req, res) => {",
+      "comment": "也可在这里一并改，前端设置页只需调这一个接口。",
+      "fullPath": "/api/config/gateway",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 608,
+      "method": "PUT",
+      "path": "/config/gateway",
+      "params": [],
+      "source": "router.put('/config/gateway', (req, res) => {",
+      "comment": "也可在这里一并改，前端设置页只需调这一个接口。",
+      "fullPath": "/api/config/gateway",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 706,
       "method": "GET",
       "path": "/diagnostics",
       "params": [],
@@ -186,7 +313,86 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 452,
+      "line": 706,
+      "method": "GET",
+      "path": "/diagnostics",
+      "params": [],
+      "source": "router.get('/diagnostics', (req, res) => {",
+      "comment": "别人看。凭据全部走 redactedConfig 的掩码路径，日志本身也不含请求体。",
+      "fullPath": "/api/diagnostics",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 706,
+      "method": "GET",
+      "path": "/diagnostics",
+      "params": [],
+      "source": "router.get('/diagnostics', (req, res) => {",
+      "comment": "别人看。凭据全部走 redactedConfig 的掩码路径，日志本身也不含请求体。",
+      "fullPath": "/api/diagnostics",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 69,
+      "method": "GET",
+      "path": "/fingerprint",
+      "params": [],
+      "source": "router.get('/fingerprint', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/fingerprint",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 87,
+      "method": "POST",
+      "path": "/fingerprint/run",
+      "params": [],
+      "source": "router.post('/fingerprint/run', guard(async (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/fingerprint/run",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 136,
+      "method": "DELETE",
+      "path": "/fingerprint/runs",
+      "params": [],
+      "source": "router.delete('/fingerprint/runs', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/fingerprint/runs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 129,
+      "method": "POST",
+      "path": "/fingerprint/runs/:id/cancel",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/fingerprint/runs/:id/cancel', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/fingerprint/runs/:id/cancel",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 79,
+      "method": "GET",
+      "path": "/fingerprint/targets",
+      "params": [],
+      "source": "router.get('/fingerprint/targets', (req, res) => {",
+      "comment": "面板选中模型后拉它的 provider 列表，用于定点检测的下拉框。",
+      "fullPath": "/api/fingerprint/targets",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 470,
       "method": "GET",
       "path": "/health",
       "params": [],
@@ -197,7 +403,62 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 456,
+      "line": 470,
+      "method": "GET",
+      "path": "/health",
+      "params": [],
+      "source": "router.get('/health', (req, res) => {",
+      "comment": "---- health ----",
+      "fullPath": "/api/health",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 470,
+      "method": "GET",
+      "path": "/health",
+      "params": [],
+      "source": "router.get('/health', (req, res) => {",
+      "comment": "---- health ----",
+      "fullPath": "/api/health",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 476,
+      "method": "GET",
+      "path": "/health/providers",
+      "params": [],
+      "source": "router.get('/health/providers', (req, res) => {",
+      "comment": "已经在按「(provider, model) 列表」消费那个接口，改形状会连带改一堆页面。",
+      "fullPath": "/api/health/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 476,
+      "method": "GET",
+      "path": "/health/providers",
+      "params": [],
+      "source": "router.get('/health/providers', (req, res) => {",
+      "comment": "已经在按「(provider, model) 列表」消费那个接口，改形状会连带改一堆页面。",
+      "fullPath": "/api/health/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 476,
+      "method": "GET",
+      "path": "/health/providers",
+      "params": [],
+      "source": "router.get('/health/providers', (req, res) => {",
+      "comment": "已经在按「(provider, model) 列表」消费那个接口，改形状会连带改一堆页面。",
+      "fullPath": "/api/health/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 480,
       "method": "POST",
       "path": "/health/reset",
       "params": [],
@@ -208,7 +469,62 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 473,
+      "line": 480,
+      "method": "POST",
+      "path": "/health/reset",
+      "params": [],
+      "source": "router.post('/health/reset', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/health/reset",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 480,
+      "method": "POST",
+      "path": "/health/reset",
+      "params": [],
+      "source": "router.post('/health/reset', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/health/reset",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 488,
+      "method": "POST",
+      "path": "/health/unblock",
+      "params": [],
+      "source": "router.post('/health/unblock', (req, res) => {",
+      "comment": "历史上不稳」的证据一起抹掉，adaptive 又要从零学一遍。",
+      "fullPath": "/api/health/unblock",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 488,
+      "method": "POST",
+      "path": "/health/unblock",
+      "params": [],
+      "source": "router.post('/health/unblock', (req, res) => {",
+      "comment": "历史上不稳」的证据一起抹掉，adaptive 又要从零学一遍。",
+      "fullPath": "/api/health/unblock",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 488,
+      "method": "POST",
+      "path": "/health/unblock",
+      "params": [],
+      "source": "router.post('/health/unblock', (req, res) => {",
+      "comment": "历史上不稳」的证据一起抹掉，adaptive 又要从零学一遍。",
+      "fullPath": "/api/health/unblock",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 509,
       "method": "DELETE",
       "path": "/logs",
       "params": [],
@@ -219,7 +535,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 462,
+      "line": 509,
+      "method": "DELETE",
+      "path": "/logs",
+      "params": [],
+      "source": "router.delete('/logs', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 509,
+      "method": "DELETE",
+      "path": "/logs",
+      "params": [],
+      "source": "router.delete('/logs', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 498,
       "method": "GET",
       "path": "/logs",
       "params": [],
@@ -230,7 +568,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 478,
+      "line": 498,
+      "method": "GET",
+      "path": "/logs",
+      "params": [],
+      "source": "router.get('/logs', (req, res) => {",
+      "comment": "---- logs ----",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 498,
+      "method": "GET",
+      "path": "/logs",
+      "params": [],
+      "source": "router.get('/logs', (req, res) => {",
+      "comment": "---- logs ----",
+      "fullPath": "/api/logs",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 514,
       "method": "GET",
       "path": "/logs/status",
       "params": [],
@@ -241,7 +601,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 621,
+      "line": 514,
+      "method": "GET",
+      "path": "/logs/status",
+      "params": [],
+      "source": "router.get('/logs/status', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs/status",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 514,
+      "method": "GET",
+      "path": "/logs/status",
+      "params": [],
+      "source": "router.get('/logs/status', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/logs/status",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 661,
       "method": "GET",
       "path": "/network/settings",
       "params": [],
@@ -252,7 +634,51 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 636,
+      "line": 661,
+      "method": "GET",
+      "path": "/network/settings",
+      "params": [],
+      "source": "router.get('/network/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/network/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 661,
+      "method": "GET",
+      "path": "/network/settings",
+      "params": [],
+      "source": "router.get('/network/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/network/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 676,
+      "method": "PUT",
+      "path": "/network/settings",
+      "params": [],
+      "source": "router.put('/network/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/network/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 676,
+      "method": "PUT",
+      "path": "/network/settings",
+      "params": [],
+      "source": "router.put('/network/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/network/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 676,
       "method": "PUT",
       "path": "/network/settings",
       "params": [],
@@ -285,7 +711,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 65,
+      "line": 61,
+      "method": "GET",
+      "path": "/providers",
+      "params": [],
+      "source": "router.get('/providers', (req, res) => {",
+      "comment": "---- providers ----",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 61,
+      "method": "GET",
+      "path": "/providers",
+      "params": [],
+      "source": "router.get('/providers', (req, res) => {",
+      "comment": "---- providers ----",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 75,
       "method": "POST",
       "path": "/providers",
       "params": [],
@@ -296,7 +744,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 347,
+      "line": 75,
+      "method": "POST",
+      "path": "/providers",
+      "params": [],
+      "source": "router.post('/providers', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 75,
+      "method": "POST",
+      "path": "/providers",
+      "params": [],
+      "source": "router.post('/providers', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 357,
       "method": "DELETE",
       "path": "/providers/:id",
       "params": [
@@ -309,7 +779,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 87,
+      "line": 357,
+      "method": "DELETE",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.delete('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 357,
+      "method": "DELETE",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.delete('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 97,
       "method": "PUT",
       "path": "/providers/:id",
       "params": [
@@ -322,7 +818,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 288,
+      "line": 97,
+      "method": "PUT",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.put('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 97,
+      "method": "PUT",
+      "path": "/providers/:id",
+      "params": [
+        "id"
+      ],
+      "source": "router.put('/providers/:id', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/providers/:id",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 298,
       "method": "GET",
       "path": "/providers/:id/balance",
       "params": [
@@ -335,7 +857,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 142,
+      "line": 298,
+      "method": "GET",
+      "path": "/providers/:id/balance",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/balance', guard(async (req, res) => {",
+      "comment": "不支持余额查询的 provider（merge/1pkapi/nvidia）返回 not_supported，前端据此提示。",
+      "fullPath": "/api/providers/:id/balance",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 298,
+      "method": "GET",
+      "path": "/providers/:id/balance",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/balance', guard(async (req, res) => {",
+      "comment": "不支持余额查询的 provider（merge/1pkapi/nvidia）返回 not_supported，前端据此提示。",
+      "fullPath": "/api/providers/:id/balance",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 152,
       "method": "POST",
       "path": "/providers/:id/duplicate",
       "params": [
@@ -348,7 +896,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 268,
+      "line": 152,
+      "method": "POST",
+      "path": "/providers/:id/duplicate",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/duplicate', (req, res) => {",
+      "comment": "带过去，只需要在前端改 id 和 type，真实 api_key 全程不经过浏览器。",
+      "fullPath": "/api/providers/:id/duplicate",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 152,
+      "method": "POST",
+      "path": "/providers/:id/duplicate",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/duplicate', (req, res) => {",
+      "comment": "带过去，只需要在前端改 id 和 type，真实 api_key 全程不经过浏览器。",
+      "fullPath": "/api/providers/:id/duplicate",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 278,
       "method": "GET",
       "path": "/providers/:id/key",
       "params": [
@@ -361,7 +935,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 183,
+      "line": 278,
+      "method": "GET",
+      "path": "/providers/:id/key",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/key', (req, res) => {",
+      "comment": "no-store 避免浏览器或中间缓存持久化凭据。",
+      "fullPath": "/api/providers/:id/key",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 278,
+      "method": "GET",
+      "path": "/providers/:id/key",
+      "params": [
+        "id"
+      ],
+      "source": "router.get('/providers/:id/key', (req, res) => {",
+      "comment": "no-store 避免浏览器或中间缓存持久化凭据。",
+      "fullPath": "/api/providers/:id/key",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 193,
       "method": "POST",
       "path": "/providers/:id/models",
       "params": [
@@ -374,7 +974,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 205,
+      "line": 193,
+      "method": "POST",
+      "path": "/providers/:id/models",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/models', guard(async (req, res) => {",
+      "comment": "api_key 为空（匿名上游）同样允许拉取——buildAuthHeaders 会自动跳过鉴权头。",
+      "fullPath": "/api/providers/:id/models",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 193,
+      "method": "POST",
+      "path": "/providers/:id/models",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/models', guard(async (req, res) => {",
+      "comment": "api_key 为空（匿名上游）同样允许拉取——buildAuthHeaders 会自动跳过鉴权头。",
+      "fullPath": "/api/providers/:id/models",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 215,
       "method": "POST",
       "path": "/providers/:id/probe-free",
       "params": [
@@ -387,7 +1013,33 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 770,
+      "line": 215,
+      "method": "POST",
+      "path": "/providers/:id/probe-free",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/probe-free', guard(async (req, res) => {",
+      "comment": "“现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。",
+      "fullPath": "/api/providers/:id/probe-free",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 215,
+      "method": "POST",
+      "path": "/providers/:id/probe-free",
+      "params": [
+        "id"
+      ],
+      "source": "router.post('/providers/:id/probe-free', guard(async (req, res) => {",
+      "comment": "“现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。",
+      "fullPath": "/api/providers/:id/probe-free",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 810,
       "method": "POST",
       "path": "/reload",
       "params": [],
@@ -398,7 +1050,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 368,
+      "line": 810,
+      "method": "POST",
+      "path": "/reload",
+      "params": [],
+      "source": "router.post('/reload', (req, res) => {",
+      "comment": "注意：gateway.host/port/listen 相关字段变化仍需重启（socket 已绑定）。",
+      "fullPath": "/api/reload",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 810,
+      "method": "POST",
+      "path": "/reload",
+      "params": [],
+      "source": "router.post('/reload', (req, res) => {",
+      "comment": "注意：gateway.host/port/listen 相关字段变化仍需重启（socket 已绑定）。",
+      "fullPath": "/api/reload",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 386,
       "method": "GET",
       "path": "/routes",
       "params": [],
@@ -409,7 +1083,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 446,
+      "line": 386,
+      "method": "GET",
+      "path": "/routes",
+      "params": [],
+      "source": "router.get('/routes', (req, res) => {",
+      "comment": "---- routes（模型 -> provider 优先级列表） ----",
+      "fullPath": "/api/routes",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 386,
+      "method": "GET",
+      "path": "/routes",
+      "params": [],
+      "source": "router.get('/routes', (req, res) => {",
+      "comment": "---- routes（模型 -> provider 优先级列表） ----",
+      "fullPath": "/api/routes",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 464,
       "method": "DELETE",
       "path": "/routes/:model",
       "params": [
@@ -422,7 +1118,59 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 372,
+      "line": 464,
+      "method": "DELETE",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.delete('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 464,
+      "method": "DELETE",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.delete('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 390,
+      "method": "PUT",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.put('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 390,
+      "method": "PUT",
+      "path": "/routes/:model",
+      "params": [
+        "model"
+      ],
+      "source": "router.put('/routes/:model', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routes/:model",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 390,
       "method": "PUT",
       "path": "/routes/:model",
       "params": [
@@ -446,7 +1194,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 590,
+      "line": 630,
       "method": "GET",
       "path": "/routing/settings",
       "params": [],
@@ -457,7 +1205,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 598,
+      "line": 630,
+      "method": "GET",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.get('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 630,
+      "method": "GET",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.get('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 638,
       "method": "PUT",
       "path": "/routing/settings",
       "params": [],
@@ -468,7 +1238,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 317,
+      "line": 638,
+      "method": "PUT",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.put('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 638,
+      "method": "PUT",
+      "path": "/routing/settings",
+      "params": [],
+      "source": "router.put('/routing/settings', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/routing/settings",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 327,
       "method": "GET",
       "path": "/spend",
       "params": [],
@@ -479,7 +1271,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 501,
+      "line": 327,
+      "method": "GET",
+      "path": "/spend",
+      "params": [],
+      "source": "router.get('/spend', (req, res) => {",
+      "comment": "这不是持久化账单：网关重启或条目滚出日志环后，历史请求不再可见。",
+      "fullPath": "/api/spend",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 327,
+      "method": "GET",
+      "path": "/spend",
+      "params": [],
+      "source": "router.get('/spend', (req, res) => {",
+      "comment": "这不是持久化账单：网关重启或条目滚出日志环后，历史请求不再可见。",
+      "fullPath": "/api/spend",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 537,
       "method": "POST",
       "path": "/test",
       "params": [],
@@ -490,7 +1304,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 687,
+      "line": 537,
+      "method": "POST",
+      "path": "/test",
+      "params": [],
+      "source": "router.post('/test', guard(async (req, res) => {",
+      "comment": "---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----",
+      "fullPath": "/api/test",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 537,
+      "method": "POST",
+      "path": "/test",
+      "params": [],
+      "source": "router.post('/test', guard(async (req, res) => {",
+      "comment": "---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----",
+      "fullPath": "/api/test",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 727,
       "method": "GET",
       "path": "/transfer/export",
       "params": [],
@@ -501,7 +1337,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 699,
+      "line": 727,
+      "method": "GET",
+      "path": "/transfer/export",
+      "params": [],
+      "source": "router.get('/transfer/export', (req, res) => {",
+      "comment": "?ids=a,b 只导出指定 provider；不带 ids 导出全部。",
+      "fullPath": "/api/transfer/export",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 727,
+      "method": "GET",
+      "path": "/transfer/export",
+      "params": [],
+      "source": "router.get('/transfer/export', (req, res) => {",
+      "comment": "?ids=a,b 只导出指定 provider；不带 ids 导出全部。",
+      "fullPath": "/api/transfer/export",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 739,
       "method": "POST",
       "path": "/transfer/import",
       "params": [],
@@ -512,7 +1370,29 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 495,
+      "line": 739,
+      "method": "POST",
+      "path": "/transfer/import",
+      "params": [],
+      "source": "router.post('/transfer/import', (req, res) => {",
+      "comment": "让用户先看导入结果再决定。",
+      "fullPath": "/api/transfer/import",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 739,
+      "method": "POST",
+      "path": "/transfer/import",
+      "params": [],
+      "source": "router.post('/transfer/import', (req, res) => {",
+      "comment": "让用户先看导入结果再决定。",
+      "fullPath": "/api/transfer/import",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 531,
       "method": "DELETE",
       "path": "/usage",
       "params": [],
@@ -523,7 +1403,51 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 485,
+      "line": 531,
+      "method": "DELETE",
+      "path": "/usage",
+      "params": [],
+      "source": "router.delete('/usage', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 531,
+      "method": "DELETE",
+      "path": "/usage",
+      "params": [],
+      "source": "router.delete('/usage', (req, res) => {",
+      "comment": "",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 521,
+      "method": "GET",
+      "path": "/usage",
+      "params": [],
+      "source": "router.get('/usage', (req, res) => {",
+      "comment": "供面板在\"活跃用量/全部累计\"之间切换；不传返回全量。",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 521,
+      "method": "GET",
+      "path": "/usage",
+      "params": [],
+      "source": "router.get('/usage', (req, res) => {",
+      "comment": "供面板在\"活跃用量/全部累计\"之间切换；不传返回全量。",
+      "fullPath": "/api/usage",
+      "group": "api"
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 521,
       "method": "GET",
       "path": "/usage",
       "params": [],
@@ -534,7 +1458,7 @@
     },
     {
       "file": "server/src/app.js",
-      "line": 185,
+      "line": 205,
       "method": "GET",
       "path": "/",
       "params": [],
@@ -545,7 +1469,51 @@
     },
     {
       "file": "server/src/app.js",
-      "line": 166,
+      "line": 205,
+      "method": "GET",
+      "path": "/",
+      "params": [],
+      "source": "app.get('/', (req, res) => {",
+      "comment": "",
+      "fullPath": "/",
+      "group": "other"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 205,
+      "method": "GET",
+      "path": "/",
+      "params": [],
+      "source": "app.get('/', (req, res) => {",
+      "comment": "",
+      "fullPath": "/",
+      "group": "other"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 185,
+      "method": "GET",
+      "path": "/api/ping",
+      "params": [],
+      "source": "app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway', boot_id: app.logs.bootId }));",
+      "comment": "boot_id 供观测页检测网关重启(日志 seq 会归零重计),同样不暴露敏感信息。",
+      "fullPath": "/api/ping",
+      "group": "other"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 185,
+      "method": "GET",
+      "path": "/api/ping",
+      "params": [],
+      "source": "app.get('/api/ping', (req, res) => res.json({ ok: true, name: 'local-llm-gateway', boot_id: app.logs.bootId }));",
+      "comment": "boot_id 供观测页检测网关重启(日志 seq 会归零重计),同样不暴露敏感信息。",
+      "fullPath": "/api/ping",
+      "group": "other"
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 185,
       "method": "GET",
       "path": "/api/ping",
       "params": [],
@@ -629,7 +1597,7 @@
     },
     {
       "file": "scripts/docs-index.mjs",
-      "line": 54,
+      "line": 55,
       "name": "groupAndFull",
       "kind": "function",
       "params": "r",
@@ -637,7 +1605,7 @@
     },
     {
       "file": "scripts/docs-index.mjs",
-      "line": 67,
+      "line": 68,
       "name": "moduleOf",
       "kind": "function",
       "params": "rel",
@@ -653,7 +1621,7 @@
     },
     {
       "file": "scripts/docs-index/file-purposes.mjs",
-      "line": 88,
+      "line": 90,
       "name": "MODULE_PURPOSE",
       "kind": "const",
       "params": "",
@@ -778,6 +1746,102 @@
       "kind": "function",
       "params": "rel",
       "exported": true
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 10,
+      "name": "resolveAdminKey",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 36,
+      "name": "readJsonl",
+      "kind": "function",
+      "params": "file",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 56,
+      "name": "pct",
+      "kind": "function",
+      "params": "arr, p",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 144,
+      "name": "fmt",
+      "kind": "function",
+      "params": "n",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 175,
+      "name": "esc",
+      "kind": "function",
+      "params": "s",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 177,
+      "name": "barChart",
+      "kind": "function",
+      "params": "data, { w = 860, h = 190, color = '#3b82f6', labelFmt = (d",
+      "exported": false
+    },
+    {
+      "file": "scripts/gateway-report.mjs",
+      "line": 190,
+      "name": "hbar",
+      "kind": "function",
+      "params": "data, { w = 860, rowH = 26, color = '#6366f1' } = {}",
+      "exported": false
+    },
+    {
+      "file": "scripts/price-recalc.mjs",
+      "line": 77,
+      "name": "fmtM",
+      "kind": "function",
+      "params": "n",
+      "exported": false
+    },
+    {
+      "file": "scripts/price-recalc.mjs",
+      "line": 78,
+      "name": "money",
+      "kind": "function",
+      "params": "n",
+      "exported": false
+    },
+    {
+      "file": "scripts/price-recalc.mjs",
+      "line": 133,
+      "name": "esc",
+      "kind": "function",
+      "params": "s",
+      "exported": false
+    },
+    {
+      "file": "scripts/quota-calc.mjs",
+      "line": 8,
+      "name": "estimateTokens",
+      "kind": "function",
+      "params": "text",
+      "exported": false
+    },
+    {
+      "file": "scripts/quota-calc.mjs",
+      "line": 46,
+      "name": "costPerAnswer",
+      "kind": "function",
+      "params": "model, tokOut, inRatio = 1.5, cacheHitRate = 0.5",
+      "exported": false
     },
     {
       "file": "server/src/adapters/normalize.js",
@@ -1277,7 +2341,23 @@
     },
     {
       "file": "server/src/app.js",
-      "line": 20,
+      "line": 22,
+      "name": "createApp",
+      "kind": "function",
+      "params": "cfgOverride, { configPath = CONFIG_PATH, ledgerPath, cata...",
+      "exported": true
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 22,
+      "name": "createApp",
+      "kind": "function",
+      "params": "cfgOverride, { configPath = CONFIG_PATH, ledgerPath, cata...",
+      "exported": true
+    },
+    {
+      "file": "server/src/app.js",
+      "line": 22,
       "name": "createApp",
       "kind": "function",
       "params": "cfgOverride, { configPath = CONFIG_PATH, ledgerPath, cata...",
@@ -1309,7 +2389,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 48,
+      "line": 56,
       "name": "PROVIDER_TYPES",
       "kind": "const",
       "params": "",
@@ -1317,7 +2397,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 53,
+      "line": 61,
       "name": "DEFAULT_LOCAL_API_KEY",
       "kind": "const",
       "params": "",
@@ -1325,7 +2405,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 54,
+      "line": 62,
       "name": "DEFAULT_ADMIN_API_KEY",
       "kind": "const",
       "params": "",
@@ -1333,7 +2413,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 56,
+      "line": 64,
       "name": "isRecord",
       "kind": "function",
       "params": "value",
@@ -1341,7 +2421,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 60,
+      "line": 68,
       "name": "validHttpUrl",
       "kind": "function",
       "params": "value",
@@ -1349,7 +2429,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 73,
+      "line": 81,
       "name": "validateProviderConfig",
       "kind": "function",
       "params": "provider, { partial = false } = {}",
@@ -1357,7 +2437,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 139,
+      "line": 147,
       "name": "validateGateway",
       "kind": "function",
       "params": "gateway",
@@ -1365,7 +2445,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 215,
+      "line": 230,
       "name": "validateRoutes",
       "kind": "function",
       "params": "routes, providerIds",
@@ -1373,7 +2453,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 252,
+      "line": 267,
       "name": "loadConfig",
       "kind": "function",
       "params": "configPath = CONFIG_PATH",
@@ -1381,7 +2461,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 295,
+      "line": 310,
       "name": "saveConfig",
       "kind": "function",
       "params": "cfg, configPath = CONFIG_PATH",
@@ -1389,7 +2469,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 306,
+      "line": 321,
       "name": "mergeConfigInPlace",
       "kind": "function",
       "params": "cfg, fresh",
@@ -1397,7 +2477,247 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 328,
+      "line": 343,
+      "name": "maskKey",
+      "kind": "function",
+      "params": "key",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 6,
+      "name": "ROOT",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 7,
+      "name": "CONFIG_DIR",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 8,
+      "name": "CONFIG_PATH",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 56,
+      "name": "PROVIDER_TYPES",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 61,
+      "name": "DEFAULT_LOCAL_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 62,
+      "name": "DEFAULT_ADMIN_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 64,
+      "name": "isRecord",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 68,
+      "name": "validHttpUrl",
+      "kind": "function",
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 81,
+      "name": "validateProviderConfig",
+      "kind": "function",
+      "params": "provider, { partial = false } = {}",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 147,
+      "name": "validateGateway",
+      "kind": "function",
+      "params": "gateway",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 230,
+      "name": "validateRoutes",
+      "kind": "function",
+      "params": "routes, providerIds",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 267,
+      "name": "loadConfig",
+      "kind": "function",
+      "params": "configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 310,
+      "name": "saveConfig",
+      "kind": "function",
+      "params": "cfg, configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 321,
+      "name": "mergeConfigInPlace",
+      "kind": "function",
+      "params": "cfg, fresh",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 343,
+      "name": "maskKey",
+      "kind": "function",
+      "params": "key",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 6,
+      "name": "ROOT",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 7,
+      "name": "CONFIG_DIR",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 8,
+      "name": "CONFIG_PATH",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 56,
+      "name": "PROVIDER_TYPES",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 61,
+      "name": "DEFAULT_LOCAL_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 62,
+      "name": "DEFAULT_ADMIN_API_KEY",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 64,
+      "name": "isRecord",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 68,
+      "name": "validHttpUrl",
+      "kind": "function",
+      "params": "value",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 81,
+      "name": "validateProviderConfig",
+      "kind": "function",
+      "params": "provider, { partial = false } = {}",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 147,
+      "name": "validateGateway",
+      "kind": "function",
+      "params": "gateway",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 230,
+      "name": "validateRoutes",
+      "kind": "function",
+      "params": "routes, providerIds",
+      "exported": false
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 267,
+      "name": "loadConfig",
+      "kind": "function",
+      "params": "configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 310,
+      "name": "saveConfig",
+      "kind": "function",
+      "params": "cfg, configPath = CONFIG_PATH",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 321,
+      "name": "mergeConfigInPlace",
+      "kind": "function",
+      "params": "cfg, fresh",
+      "exported": true
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "line": 343,
       "name": "maskKey",
       "kind": "function",
       "params": "key",
@@ -1452,6 +2772,62 @@
       "exported": true
     },
     {
+      "file": "server/src/core/fingerprint.js",
+      "line": 26,
+      "name": "DEFAULT_RUNS_DIR",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 27,
+      "name": "DEFAULT_INDEX_PATH",
+      "kind": "const",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 43,
+      "name": "resolveFpdEntry",
+      "kind": "function",
+      "params": "",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 51,
+      "name": "clampInt",
+      "kind": "function",
+      "params": "value, min, max, fallback",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 59,
+      "name": "summarizeReport",
+      "kind": "function",
+      "params": "report",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 94,
+      "name": "loadIndex",
+      "kind": "function",
+      "params": "indexPath",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "line": 104,
+      "name": "saveIndex",
+      "kind": "function",
+      "params": "runs, indexPath",
+      "exported": false
+    },
+    {
       "file": "server/src/core/handler.js",
       "line": 45,
       "name": "handleCanonicalRequest",
@@ -1461,7 +2837,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 382,
+      "line": 399,
       "name": "usageLogFields",
       "kind": "function",
       "params": "usage",
@@ -1469,7 +2845,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 394,
+      "line": 411,
       "name": "finishReasonLogFields",
       "kind": "function",
       "params": "finishReason",
@@ -1477,7 +2853,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 403,
+      "line": 420,
       "name": "encodeClientResponse",
       "kind": "function",
       "params": "clientKind, c",
@@ -1485,7 +2861,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 412,
+      "line": 429,
       "name": "mapStatusForClient",
       "kind": "function",
       "params": "upstreamStatus, errorInfo",
@@ -1493,7 +2869,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 611,
+      "line": 628,
       "name": "detectStreamError",
       "kind": "function",
       "params": "delta, providerType",
@@ -1501,7 +2877,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 624,
+      "line": 641,
       "name": "finalizeStream",
       "kind": "function",
       "params": "res, clientKind, ctx, encode, { finishSent, doneSent, rea...",
@@ -1509,7 +2885,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 649,
+      "line": 666,
       "name": "writeEncoded",
       "kind": "function",
       "params": "res, encoded",
@@ -1517,7 +2893,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 668,
+      "line": 685,
       "name": "writeChatUsageTail",
       "kind": "function",
       "params": "res, ctx",
@@ -1525,7 +2901,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 692,
+      "line": 709,
       "name": "readJsonWithIdleTimeout",
       "kind": "function",
       "params": "upstreamRes, idleMs, onIdle",
@@ -1533,7 +2909,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 724,
+      "line": 741,
       "name": "aggregateStreamToCanonical",
       "kind": "function",
       "params": "{ providerType, upstreamRes, clientGone, idleMs, upstream...",
@@ -1541,7 +2917,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 820,
+      "line": 837,
       "name": "writeSyntheticStream",
       "kind": "function",
       "params": "{ clientKind, model, canonicalResponse: c, res }",
@@ -1549,7 +2925,7 @@
     },
     {
       "file": "server/src/core/handler.js",
-      "line": 864,
+      "line": 881,
       "name": "usageToUpstreamShape",
       "kind": "function",
       "params": "u",
@@ -1557,7 +2933,7 @@
     },
     {
       "file": "server/src/core/health.js",
-      "line": 14,
+      "line": 17,
       "name": "blankEntry",
       "kind": "function",
       "params": "providerId, model",
@@ -1565,7 +2941,15 @@
     },
     {
       "file": "server/src/core/health.js",
-      "line": 36,
+      "line": 39,
+      "name": "blankProviderEntry",
+      "kind": "function",
+      "params": "providerId",
+      "exported": false
+    },
+    {
+      "file": "server/src/core/health.js",
+      "line": 50,
       "name": "HealthStore",
       "kind": "class",
       "params": "",
@@ -1821,7 +3205,7 @@
     },
     {
       "file": "server/src/core/modelCatalog.js",
-      "line": 197,
+      "line": 209,
       "name": "mapWithConcurrency",
       "kind": "function",
       "params": "items, concurrency, worker",
@@ -1829,7 +3213,7 @@
     },
     {
       "file": "server/src/core/modelCatalog.js",
-      "line": 211,
+      "line": 223,
       "name": "scanProviders",
       "kind": "function",
       "params": "providers, { fetcher = fetchProviderModels, concurrency =...",
@@ -1837,7 +3221,7 @@
     },
     {
       "file": "server/src/core/modelCatalog.js",
-      "line": 230,
+      "line": 242,
       "name": "catalogView",
       "kind": "function",
       "params": "entries",
@@ -1845,7 +3229,7 @@
     },
     {
       "file": "server/src/core/modelCatalog.js",
-      "line": 247,
+      "line": 259,
       "name": "sidecarStatus",
       "kind": "function",
       "params": "providers",
@@ -1973,7 +3357,15 @@
     },
     {
       "file": "server/src/core/router.js",
-      "line": 231,
+      "line": 237,
+      "name": "configuredRouteCount",
+      "kind": "function",
+      "params": "cfg, model",
+      "exported": true
+    },
+    {
+      "file": "server/src/core/router.js",
+      "line": 242,
       "name": "previewRoute",
       "kind": "function",
       "params": "cfg, health, model, now",
@@ -1981,7 +3373,7 @@
     },
     {
       "file": "server/src/core/router.js",
-      "line": 277,
+      "line": 288,
       "name": "routePreview",
       "kind": "const",
       "params": "",
@@ -1989,7 +3381,7 @@
     },
     {
       "file": "server/src/core/router.js",
-      "line": 278,
+      "line": 289,
       "name": "previewCandidates",
       "kind": "const",
       "params": "",
@@ -1997,7 +3389,7 @@
     },
     {
       "file": "server/src/core/router.js",
-      "line": 280,
+      "line": 291,
       "name": "upstreamRequestPath",
       "kind": "function",
       "params": "provider",
@@ -2141,7 +3533,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 793,
+      "line": 833,
       "name": "maskProvider",
       "kind": "function",
       "params": "p",
@@ -2149,7 +3541,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 834,
+      "line": 877,
       "name": "validateGatewayPatch",
       "kind": "function",
       "params": "patch",
@@ -2157,7 +3549,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 878,
+      "line": 921,
       "name": "hostOfUrl",
       "kind": "function",
       "params": "value",
@@ -2165,7 +3557,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 882,
+      "line": 925,
       "name": "bypassHosts",
       "kind": "function",
       "params": "cfg",
@@ -2173,7 +3565,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 897,
+      "line": 940,
       "name": "buildDiagnostics",
       "kind": "function",
       "params": "app",
@@ -2181,7 +3573,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 955,
+      "line": 1000,
       "name": "redactedConfig",
       "kind": "function",
       "params": "cfg",
@@ -2189,7 +3581,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 997,
+      "line": 1043,
       "name": "maskProviderHeaders",
       "kind": "function",
       "params": "headers",
@@ -2197,7 +3589,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 1002,
+      "line": 1048,
       "name": "restoreMaskedHeaders",
       "kind": "function",
       "params": "incoming, existing = {}",
@@ -2205,7 +3597,167 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 1016,
+      "line": 1062,
+      "name": "apiKeyFingerprint",
+      "kind": "function",
+      "params": "key",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 31,
+      "name": "createAdminRouter",
+      "kind": "function",
+      "params": "app",
+      "exported": true
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 833,
+      "name": "maskProvider",
+      "kind": "function",
+      "params": "p",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 877,
+      "name": "validateGatewayPatch",
+      "kind": "function",
+      "params": "patch",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 921,
+      "name": "hostOfUrl",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 925,
+      "name": "bypassHosts",
+      "kind": "function",
+      "params": "cfg",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 940,
+      "name": "buildDiagnostics",
+      "kind": "function",
+      "params": "app",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1000,
+      "name": "redactedConfig",
+      "kind": "function",
+      "params": "cfg",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1043,
+      "name": "maskProviderHeaders",
+      "kind": "function",
+      "params": "headers",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1048,
+      "name": "restoreMaskedHeaders",
+      "kind": "function",
+      "params": "incoming, existing = {}",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1062,
+      "name": "apiKeyFingerprint",
+      "kind": "function",
+      "params": "key",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 31,
+      "name": "createAdminRouter",
+      "kind": "function",
+      "params": "app",
+      "exported": true
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 833,
+      "name": "maskProvider",
+      "kind": "function",
+      "params": "p",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 877,
+      "name": "validateGatewayPatch",
+      "kind": "function",
+      "params": "patch",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 921,
+      "name": "hostOfUrl",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 925,
+      "name": "bypassHosts",
+      "kind": "function",
+      "params": "cfg",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 940,
+      "name": "buildDiagnostics",
+      "kind": "function",
+      "params": "app",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1000,
+      "name": "redactedConfig",
+      "kind": "function",
+      "params": "cfg",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1043,
+      "name": "maskProviderHeaders",
+      "kind": "function",
+      "params": "headers",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1048,
+      "name": "restoreMaskedHeaders",
+      "kind": "function",
+      "params": "incoming, existing = {}",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "line": 1062,
       "name": "apiKeyFingerprint",
       "kind": "function",
       "params": "key",
@@ -2215,6 +3767,38 @@
       "file": "server/src/routes/catalog.js",
       "line": 8,
       "name": "createCatalogRouter",
+      "kind": "function",
+      "params": "app",
+      "exported": true
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 9,
+      "name": "createTargetResolver",
+      "kind": "function",
+      "params": "app",
+      "exported": true
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 33,
+      "name": "routeEntries",
+      "kind": "function",
+      "params": "app, model",
+      "exported": false
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 42,
+      "name": "describeTargets",
+      "kind": "function",
+      "params": "app, model",
+      "exported": true
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "line": 59,
+      "name": "createFingerprintRouter",
       "kind": "function",
       "params": "app",
       "exported": true
@@ -2660,6 +4244,62 @@
       "exported": false
     },
     {
+      "file": "tests/fingerprint.test.js",
+      "line": 17,
+      "name": "tempDir",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 21,
+      "name": "getFreePort",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 34,
+      "name": "writeFakeCli",
+      "kind": "function",
+      "params": "dir, { report, exitCode = 0, stderr = '', hangMs = 0, nam...",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 41,
+      "name": "argOf",
+      "kind": "function",
+      "params": "name",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 87,
+      "name": "baseCfg",
+      "kind": "function",
+      "params": "port",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 116,
+      "name": "withServer",
+      "kind": "function",
+      "params": "t, { fingerprintEntry } = {}",
+      "exported": false
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "line": 137,
+      "name": "adminJson",
+      "kind": "function",
+      "params": "base, pathname, options = {}",
+      "exported": false
+    },
+    {
       "file": "tests/fleet-health.test.js",
       "line": 10,
       "name": "tempDir",
@@ -2805,10 +4445,10 @@
     },
     {
       "file": "tests/mgw-proxy-security.test.js",
-      "line": 36,
+      "line": 39,
       "name": "waitForSidecar",
       "kind": "function",
-      "params": "port",
+      "params": "port, child",
       "exported": false
     },
     {
@@ -2889,6 +4529,46 @@
       "name": "requestChat",
       "kind": "function",
       "params": "url, model",
+      "exported": false
+    },
+    {
+      "file": "tests/provider-breaker.test.js",
+      "line": 11,
+      "name": "tempFile",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/provider-breaker.test.js",
+      "line": 16,
+      "name": "cfgTwoProviders",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/provider-delete.test.js",
+      "line": 8,
+      "name": "tempDir",
+      "kind": "function",
+      "params": "",
+      "exported": false
+    },
+    {
+      "file": "tests/provider-delete.test.js",
+      "line": 10,
+      "name": "withApp",
+      "kind": "function",
+      "params": "cfg, run",
+      "exported": false
+    },
+    {
+      "file": "tests/provider-delete.test.js",
+      "line": 30,
+      "name": "twoProviderConfig",
+      "kind": "function",
+      "params": "",
       "exported": false
     },
     {
@@ -2981,7 +4661,7 @@
     },
     {
       "file": "ui/src/App.jsx",
-      "line": 27,
+      "line": 33,
       "name": "pageFromHash",
       "kind": "function",
       "params": "",
@@ -3052,11 +4732,27 @@
       "exported": false
     },
     {
+      "file": "ui/src/components/observe/DailyUsageCard.jsx",
+      "line": 83,
+      "name": "UsageTrend",
+      "kind": "function",
+      "params": "{ days }",
+      "exported": false
+    },
+    {
       "file": "ui/src/components/observe/TokenUsageCard.jsx",
       "line": 7,
       "name": "UsageWindowSwitch",
       "kind": "function",
       "params": "{ windowDays, onChange }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/components/overview/QuickConnect.jsx",
+      "line": 82,
+      "name": "maskKey",
+      "kind": "function",
+      "params": "key",
       "exported": false
     },
     {
@@ -3114,6 +4810,30 @@
       "kind": "function",
       "params": "model",
       "exported": true
+    },
+    {
+      "file": "ui/src/pages/FingerprintPage.jsx",
+      "line": 26,
+      "name": "pct",
+      "kind": "function",
+      "params": "value",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/FingerprintPage.jsx",
+      "line": 30,
+      "name": "timeLabel",
+      "kind": "function",
+      "params": "iso",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/FingerprintPage.jsx",
+      "line": 38,
+      "name": "confidenceLabel",
+      "kind": "function",
+      "params": "summary",
+      "exported": false
     },
     {
       "file": "ui/src/pages/ObservePage.jsx",
@@ -3198,6 +4918,14 @@
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
       "line": 17,
+      "name": "formatRemaining",
+      "kind": "function",
+      "params": "ms",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/ProvidersPage.jsx",
+      "line": 28,
       "name": "isHttpUrl",
       "kind": "function",
       "params": "s",
@@ -3205,7 +4933,7 @@
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 33,
+      "line": 44,
       "name": "formatBalance",
       "kind": "function",
       "params": "data",
@@ -3213,7 +4941,7 @@
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 45,
+      "line": 56,
       "name": "BalanceDetail",
       "kind": "function",
       "params": "{ state }",
@@ -3221,7 +4949,7 @@
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 938,
+      "line": 976,
       "name": "hostnameOf",
       "kind": "function",
       "params": "url",
@@ -3237,7 +4965,7 @@
     },
     {
       "file": "ui/src/pages/SettingsPage.jsx",
-      "line": 169,
+      "line": 173,
       "name": "FieldRow",
       "kind": "function",
       "params": "{ meta, value, error, onChange }",
@@ -3245,7 +4973,39 @@
     },
     {
       "file": "ui/src/pages/SettingsPage.jsx",
-      "line": 193,
+      "line": 197,
+      "name": "validateField",
+      "kind": "function",
+      "params": "meta, value",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "line": 173,
+      "name": "FieldRow",
+      "kind": "function",
+      "params": "{ meta, value, error, onChange }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "line": 197,
+      "name": "validateField",
+      "kind": "function",
+      "params": "meta, value",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "line": 173,
+      "name": "FieldRow",
+      "kind": "function",
+      "params": "{ meta, value, error, onChange }",
+      "exported": false
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "line": 197,
       "name": "validateField",
       "kind": "function",
       "params": "meta, value",
@@ -3381,7 +5141,7 @@
     },
     {
       "file": "ui/src/providerGroups.js",
-      "line": 131,
+      "line": 136,
       "name": "missingTypes",
       "kind": "function",
       "params": "group",
@@ -3591,6 +5351,25 @@
       ]
     },
     {
+      "file": "scripts/gateway-report.mjs",
+      "imports": [
+        "node:fs",
+        "node:path"
+      ]
+    },
+    {
+      "file": "scripts/price-recalc.mjs",
+      "imports": [
+        "node:fs"
+      ]
+    },
+    {
+      "file": "scripts/quota-calc.mjs",
+      "imports": [
+        "node:fs"
+      ]
+    },
+    {
       "file": "server/src/adapters/normalize.js",
       "imports": []
     },
@@ -3614,9 +5393,69 @@
         "./routes/v1.js",
         "./routes/admin.js",
         "./routes/catalog.js",
+        "./routes/fingerprint.js",
+        "./core/fingerprint.js",
         "./core/modelCatalog.js",
         "./core/modelCatalogScheduler.js",
         "./middleware/auth.js"
+      ]
+    },
+    {
+      "file": "server/src/app.js",
+      "imports": [
+        "express",
+        "node:path",
+        "node:fs",
+        "node:net",
+        "./config/loader.js",
+        "./core/health.js",
+        "./core/logger.js",
+        "./core/usageLedger.js",
+        "./routes/v1.js",
+        "./routes/admin.js",
+        "./routes/catalog.js",
+        "./routes/fingerprint.js",
+        "./core/fingerprint.js",
+        "./core/modelCatalog.js",
+        "./core/modelCatalogScheduler.js",
+        "./middleware/auth.js"
+      ]
+    },
+    {
+      "file": "server/src/app.js",
+      "imports": [
+        "express",
+        "node:path",
+        "node:fs",
+        "node:net",
+        "./config/loader.js",
+        "./core/health.js",
+        "./core/logger.js",
+        "./core/usageLedger.js",
+        "./routes/v1.js",
+        "./routes/admin.js",
+        "./routes/catalog.js",
+        "./routes/fingerprint.js",
+        "./core/fingerprint.js",
+        "./core/modelCatalog.js",
+        "./core/modelCatalogScheduler.js",
+        "./middleware/auth.js"
+      ]
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:url"
+      ]
+    },
+    {
+      "file": "server/src/config/loader.js",
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:url"
       ]
     },
     {
@@ -3634,6 +5473,17 @@
     {
       "file": "server/src/core/concurrency.js",
       "imports": []
+    },
+    {
+      "file": "server/src/core/fingerprint.js",
+      "imports": [
+        "node:child_process",
+        "node:module",
+        "node:crypto",
+        "node:fs",
+        "node:path",
+        "../config/loader.js"
+      ]
     },
     {
       "file": "server/src/core/handler.js",
@@ -3739,12 +5589,43 @@
       ]
     },
     {
+      "file": "server/src/routes/admin.js",
+      "imports": [
+        "node:crypto",
+        "express",
+        "../core/handler.js",
+        "../upstreams/request.js",
+        "../upstreams/balance.js",
+        "./transfer.js",
+        "../core/healthReport.js"
+      ]
+    },
+    {
+      "file": "server/src/routes/admin.js",
+      "imports": [
+        "node:crypto",
+        "express",
+        "../core/handler.js",
+        "../upstreams/request.js",
+        "../upstreams/balance.js",
+        "./transfer.js",
+        "../core/healthReport.js"
+      ]
+    },
+    {
       "file": "server/src/routes/catalog.js",
       "imports": [
         "express",
         "../core/modelCatalog.js",
         "../core/router.js",
         "../core/healthReport.js"
+      ]
+    },
+    {
+      "file": "server/src/routes/fingerprint.js",
+      "imports": [
+        "express",
+        "../core/fingerprint.js"
       ]
     },
     {
@@ -3871,6 +5752,22 @@
       "file": "tests/fake-upstream.js",
       "imports": [
         "express"
+      ]
+    },
+    {
+      "file": "tests/fingerprint.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:net",
+        "node:path",
+        "../server/src/app.js",
+        "../server/src/core/fingerprint.js",
+        "../server/src/config/loader.js",
+        "./fake-upstream.js",
+        "node:fs"
       ]
     },
     {
@@ -4029,6 +5926,29 @@
       ]
     },
     {
+      "file": "tests/provider-breaker.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/core/health.js",
+        "../server/src/core/router.js"
+      ]
+    },
+    {
+      "file": "tests/provider-delete.test.js",
+      "imports": [
+        "node:test",
+        "node:assert/strict",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "../server/src/app.js"
+      ]
+    },
+    {
       "file": "tests/providerGroups.test.js",
       "imports": [
         "node:test",
@@ -4150,6 +6070,7 @@
         "./pages/ObservePage.jsx",
         "./pages/TestConsolePage.jsx",
         "./pages/FreeRadarPage.jsx",
+        "./pages/FingerprintPage.jsx",
         "./pages/OverviewPage.jsx",
         "./pages/SettingsPage.jsx",
         "./components/CopyButton.jsx",
@@ -4248,6 +6169,7 @@
     {
       "file": "ui/src/components/overview/QuickConnect.jsx",
       "imports": [
+        "react",
         "../CopyButton.jsx"
       ]
     },
@@ -4301,6 +6223,13 @@
     {
       "file": "ui/src/nav.js",
       "imports": []
+    },
+    {
+      "file": "ui/src/pages/FingerprintPage.jsx",
+      "imports": [
+        "react",
+        "../api.js"
+      ]
     },
     {
       "file": "ui/src/pages/FreeRadarPage.jsx",
@@ -4365,6 +6294,22 @@
         "../components/routes/ScanPanel.jsx",
         "../components/routes/ModelCard.jsx",
         "../components/routes/CreateModelDialog.jsx"
+      ]
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "imports": [
+        "react",
+        "../api.js",
+        "../toast.jsx"
+      ]
+    },
+    {
+      "file": "ui/src/pages/SettingsPage.jsx",
+      "imports": [
+        "react",
+        "../api.js",
+        "../toast.jsx"
       ]
     },
     {

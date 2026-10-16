@@ -119,4 +119,11 @@ export const api = {
   // 成本护栏状态：已花/限额/是否超限，与请求侧 402 判定同源（都是 summarizeBudget）
   budget: () => request('/api/budget'),
   clearUsage: () => request('/api/usage', { method: 'DELETE' }),
+
+  // 模型指纹检测：入队后立刻返回，检测在服务端子进程里跑，前端轮询 fingerprint() 看进度。
+  fingerprint: () => request('/api/fingerprint', { timeoutMs: 15000 }),
+  fingerprintTargets: (model) => request(`/api/fingerprint/targets?model=${encodeURIComponent(model)}`),
+  runFingerprint: (payload) => request('/api/fingerprint/run', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 30000 }),
+  cancelFingerprint: (id) => request(`/api/fingerprint/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  clearFingerprints: () => request('/api/fingerprint/runs', { method: 'DELETE' }),
 };

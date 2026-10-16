@@ -99,8 +99,49 @@ export function createV1Router(app) {
     await handleCanonicalRequest({ app, clientKind: 'messages', canonical, req, res });
   }));
 
+  // ---- 定点入口：把请求强制发给某个 provider，不走优先级/健康度/故障转移 ----
+  //
+  // 存在的理由是"验证"而不是"调用"：中转站声称提供某模型、实际可能接的是
+  // 另一个，而普通请求按优先级打到哪条上游并不确定，检测结果因此掺了噪音。
+  // 这三条路由让检测能钉住单个 provider，回答"这条上游到底给的是什么"。
+  //
+  // 路径形状刻意与常规端点同构（/pin/<providerId>/chat/completions 等），
+  // 因为指纹检测 CLI 会把 base URL 的路径保留下来再追加端点：把 base URL
+  // 设成 http://127.0.0.1:<port>/v1/pin/<providerId>，它就会落到这里。
+  //
+  // 仍然走 localAuth（/v1 统一鉴权），且 provider 必须真的在该模型的路由里，
+  // 否则发出去的上游模型名可能与实际配置不符，检测结论会误导人。
+  function pinHandler(clientKind, { messages = false } = {}) {
+    return guard(async (req, res) => {
+      const invalid = validateRequestEnvelope(req.body, { messages });
+      if (invalid) return rejectInvalidEnvelope(res, invalid);
+      const providerId = String(req.params.providerId || '');
+      const model = req.body.model;
+      const provider = app.cfg.providers.find((p) => p.id === providerId);
+      if (!provider) {
+        return res.status(404).json({ error: { type: 'unknown_provider', message: `未知 provider：${providerId}` } });
+      }
+      if (provider.enabled === false) {
+        return res.status(409).json({ error: { type: 'provider_disabled', message: `provider "${providerId}" 已禁用` } });
+      }
+      const route = Object.hasOwn(app.cfg.routes, model) ? app.cfg.routes[model] : null;
+      if (!Array.isArray(route) || !route.some((entry) => entry?.provider_id === providerId)) {
+        return res.status(400).json({
+          error: { type: 'invalid_provider', message: `provider "${providerId}" 不属于模型 "${model}" 的路由` },
+        });
+      }
+      const toCanonical = { chat: chatRequestToCanonical, responses: responsesRequestToCanonical, messages: messagesRequestToCanonical }[clientKind];
+      const canonical = toCanonical(req.body);
+      await handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId });
+    });
+  }
+
+  router.post('/pin/:providerId/chat/completions', pinHandler('chat', { messages: true }));
+  router.post('/pin/:providerId/responses', pinHandler('responses'));
+  router.post('/pin/:providerId/messages', pinHandler('messages', { messages: true }));
+
   // 聚合展示所有 routes 里出现过的模型 ID（不代表全部可用，只是已注册）。
-  // 形状是 OpenAI 与 Anthropic 的混合体：OpenAI 客户端读 id/object，
+  // 形状是 [OI] 与 Anthropic 的混合体：[OI] 客户端读 id/object，
   // Anthropic SDK 的 models.list 要求 data[].type === 'model' 和 display_name ——
   // 同一份响应两边都能解析，避免按客户端协议再分叉一个端点。
   router.get('/models', (req, res) => {

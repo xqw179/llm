@@ -50,6 +50,7 @@ const MOUNT = [
   { file: 'server/src/routes/v1.js', prefix: '/v1', group: 'v1' },
   { file: 'server/src/routes/admin.js', prefix: '/api', group: 'api' },
   { file: 'server/src/routes/catalog.js', prefix: '/api', group: 'api' },
+  { file: 'server/src/routes/fingerprint.js', prefix: '/api', group: 'api' },
 ];
 function groupAndFull(r) {
   if (r.file.startsWith('tests/')) { return { fullPath: r.path, group: 'test-mock' }; }
@@ -115,8 +116,11 @@ for (const { file, imports } of importsByFile) {
 }
 
 // ---------- 写 _scan.json ----------
+// root 写成占位符而不是绝对路径：这个文件入库，而绝对路径每台机器都不同
+// （历史上曾提交过 D:\workspace\... 这样的本机路径），只会让每次生成都产生
+// 无意义的 diff。没有任何代码读这个字段，它只是给人看的。
 const scan = {
-  root: ROOT,
+  root: '<repo-root>',
   commit,
   generated_at: generatedAt,
   file_count: codeFiles.length,

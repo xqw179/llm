@@ -23,5 +23,8 @@
   "devDependencies": {
     "@playwright/test": "^1.63.0",
     "openai": "^7.8.0"
+  },
+  "optionalDependencies": {
+    "lmfpd": "^0.0.1791910275841"
   }
 }

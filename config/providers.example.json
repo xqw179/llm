@@ -23,7 +23,8 @@
     "default_max_tokens": 8192,
     "network_mode": "proxy-all",
     "mgw_proxy": "",
-    "proxy_bypass": []
+    "proxy_bypass": [],
+    "fingerprint_enabled": true
   },
   "providers": [
     {

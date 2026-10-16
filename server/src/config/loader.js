@@ -46,6 +46,10 @@ const GATEWAY_DEFAULTS = {
   // 与 provider.network === 'direct' 推导出的主机合并后写入 NO_PROXY。
   // 这里只负责保存和展示，实际生效点在 scripts/start-with-proxy.ps1。
   proxy_bypass: [],
+  // 模型指纹检测（npm 可选依赖 lmfpd）。默认开：它是只读的验证工具，不会改
+  // 路由或配置。检测会真实调用上游让模型写几百个整数，按次计费的上游照常
+  // 扣费，所以留一个总开关；关闭后面板隐藏入口、接口返回 409。
+  fingerprint_enabled: true,
   allowed_hosts: [],
   // 成本护栏：读总账的 UTC 日桶，日/月任一超限即「超预算」。
   // 限额 0 = 不限（默认全 0，装好之后什么都不拦）；enforce=false 只告警不拦截——
@@ -228,6 +232,9 @@ function validateGateway(gateway) {
       if (typeof host !== 'string' || !host.trim()) throw new Error('gateway.proxy_bypass 的条目必须是非空字符串');
       if (/[\/\s@?#]/.test(host)) throw new Error(`gateway.proxy_bypass 的条目必须是主机名（不能带协议、端口或路径）: ${host}`);
     }
+  }
+  if (typeof gateway.fingerprint_enabled !== 'boolean') {
+    throw new Error('gateway.fingerprint_enabled 必须是布尔值');
   }
   if (gateway.allowed_hosts != null) {
     if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {
