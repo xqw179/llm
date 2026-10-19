@@ -598,7 +598,7 @@ export default function ProvidersPage() {
                     </th>
                   </tr>
                 )}
-                <tr>
+                <tr className={p.enabled ? undefined : 'provider-row-disabled'}>
                   <td>
                     <span className="row provider-cell-nowrap">
                       {p.id}

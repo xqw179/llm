@@ -13,7 +13,7 @@ export default function ModelCard({
   onToggle, onRemove, onGoTest,
   onMove, onMoveToTop, onToggleEnabled, onToggleCooldown,
   onEditUpstream, onSaveUpstream, onCancelUpstream,
-  onSaveConcurrency, onSaveCost, onRemoveProvider,
+  onSaveConcurrency, onSaveCost, onSaveWeight, onRemoveProvider,
   onChooseSite, onChooseProviderEntry,
 }) {
   const unusedProviders = providers.filter((p) => !list.some((r) => r.provider_id === p.id));
@@ -66,6 +66,9 @@ export default function ModelCard({
             return (
               <div className={`provider-row${p ? '' : ' provider-row-missing'}`} key={r.provider_id}>
                 <span className="priority">P{r.priority}</span>
+                {Number(r.weight) > 0 && Number(r.weight) !== 1 && (
+                  <span className="route-weight" title="同优先级内的抽样权重（越大越容易被先选）">×{r.weight}</span>
+                )}
                 <span className="route-reorder">
                   <button
                     className="icon-btn route-move-btn"
@@ -133,6 +136,23 @@ export default function ModelCard({
                       onBlur={(e) => {
                         if (String(r.max_concurrency ?? '') !== e.currentTarget.value.trim()) {
                           onSaveConcurrency(model, r.provider_id, e.currentTarget.value);
+                        }
+                      }}
+                    />
+                  </label>
+                  <label className="route-limit" title="同 priority 内的加权抽样权重。只有权重不同才会随机分摊；全相同则固定按 id 顺序">
+                    权重
+                    <input
+                      key={`${editKey}:weight:${r.weight ?? 1}`}
+                      className="route-limit-input"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      defaultValue={r.weight ?? 1}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                      onBlur={(e) => {
+                        if (String(r.weight ?? 1) !== e.currentTarget.value.trim()) {
+                          onSaveWeight?.(model, r.provider_id, e.currentTarget.value);
                         }
                       }}
                     />

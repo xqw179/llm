@@ -751,3 +751,24 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   background: rgba(127, 119, 221, 0.10);
   color: var(--text, inherit); font-size: 11.5px; font-weight: 500;
 }
+
+/* 表格视图里停用的 provider 整行降权，避免和启用的一模一样 */
+.provider-row-disabled { opacity: 0.55; }
+.provider-row-disabled:hover { opacity: 0.8; }
+
+/* 路由行的权重徽标：只在非默认权重时出现 */
+.route-weight {
+  display: inline-flex; align-items: center; padding: 0 5px; border-radius: 999px;
+  font-size: 10.5px; font-variant-numeric: tabular-nums;
+  background: rgba(127, 119, 221, 0.16); color: var(--text, inherit);
+}
+
+/* 站点卡片底部「未覆盖协议」：让它看起来是按钮而不是标签 */
+.site-missing-btn {
+  border: 1px solid var(--border, rgba(0,0,0,.14)) !important;
+  background: transparent !important;
+  border-radius: 6px !important;
+  padding: 3px 9px !important;
+  font-weight: 500;
+}
+.site-missing-btn:hover { background: rgba(127, 119, 221, 0.12) !important; border-color: var(--accent) !important; }

@@ -114,8 +114,13 @@ export function groupProviders(providers) {
     // name 完全一致时才用 name，否则退回 base_url 的 host，避免分组名
     // 和成员对不上号。凭据层各自显示自己的 name 和 key 标签。
     const creds = groupCredentials(sorted);
-    const names = new Set(sorted.map((m) => m.name));
-    const uniformName = names.size === 1 ? sorted[0].name : null;
+    // 标题用「去掉协议/副本后缀后的站点名」：小水管 / 小水管 (副本) /
+    // 小水管 (anthropic) 是同一个站，标题不该退化成 host。
+    const cleanSiteName = (n) => String(n || '')
+      .replace(/\s*[（(](副本|copy|anthropic|responses|claude)[）)]\s*$/i, '')
+      .trim();
+    const names = new Set(sorted.map((m) => cleanSiteName(m.name)).filter(Boolean));
+    const uniformName = names.size === 1 ? [...names][0] : null;
     const hostName = (() => { try { return new URL(key).host || key; } catch { return key; } })();
     return {
       key,

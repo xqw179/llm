@@ -291,6 +291,25 @@ export default function RoutesPage() {
     } catch (err) { toast.err(err.message); }
   }
 
+  // 权重：同 priority 内按 weight 加权抽样。注意 router 只有在「权重存在差异」
+  // 时才随机；全部相等会按 id 字母序固定排序。想让两把 key 分摊流量，必须给
+  // 不同的值（如 3 和 2），都填 1 等于固定先打 id 靠前的那个。
+  async function saveWeight(model, providerId, raw) {
+    const value = Number(String(raw ?? '').trim());
+    if (!Number.isFinite(value) || value <= 0) {
+      toast.err('权重必须是正数，例如 1、2、3');
+      return;
+    }
+    const next = (routes[model] || []).map((r) => (
+      r.provider_id === providerId ? { ...r, weight: value } : { ...r }
+    ));
+    try {
+      await api.setRoute(model, next);
+      await reload();
+      toast.ok(`已将 ${providerId} 的权重设为 ${value}`);
+    } catch (err) { toast.err(err.message); }
+  }
+
   // route 级成本覆盖：同一 provider 的不同模型定价常常不同，这里比 provider 级更细。
   // 空串=清除覆盖，回退到 provider 的 cost_usd。
   // 豁免自动冷却：失败次数照记但不冷却，用于「先观察不自动切走」。
@@ -562,6 +581,7 @@ export default function RoutesPage() {
             onCancelUpstream={(editKey) => setUpstreamEdit((prev) => ({ ...prev, [editKey]: null }))}
             onSaveConcurrency={saveMaxConcurrency}
             onSaveCost={saveRouteCost}
+            onSaveWeight={saveWeight}
             onRemoveProvider={removeProviderFromModel}
             onChooseSite={chooseSite}
             onChooseProviderEntry={chooseProviderEntry}
