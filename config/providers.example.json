@@ -21,8 +21,7 @@
     "default_max_tokens": 8192,
     "network_mode": "proxy-all",
     "mgw_proxy": "",
-    "proxy_bypass": [],
-    "cowagent_enabled": false
+    "proxy_bypass": []
   },
   "providers": [
     {
@@ -42,7 +41,12 @@
   ],
   "routes": {
     "glm-5.3": [
-      { "provider_id": "merge", "priority": 1, "enabled": true, "max_concurrency": 2 }
+      {
+        "provider_id": "merge",
+        "priority": 1,
+        "enabled": true,
+        "max_concurrency": 2
+      }
     ]
   }
 }

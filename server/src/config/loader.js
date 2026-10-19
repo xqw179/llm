@@ -42,10 +42,6 @@ const GATEWAY_DEFAULTS = {
   // 与 provider.network === 'direct' 推导出的主机合并后写入 NO_PROXY。
   // 这里只负责保存和展示，实际生效点在 scripts/start-with-proxy.ps1。
   proxy_bypass: [],
-  // CowAgent 多 Agent 编排 sidecar（9899）。默认关：它要额外装 Python 依赖、
-  // 占一个端口，只有真要用 agent 编排时才开。开了之后每个 agent 的模型都走
-  // 本网关出口，复用优先级/健康度/冷却与用量统计。
-  cowagent_enabled: false,
   allowed_hosts: [],
 };
 
@@ -193,9 +189,6 @@ function validateGateway(gateway) {
       if (/[\/\s@?#]/.test(host)) throw new Error(`gateway.proxy_bypass 的条目必须是主机名（不能带协议、端口或路径）: ${host}`);
     }
   }
-  if (typeof gateway.cowagent_enabled !== 'boolean') {
-    throw new Error('gateway.cowagent_enabled 必须是布尔值');
-  }
   if (gateway.allowed_hosts != null) {
     if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {
       throw new Error('gateway.allowed_hosts 必须是字符串数组');
@@ -307,6 +300,9 @@ export function loadConfig(configPath = CONFIG_PATH) {
     gatewayOverrides.failure_threshold = gatewayOverrides.max_consecutive_failures;
   }
   delete gatewayOverrides.max_consecutive_failures;
+  // CowAgent sidecar 已移除：旧配置里的开关直接丢弃，启动时不再拉起任何
+  // Python 编排进程。保留未知键只会让面板和导出里出现一个没人读的配置项。
+  delete gatewayOverrides.cowagent_enabled;
   const cfg = {
     gateway: { ...GATEWAY_DEFAULTS, ...gatewayOverrides },
     providers: Array.isArray(raw.providers) ? raw.providers : [],
