@@ -47,7 +47,32 @@ def _split_upstream(url):
     return scheme, host, port, path
 
 
-def _upstream_proxy():
+def _bypass_proxy(host):
+    """NO_PROXY 匹配。用 http.client 改写后不再有 urllib 的 proxy_bypass，
+    这条逻辑必须自己补：否则回环/直连白名单会被无视，sidecar 照样把本地
+    上游推给代理，表现为"明明配了 NO_PROXY 还是 502"。
+    """
+    raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    host = (host or "").lower()
+    if not host:
+        return False
+    for item in raw.split(","):
+        entry = item.strip().lower()
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        # 去掉可能带的端口，NO_PROXY 里写 host:port 也只按主机匹配
+        entry = entry.rsplit(":", 1)[0] if entry.count(":") == 1 else entry
+        if entry.startswith("."):
+            if host == entry[1:] or host.endswith(entry):
+                return True
+        elif host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
+def _upstream_proxy(host=None):
     """解析要用的本地代理地址，没有则返回空串。
 
     优先级与旧版 urllib 的行为对齐：先看网关显式注入的
@@ -59,7 +84,7 @@ def _upstream_proxy():
                  "HTTP_PROXY", "http_proxy"):
         value = os.environ.get(name, "").strip()
         if value:
-            return value
+            return "" if host and _bypass_proxy(host) else value
     return ""
 
 
@@ -76,21 +101,36 @@ def _open_upstream(method, path, headers, body):
     这里返回 (None, err) 让调用方回一个带 JSON 的 502，至少可读、可归类。
     """
     scheme, host, port, _ = _split_upstream(UPSTREAM)
-    proxy = _upstream_proxy()
+    proxy = _upstream_proxy(host)
+    default_port = 443 if scheme == "https" else 80
+    authority = host if port == default_port else f"{host}:{port}"
+    # Host 必须指向真正的上游：走代理时请求行是绝对 URI，http.client 默认会把
+    # 代理主机名写进 Host；隧道模式下客户端传来的 Host 又是 sidecar 自己的地址。
+    headers = dict(headers)
+    headers["Host"] = authority
     last_err = None
     for attempt in range(2):
+        target = path
         if proxy:
             parsed = urllib.parse.urlsplit(
                 proxy if "://" in proxy else "http://" + proxy)
-            conn = http.client.HTTPSConnection(
-                parsed.hostname, parsed.port or 80, timeout=300)
-            conn.set_tunnel(host, port)
+            if scheme == "https":
+                conn = http.client.HTTPSConnection(
+                    parsed.hostname, parsed.port or 80, timeout=300)
+                conn.set_tunnel(host, port)
+            else:
+                # 明文上游经 HTTP 代理：用绝对 URI 直接请求代理，不能 set_tunnel
+                # ——隧道里再套 TLS 会把 http 上游打成握手失败。这条分支以前缺失，
+                # 后果是所有 http:// 上游在配了代理时稳定 502。
+                conn = http.client.HTTPConnection(
+                    parsed.hostname, parsed.port or 80, timeout=300)
+                target = "http://" + authority + path
         elif scheme == "https":
             conn = http.client.HTTPSConnection(host, port, timeout=300)
         else:
             conn = http.client.HTTPConnection(host, port, timeout=300)
         try:
-            conn.putrequest(method, path)
+            conn.putrequest(method, target, skip_host=True)
             for k, v in headers.items():
                 conn.putheader(k, v)
             if body is not None:

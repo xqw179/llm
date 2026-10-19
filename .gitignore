@@ -5,7 +5,7 @@ playwright-report/
 test-results/
 config/providers.json
 # provider 健康/冷却快照：本机运行态，换机器没有意义，也不该跟着配置走
-config/health.json
+config/*.health.json
 logs/
 *.local
 .env

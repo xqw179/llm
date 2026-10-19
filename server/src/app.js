@@ -20,10 +20,11 @@ import { adminAuth, localAuth } from './middleware/auth.js';
 export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
   const persistentLogPath = logPath || path.join(ROOT, 'logs', 'gateway.jsonl');
-  // 健康/冷却快照跟配置文件放同一目录：测试传临时 configPath 时，落盘路径
-  // 自动落到同一个临时目录，不会写进开发机的真实 logs/。真实运行时就是
-  // config/health.json（已在 .gitignore 中）。
-  const healthFilePath = healthPath || path.join(path.dirname(configPath), 'health.json');
+  // 健康/冷却快照按配置文件派生：providers.json -> providers.health.json。
+  // 不固定叫 health.json 是为了隔离——测试的临时配置常常落在同一个 os.tmpdir()
+  // 下，固定文件名会让上一次运行的冷却状态泄漏到下一次，表现为"故障转移测试
+  // 只在跑过一遍之后开始挂"。
+  const healthFilePath = healthPath || `${configPath.replace(/\.json$/i, '')}.health.json`;
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
