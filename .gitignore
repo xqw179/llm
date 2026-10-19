@@ -26,3 +26,4 @@ docs/中转渠道清单.md
 /scripts/tmp-bench-decode.cjs
 /scripts/tmp-observe-pin-shot.cjs
 ui/screenshots/
+config/*.health.json.tmp
