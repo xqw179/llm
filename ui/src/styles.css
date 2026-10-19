@@ -732,3 +732,13 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 @media (max-width: 720px) {
   .fleet-row { grid-template-columns: 1fr; gap: 2px; }
 }
+
+/* 首页把路由明细收进折叠区后的间距 */
+.routing-details { margin-top: 10px; border-top: 1px solid var(--border, rgba(0,0,0,.08)); padding-top: 8px; }
+.routing-details .scan-summary-title { font-weight: 500; }
+
+/* 首页折叠区的可点击提示：默认不显示三角（list-style: none），补一个 */
+.overview-card .scan-details > summary .scan-summary-title::before {
+  content: '▸'; color: var(--muted); margin-right: 2px; font-size: 11px;
+}
+.overview-card .scan-details[open] > summary .scan-summary-title::before { content: '▾'; }

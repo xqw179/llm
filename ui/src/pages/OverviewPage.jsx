@@ -63,6 +63,10 @@ export default function OverviewPage() {
   }, [catalogSaving, scheduler?.enabled, scheduler?.interval_minutes]);
   const routingValue = data.runtime?.routing_strategy === 'adaptive'
     ? `adaptive:${data.runtime?.routing_profile || 'balanced'}` : 'priority';
+  const previews = data.routing_previews || [];
+  // 首页只突出"现在没有可用候选"的模型；其余的候选明细收进折叠区，
+  // 需要时再看。15 张表平铺是 5 屏高度的主要来源。
+  const blockedModels = previews.filter((p) => !(p.candidates || []).some((c) => c.available));
   async function saveRouting(value) {
     const [strategy, profile = 'balanced'] = value.split(':');
     setRoutingSaving(true);
@@ -147,10 +151,12 @@ export default function OverviewPage() {
         <div className="catalog-legend" aria-label="模型可信等级">
           <span><b>已验证</b>：完成过真实推理</span><span><b>上游声明</b>：模型列表中存在</span><span><b>仅注册</b>：只有本地路由配置</span>
         </div>
+        {(data.redundancy?.single_candidate_count ?? 0) > 0 && (
+          <div className="observe-hint">其中 {data.redundancy.single_candidate_count} 个模型只有单候选，provider 故障时没有兜底（不算故障，明细见 Models / Routing）。</div>
+        )}
         <TrustBar trust={data.model_trust || []} />
-        <div className="trust-list">
-          {(data.model_trust || []).slice(0, 100).map((item) => <span key={item.model} className={`trust-chip ${item.trust_level}`} title={item.recent_failure ? '最近有失败记录' : ''}><code>{item.model}</code> · {trustLabel(item)}{item.recent_failure ? ' · 最近失败' : ''}</span>)}
-        </div>
+        {/* 这里原本铺开 100 个模型 chip，与上面三列模型目录是同一份数据。
+            首页只回答"要不要动手"，明细留给 Models / Routing 页。 */}
       </div>
       <div className="card compact overview-card">
         <div className="row between overview-control-row">
@@ -163,8 +169,26 @@ export default function OverviewPage() {
             <option value="adaptive:cost">自适应 · 成本优先</option>
           </select>
         </div>
-        <div className="routing-preview-list">
-          {(data.routing_previews || []).map((preview) => {
+        {blockedModels.length > 0 && (
+          <div className="fleet-block">
+            <div className="row">
+              <span className="badge err">{blockedModels.length} 个模型当前没有可用候选</span>
+              <span className="observe-hint">放宽冷却、补 provider 或检查上游后自动恢复</span>
+            </div>
+            <div className="trust-list">
+              {blockedModels.map((p) => <span key={p.model} className="trust-chip"><code>{p.model}</code></span>)}
+            </div>
+          </div>
+        )}
+        <details className="scan-details routing-details">
+          <summary className="scan-summary">
+            <span className="scan-summary-title">
+              全部 {previews.length} 个模型的候选与评分
+              <span className="observe-hint">含冷却状态、安全评分与选择原因</span>
+            </span>
+          </summary>
+          <div className="routing-preview-list">
+          {previews.map((preview) => {
             const selected = preview.candidates?.find((candidate) => candidate.selected);
             const candidates = [...(preview.candidates || [])].sort(compareCandidates);
             return (
@@ -213,8 +237,9 @@ export default function OverviewPage() {
               </div>
             );
           })}
-          {(data.routing_previews || []).length === 0 && <span className="empty-state">暂无已注册模型。</span>}
-        </div>
+          {previews.length === 0 && <span className="empty-state">暂无已注册模型。</span>}
+          </div>
+        </details>
       </div>
       {(data.catalog?.events || []).length > 0 && <div className="card compact overview-card"><strong>最近模型变化</strong><div className="catalog-events">{data.catalog.events.slice(0, 12).map((event, index) => <div key={`${event.time}-${event.provider_id}-${event.model_id || ''}-${index}`}><span className="observe-hint">{fmtLogTime(event.time)}</span><code>{event.provider_id}</code><span>{eventLabel(event)}</span>{event.model_id && <code>{event.model_id}</code>}</div>)}</div></div>}
       <div className="card compact overview-card">
@@ -234,12 +259,17 @@ export default function OverviewPage() {
       </div>
       {net && netDraft && (
         <div className="card compact overview-card">
-          <div className="row between">
-            <strong>网络设置</strong>
-            {net.network_mode_env && (
-              <span className="observe-hint">启动环境变量覆盖为 {net.network_mode_env}</span>
-            )}
-          </div>
+          <details className="scan-details">
+            <summary className="scan-summary">
+              <span className="scan-summary-title">
+                网络设置
+                <span className="observe-hint">
+                  {netDraft.network_mode === 'split' ? '分流（provider 直连）' : '全代理'}
+                  {net.derived_bypass?.length ? ` · 直连 ${net.derived_bypass.length} 个主机` : ''}
+                  {net.network_mode_env ? ` · 环境变量覆盖为 ${net.network_mode_env}` : ''}
+                </span>
+              </span>
+            </summary>
           <div className="row" style={{ marginTop: 6 }}>
             <select
               aria-label="网络模式"
@@ -273,6 +303,10 @@ export default function OverviewPage() {
             {netDraft.network_mode === 'split' && !netDraft.mgw_proxy.trim() && ' 注意：分流模式下 sidecar 无代理，merge 上游可能被 Cloudflare 拦截。'}
             保存写入配置文件，完整生效需重启网关。
           </div>
+          {net.derived_bypass?.length > 0 && (
+            <div className="observe-hint">当前直连主机：{net.derived_bypass.join('、')}（provider 级 network=direct 自动加入）</div>
+          )}
+          </details>
         </div>
       )}
     </div>
@@ -284,9 +318,10 @@ export default function OverviewPage() {
 function FleetHealth({ data }) {
   const alerts = data.health_alerts || [];
   const redundancy = data.redundancy || {};
-  const singles = redundancy.single_candidate_models || [];
   const unavailable = redundancy.models_without_candidates || [];
-  if (!alerts.length && !singles.length && !unavailable.length) return null;
+  // 单候选不是告警：大多数模型本来就只挂一个上游，把它当红线会稀释真正的信号。
+  // 只有"正在失败"和"根本没候选"才值得在首页占位。
+  if (!alerts.length && !unavailable.length) return null;
   return (
     <div className="card compact overview-card">
       <div className="row between">
@@ -318,21 +353,8 @@ function FleetHealth({ data }) {
           <div className="trust-list">{unavailable.slice(0, 30).map((model) => <code key={model} className="model-chip">{model}</code>)}</div>
         </div>
       )}
-      {singles.length > 0 && (
-        <div className="fleet-block">
-          <div className="row"><span className="badge warn">{singles.length} 个模型只有单候选</span><span className="observe-hint">该 provider 一挂，这个模型就没有兜底</span></div>
-          <div className="trust-list">{singles.slice(0, 30).map((s) => <span key={s.model} className="trust-chip"><code>{s.model}</code> · {s.provider_name}</span>)}</div>
-        </div>
-      )}
     </div>
   );
-}
-
-function trustLabel(item) {
-  if (item.trust_level === 'verified') return '已验证';
-  if (item.trust_level === 'declared') return '上游声明';
-  if (item.trust_level === 'registered') return '仅注册';
-  return '未知';
 }
 
 // 安全评分分档上色：>=70 可用、40-70 观察期、<40 高风险，与徽章语义一致
@@ -367,8 +389,11 @@ function Stat({ label, value, hint, tone, focus }) {
   return <div className={`overview-stat${focus ? ' focus' : ''}`}><div className={`overview-stat-value ${tone || ''}`}>{value}</div><div className="overview-stat-label">{label}</div><div className="overview-stat-hint">{hint}</div></div>;
 }
 
+// 首页的模型目录只做"抽样展示"：每个分组给 6 个代表，其余交给 Models / Routing
+// 页。263 个上游模型平铺出来除了撑高页面，没有任何决策价值。
 function ModelGroup({ title, models, tone }) {
-  return <div className="overview-model-group"><div className={`overview-section-title ${tone || ''}`}>{title} <span>{models.length}</span></div><div className="model-chips chips-scroll">{models.length ? models.slice(0, 80).map((m) => <code key={m} className="model-chip">{m}</code>) : <span className="empty-state-inline">暂无</span>}</div>{models.length > 80 && <div className="observe-hint">还有 {models.length - 80} 个</div>}</div>;
+  const HEAD = 6;
+  return <div className="overview-model-group"><div className={`overview-section-title ${tone || ''}`}>{title} <span>{models.length}</span></div><div className="model-chips chips-scroll">{models.length ? models.slice(0, HEAD).map((m) => <code key={m} className="model-chip">{m}</code>) : <span className="empty-state-inline">暂无</span>}</div>{models.length > HEAD && <div className="observe-hint">还有 {models.length - HEAD} 个，见 Models / Routing</div>}</div>;
 }
 
 function formatBytes(value) {

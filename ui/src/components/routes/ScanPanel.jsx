@@ -13,6 +13,10 @@ export default function ScanPanel({
   const hasResults = Object.keys(scanById).length > 0 || scanning;
   const kw = addableFilter.trim().toLowerCase();
   const visibleAddable = kw ? addable.filter((m) => m.toLowerCase().includes(kw)) : addable;
+  // 一次最多渲染 40 个标签：249 个 chip 会铺满五屏，既找不到目标模型，也把
+  // 下面的已注册模型全挤到视口之外。搜索框才是这里的主入口。
+  const ADDABLE_LIMIT = 40;
+  const shownAddable = visibleAddable.slice(0, ADDABLE_LIMIT);
 
   return (
     <div className="card compact scan-card">
@@ -121,7 +125,7 @@ export default function ScanPanel({
               </div>
             )}
             <div className="model-chips chips-scroll">
-              {visibleAddable.map((m) => (
+              {shownAddable.map((m) => (
                 <code
                   key={m}
                   className="model-chip clickable"
@@ -135,6 +139,11 @@ export default function ScanPanel({
                 <span className="observe-hint">没有匹配「{addableFilter}」的未注册模型</span>
               )}
             </div>
+            {visibleAddable.length > ADDABLE_LIMIT && (
+              <div className="observe-hint">
+                只显示前 {ADDABLE_LIMIT} 个（共 {visibleAddable.length} 个），输入模型名关键词可精确筛选。
+              </div>
+            )}
           </div>
         )}
       </details>

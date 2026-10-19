@@ -17,8 +17,17 @@
   Cloudflare 403，但本机直连正常」的场景。改动需重启网关生效。
 - **健康与冷却持久化**：落盘到 `config/providers.health.json`，原子写、7 天过期、
   退出前 flush。重启不再把「昨天一直挂的 provider」一笔勾销。
+- **首页收敛**：模型目录每组只展示 6 个代表，路由候选明细折叠成一行，
+  网络设置收进折叠区。1440×900 下首页从 5274px 降到 1970px，模型 chip 从 217 个降到 18 个。
+- **可添加模型限量**：Models / Routing 页的「可添加的新模型」最多渲染 40 个标签
+  （共 249 个），配合搜索框按名字筛选，不再铺满五屏。
 
 ### 修复
+
+- **`max_output_tokens` 错误分类**：Atria 一类上游返回
+  `field max_output_tokens must be at least 16` 时，因为该字符串不含子串
+  `max_tokens`，被误判成不可重试的 `bad_request`。现在按 `probe_incompatible`
+  处理，可故障转移且不污染健康度；免费探活的 `max_tokens` 也从 8 提到 16。
 
 - **mgw 反代忽略 NO_PROXY**：改用 `http.client` 后丢了 `urllib` 的 `proxy_bypass`，
   回环上游在配了代理时稳定 502。已补主机 / 后缀 / 通配匹配。
@@ -34,6 +43,10 @@
   （1410 个文件 / 21MB）。需要 agent 编排时应在网关外运行，通过 `/v1` 复用路由、
   冷却和用量统计。
 - 配置加载时丢弃 `cowagent_enabled`，旧配置无需改动即可启动。
+- **失效路由**：删除 claude-sonnet-5、space-bunny-free、gemini-3.8-flash、grok-4.6、
+  claude-opus-4-8、mimo-v2.5-free（上游已下架或只剩停用的 provider）；
+  `moonshotai/kimi-k3` 改为 `kimi-k2.6`（pie 已无 kimi，nvidia 账号访问返回 404）。
+- **`agent_model_groups`**：CowAgent 移除后已无消费者，却会因删路由而校验失败，一并去掉。
 
 ### 测试
 
