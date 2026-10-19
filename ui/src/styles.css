@@ -742,3 +742,12 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   content: '▸'; color: var(--muted); margin-right: 2px; font-size: 11px;
 }
 .overview-card .scan-details[open] > summary .scan-summary-title::before { content: '▾'; }
+
+/* 站内分组标签：比协议徽章更弱，只用来区分「同一站的哪把 key」 */
+.credential-group {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--border, rgba(0,0,0,.12));
+  background: rgba(127, 119, 221, 0.10);
+  color: var(--text, inherit); font-size: 11.5px; font-weight: 500;
+}

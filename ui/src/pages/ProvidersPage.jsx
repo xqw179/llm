@@ -11,7 +11,7 @@ import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
 import PopoverMenu from '../components/PopoverMenu.jsx';
 
-const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '', network: 'inherit' };
+const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '', network: 'inherit', group: '' };
 
 // 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
 function isHttpUrl(s) {
@@ -58,7 +58,7 @@ export default function ProvidersPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState(null);
-  const [dupForm, setDupForm] = useState({ id: '', type: '', api_key: '' });
+  const [dupForm, setDupForm] = useState({ id: '', type: '', api_key: '', group: '' });
   // 行内「添加类型」：addTypeFor = 展开中的行 id；form.base 是剥掉类型后缀后的
   // 站点基 id,autoId 记录最近一次自动派生的 id，用户没改过 (id === autoId) 时
   // 切换类型就跟着重派生，改过就不再覆盖。
@@ -269,12 +269,12 @@ export default function ProvidersPage() {
     setEditingId(null);
     setAddTypeFor(null);
     setDuplicatingId(p.id);
-    setDupForm({ id: `${p.id}-copy`, type: p.type, api_key: '' });
+    setDupForm({ id: `${p.id}-copy`, type: p.type, api_key: '', group: '' });
   }
 
   function cancelDuplicate() {
     setDuplicatingId(null);
-    setDupForm({ id: '', type: '', api_key: '' });
+    setDupForm({ id: '', type: '', api_key: '', group: '' });
   }
 
   // ---- 行内「添加类型」：给当前站点补齐缺失的协议类型 ----
@@ -338,6 +338,7 @@ export default function ProvidersPage() {
         id: dupForm.id.trim(),
         type: dupForm.type,
         ...(dupForm.api_key ? { api_key: dupForm.api_key } : {}),
+        ...(dupForm.group.trim() ? { group: dupForm.group.trim() } : {}),
       });
       cancelDuplicate();
       await reload();
@@ -558,15 +559,15 @@ export default function ProvidersPage() {
       <div className="card providers-card">
         <table className="provider-table">
           <thead>
-            <tr><th>ID</th><th>名称</th><th>类型</th><th>Base URL</th><th>成本</th><th>并发</th><th>状态</th><th></th></tr>
+            <tr><th>ID</th><th>名称</th><th>分组</th><th>类型</th><th>Base URL</th><th>成本</th><th>并发</th><th>状态</th><th></th></tr>
           </thead>
           <tbody>
             {listLoading && [82, 64, 74, 58].map((w, i) => (
-              <tr key={i}><td colSpan={8} className="list-state"><div className="skeleton-row" style={{ width: `${w}%` }} /></td></tr>
+              <tr key={i}><td colSpan={9} className="list-state"><div className="skeleton-row" style={{ width: `${w}%` }} /></td></tr>
             ))}
             {!listLoading && listError && (
               <tr>
-                <td colSpan={8} className="list-state list-state-error">
+                <td colSpan={9} className="list-state list-state-error">
                   <span>{listError}</span>
                   <button className="btn secondary" type="button" onClick={reload}>重试</button>
                 </td>
@@ -575,11 +576,11 @@ export default function ProvidersPage() {
             {!listLoading && !listError && displayProviders.map((p, index) => (
               <Fragment key={p.id}>
                 {view === 'type' && (index === 0 || displayProviders[index - 1].type !== p.type) && (
-                  <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={8}>{p.type}</th></tr>
+                  <tr className={`provider-group-row provider-group-row--${p.type}`}><th colSpan={9}>{p.type}</th></tr>
                 )}
                 {view === 'site' && (index === 0 || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key) && (
                   <tr className="provider-group-row provider-group-row--site">
-                    <th colSpan={8}>
+                    <th colSpan={9}>
                       <span>{siteById[p.id].name}</span>
                       <span className="provider-group-meta">
                         {siteById[p.id].baseUrl} · {siteById[p.id].credentials.length} 个凭据 · {siteById[p.id].members.length} 个条目
@@ -591,7 +592,7 @@ export default function ProvidersPage() {
                   || siteById[displayProviders[index - 1].id].key !== siteById[p.id].key
                   || credentialById[displayProviders[index - 1].id].key !== credentialById[p.id].key) && (
                   <tr className="provider-credential-row">
-                    <th colSpan={8}>
+                    <th colSpan={9}>
                       <span>凭据</span>
                       <span className="provider-group-meta">{credentialById[p.id].label} · {credentialById[p.id].members.length} 个条目</span>
                     </th>
@@ -605,6 +606,7 @@ export default function ProvidersPage() {
                     </span>
                   </td>
                   <td><span className="row provider-name-cell">{p.name}</span></td>
+                  <td>{p.group ? <span className="credential-group">{p.group}</span> : <span className="provider-meta-empty">默认</span>}</td>
                   <td><span className={`type-chip type-chip--${p.type}`}>{p.type}</span></td>
                   <td className="provider-url-cell">
                     <span className="row provider-cell-nowrap">
@@ -640,14 +642,14 @@ export default function ProvidersPage() {
                 </tr>
                 {balance[p.id] && (
                   <tr>
-                      <td colSpan={8} className="provider-inline-row">
+                      <td colSpan={9} className="provider-inline-row">
                         <BalanceDetail state={balance[p.id]} />
                       </td>
                   </tr>
                 )}
                 {duplicatingId === p.id && (
                   <tr>
-                      <td colSpan={8} className="provider-inline-row">
+                      <td colSpan={9} className="provider-inline-row">
                         <form className="row provider-inline-form" onSubmit={submitDuplicate}>
                           <span className="provider-inline-label">复制自 {p.id} →</span>
                         <input
@@ -659,6 +661,11 @@ export default function ProvidersPage() {
                         <select value={dupForm.type} onChange={(e) => setDupForm({ ...dupForm, type: e.target.value })}>
                           {PROVIDER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                         </select>
+                        <input
+                          placeholder="分组，如 Claude 专线"
+                          value={dupForm.group}
+                          onChange={(e) => setDupForm({ ...dupForm, group: e.target.value })}
+                        />
                         <input
                           type="password"
                           placeholder="新 API Key，留空沿用原 key"
@@ -674,7 +681,7 @@ export default function ProvidersPage() {
                 )}
                 {addTypeFor === p.id && (
                   <tr>
-                      <td colSpan={8} className="provider-inline-row">
+                      <td colSpan={9} className="provider-inline-row">
                         <form className="row provider-inline-form" onSubmit={submitAddType}>
                           <span className="provider-inline-label">为 {p.id} 添加类型 →</span>
                         <input
@@ -695,10 +702,10 @@ export default function ProvidersPage() {
               </Fragment>
             ))}
             {!listLoading && !listError && providers.length === 0 && (
-              <tr><td colSpan={8} className="list-state">暂无 provider，点右上角「+ 新增 provider」</td></tr>
+              <tr><td colSpan={9} className="list-state">暂无 provider，点右上角「+ 新增 provider」</td></tr>
             )}
             {!listLoading && !listError && providers.length > 0 && displayProviders.length === 0 && (
-              <tr><td colSpan={8} className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</td></tr>
+              <tr><td colSpan={9} className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</td></tr>
             )}
           </tbody>
         </table>
@@ -815,6 +822,14 @@ export default function ProvidersPage() {
           <div className="form-grid">
             <label>启用</label>
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+          </div>
+          <div className="form-grid">
+            <label>分组</label>
+            <input
+              value={form.group ?? ''}
+              onChange={(e) => setForm({ ...form, group: e.target.value })}
+              placeholder="站内套餐/分组，如 default、vip、Claude 专线"
+            />
           </div>
           <div className="form-grid">
             <label>出站网络</label>

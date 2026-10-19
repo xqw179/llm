@@ -79,6 +79,7 @@ export function createAdminRouter(app) {
     };
     if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
     if (p.network && p.network !== 'inherit') provider.network = p.network;
+    if (p.group) provider.group = String(p.group).trim();
     persistConfigMutation(() => app.cfg.providers.push(provider));
     res.status(201).json(maskProvider(provider));
   });
@@ -120,9 +121,15 @@ export function createAdminRouter(app) {
       delete patch.cost_usd;
       patch.$clearCost = true;
     }
+    // 分组同 cost：空串/null 表示清空，不把 null 留在配置文件里。
+    if (Object.hasOwn(patch, 'group') && (patch.group === '' || patch.group == null)) {
+      delete patch.group;
+      patch.$clearGroup = true;
+    }
     persistConfigMutation(() => {
       const next = { ...existing, ...patch, id: existing.id };
       if (patch.$clearCost) { delete next.cost_usd; delete next.$clearCost; }
+      if (patch.$clearGroup) { delete next.group; delete next.$clearGroup; }
       if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
       app.cfg.providers[idx] = next;
     });
@@ -151,8 +158,11 @@ export function createAdminRouter(app) {
     const copy = {
       ...source,
       id: newId,
-      name: req.body?.name || `${source.name} (副本)`,
+      name: req.body?.name || (req.body?.group ? `${source.name} · ${String(req.body.group).trim()}` : `${source.name} (副本)`),
       type: newType || source.type,
+      // 站内分组（套餐/专线）随复制一起带过来；新 key 往往属于另一个分组，
+      // 前端复制弹窗里可以直接覆盖。
+      group: req.body?.group ? String(req.body.group).trim() : source.group,
       // 可选覆盖 key：同一中转站多账号（每把 key 能用的模型不同）场景下，
       // 复制后直接换成新 key，省一次编辑；留空则沿用原 key。
       api_key: req.body?.api_key ? String(req.body.api_key) : source.api_key,
@@ -794,6 +804,7 @@ function maskProvider(p) {
     timeout_ms: p.timeout_ms,
     max_concurrency: p.max_concurrency,
     network: p.network || 'inherit',
+    group: p.group || null,
     headers: maskProviderHeaders(p.headers),
     paths: { ...(p.paths || {}) },
     cost_usd: p.cost_usd ?? null,

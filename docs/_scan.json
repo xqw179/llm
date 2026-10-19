@@ -1,6 +1,6 @@
 {
   "root": "D:\\workspace\\local-llm-gateway",
-  "commit": "7188ac7",
+  "commit": "cdcb3d1",
   "generated_at": "2026-10-19",
   "file_count": 103,
   "route_count": 48,
@@ -131,7 +131,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 665,
+      "line": 675,
       "method": "GET",
       "path": "/config/export",
       "params": [],
@@ -142,7 +142,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 649,
+      "line": 659,
       "method": "GET",
       "path": "/config/export/redacted",
       "params": [],
@@ -153,7 +153,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 526,
+      "line": 536,
       "method": "GET",
       "path": "/config/gateway",
       "params": [],
@@ -164,7 +164,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 561,
+      "line": 571,
       "method": "PUT",
       "path": "/config/gateway",
       "params": [],
@@ -175,7 +175,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 656,
+      "line": 666,
       "method": "GET",
       "path": "/diagnostics",
       "params": [],
@@ -186,7 +186,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 442,
+      "line": 452,
       "method": "GET",
       "path": "/health",
       "params": [],
@@ -197,7 +197,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 446,
+      "line": 456,
       "method": "POST",
       "path": "/health/reset",
       "params": [],
@@ -208,7 +208,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 463,
+      "line": 473,
       "method": "DELETE",
       "path": "/logs",
       "params": [],
@@ -219,7 +219,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 452,
+      "line": 462,
       "method": "GET",
       "path": "/logs",
       "params": [],
@@ -230,7 +230,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 468,
+      "line": 478,
       "method": "GET",
       "path": "/logs/status",
       "params": [],
@@ -241,7 +241,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 611,
+      "line": 621,
       "method": "GET",
       "path": "/network/settings",
       "params": [],
@@ -252,7 +252,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 626,
+      "line": 636,
       "method": "PUT",
       "path": "/network/settings",
       "params": [],
@@ -296,7 +296,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 337,
+      "line": 347,
       "method": "DELETE",
       "path": "/providers/:id",
       "params": [
@@ -309,7 +309,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 86,
+      "line": 87,
       "method": "PUT",
       "path": "/providers/:id",
       "params": [
@@ -322,7 +322,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 278,
+      "line": 288,
       "method": "GET",
       "path": "/providers/:id/balance",
       "params": [
@@ -335,7 +335,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 135,
+      "line": 142,
       "method": "POST",
       "path": "/providers/:id/duplicate",
       "params": [
@@ -348,7 +348,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 258,
+      "line": 268,
       "method": "GET",
       "path": "/providers/:id/key",
       "params": [
@@ -361,7 +361,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 173,
+      "line": 183,
       "method": "POST",
       "path": "/providers/:id/models",
       "params": [
@@ -374,7 +374,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 195,
+      "line": 205,
       "method": "POST",
       "path": "/providers/:id/probe-free",
       "params": [
@@ -387,7 +387,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 760,
+      "line": 770,
       "method": "POST",
       "path": "/reload",
       "params": [],
@@ -398,7 +398,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 358,
+      "line": 368,
       "method": "GET",
       "path": "/routes",
       "params": [],
@@ -409,7 +409,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 436,
+      "line": 446,
       "method": "DELETE",
       "path": "/routes/:model",
       "params": [
@@ -422,7 +422,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 362,
+      "line": 372,
       "method": "PUT",
       "path": "/routes/:model",
       "params": [
@@ -446,7 +446,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 580,
+      "line": 590,
       "method": "GET",
       "path": "/routing/settings",
       "params": [],
@@ -457,7 +457,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 588,
+      "line": 598,
       "method": "PUT",
       "path": "/routing/settings",
       "params": [],
@@ -468,7 +468,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 307,
+      "line": 317,
       "method": "GET",
       "path": "/spend",
       "params": [],
@@ -479,7 +479,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 491,
+      "line": 501,
       "method": "POST",
       "path": "/test",
       "params": [],
@@ -490,7 +490,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 677,
+      "line": 687,
       "method": "GET",
       "path": "/transfer/export",
       "params": [],
@@ -501,7 +501,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 689,
+      "line": 699,
       "method": "POST",
       "path": "/transfer/import",
       "params": [],
@@ -512,7 +512,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 485,
+      "line": 495,
       "method": "DELETE",
       "path": "/usage",
       "params": [],
@@ -523,7 +523,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 475,
+      "line": 485,
       "method": "GET",
       "path": "/usage",
       "params": [],
@@ -1357,7 +1357,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 131,
+      "line": 139,
       "name": "validateGateway",
       "kind": "function",
       "params": "gateway",
@@ -1365,7 +1365,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 207,
+      "line": 215,
       "name": "validateRoutes",
       "kind": "function",
       "params": "routes, providerIds",
@@ -1373,7 +1373,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 244,
+      "line": 252,
       "name": "loadConfig",
       "kind": "function",
       "params": "configPath = CONFIG_PATH",
@@ -1381,7 +1381,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 287,
+      "line": 295,
       "name": "saveConfig",
       "kind": "function",
       "params": "cfg, configPath = CONFIG_PATH",
@@ -1389,7 +1389,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 298,
+      "line": 306,
       "name": "mergeConfigInPlace",
       "kind": "function",
       "params": "cfg, fresh",
@@ -1397,7 +1397,7 @@
     },
     {
       "file": "server/src/config/loader.js",
-      "line": 320,
+      "line": 328,
       "name": "maskKey",
       "kind": "function",
       "params": "key",
@@ -2141,7 +2141,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 783,
+      "line": 793,
       "name": "maskProvider",
       "kind": "function",
       "params": "p",
@@ -2149,7 +2149,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 823,
+      "line": 834,
       "name": "validateGatewayPatch",
       "kind": "function",
       "params": "patch",
@@ -2157,7 +2157,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 867,
+      "line": 878,
       "name": "hostOfUrl",
       "kind": "function",
       "params": "value",
@@ -2165,7 +2165,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 871,
+      "line": 882,
       "name": "bypassHosts",
       "kind": "function",
       "params": "cfg",
@@ -2173,7 +2173,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 886,
+      "line": 897,
       "name": "buildDiagnostics",
       "kind": "function",
       "params": "app",
@@ -2181,7 +2181,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 944,
+      "line": 955,
       "name": "redactedConfig",
       "kind": "function",
       "params": "cfg",
@@ -2189,7 +2189,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 986,
+      "line": 997,
       "name": "maskProviderHeaders",
       "kind": "function",
       "params": "headers",
@@ -2197,7 +2197,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 991,
+      "line": 1002,
       "name": "restoreMaskedHeaders",
       "kind": "function",
       "params": "incoming, existing = {}",
@@ -2205,7 +2205,7 @@
     },
     {
       "file": "server/src/routes/admin.js",
-      "line": 1005,
+      "line": 1016,
       "name": "apiKeyFingerprint",
       "kind": "function",
       "params": "key",
@@ -3221,7 +3221,7 @@
     },
     {
       "file": "ui/src/pages/ProvidersPage.jsx",
-      "line": 923,
+      "line": 938,
       "name": "hostnameOf",
       "kind": "function",
       "params": "url",
@@ -3357,7 +3357,7 @@
     },
     {
       "file": "ui/src/providerGroups.js",
-      "line": 68,
+      "line": 72,
       "name": "sortMembers",
       "kind": "function",
       "params": "members",
@@ -3365,7 +3365,7 @@
     },
     {
       "file": "ui/src/providerGroups.js",
-      "line": 76,
+      "line": 80,
       "name": "groupCredentials",
       "kind": "function",
       "params": "members",
@@ -3373,7 +3373,7 @@
     },
     {
       "file": "ui/src/providerGroups.js",
-      "line": 98,
+      "line": 103,
       "name": "groupProviders",
       "kind": "function",
       "params": "providers",
@@ -3381,7 +3381,7 @@
     },
     {
       "file": "ui/src/providerGroups.js",
-      "line": 126,
+      "line": 131,
       "name": "missingTypes",
       "kind": "function",
       "params": "group",

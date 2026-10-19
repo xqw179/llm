@@ -153,6 +153,7 @@ Windows 登录自启可把 `scripts/start.vbs` 的快捷方式放入当前用户
       "api_key": "upstream-secret",
       "enabled": true,
       "network": "inherit",
+      "group": "default",
       "timeout_ms": 120000,
       "max_concurrency": 4,
       "headers": {}
@@ -218,6 +219,24 @@ provider 主机，再减去 `network: "proxy"` 的主机。它由启动脚本在
 
 两者不一致说明有未重启的改动。典型用法：代理节点对某个上游直接 RST 或返回
 Cloudflare 403，而本机直连正常——把那个 provider 设为 `direct` 即可。
+
+### 站点与站内分组
+
+网关的实体粒度是 **provider = 一个站点 × 一个分组 × 一种协议**。面板会按
+`base_url` 把条目归到同一站点，再按 API Key 指纹拆成不同的「凭据组」——所以
+同一站点挂多把 key 不需要额外配置，它们本来就是独立候选（独立健康度、冷却、
+并发与用量）。
+
+`group` 是给这组 key 起的人话名字（`default` / `vip` / `Claude 专线`……），只影响
+展示，不参与路由：
+
+```json
+{ "id": "pie-claude", "group": "Claude 专线", "type": "anthropic-messages", "base_url": "https://api.pie-xian.com", "api_key": "${PIE_CLAUDE_KEY}" }
+```
+
+想在模型上按分组分流，把不同分组的 provider 挂到同一条 route，用 `priority`
+或 `weight` 控制：同 priority 且 `weight` **有差异**时按权重随机，`weight` 全相同
+则固定按 id 字母序（确定性优先，便于排障）。
 
 ## 调用示例
 

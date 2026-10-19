@@ -89,6 +89,14 @@ export function validateProviderConfig(provider, { partial = false } = {}) {
   if (Object.hasOwn(provider, 'name') && typeof provider.name !== 'string') return 'name 必须是字符串';
   if (Object.hasOwn(provider, 'api_key') && typeof provider.api_key !== 'string') return 'api_key 必须是字符串';
   if (Object.hasOwn(provider, 'enabled') && typeof provider.enabled !== 'boolean') return 'enabled 必须是布尔值';
+  // 站内分组：同一个站点、不同 key 属于不同套餐/分组（default / vip / 专线…），
+  // 可用模型和倍率都不一样。它只是人话标签，不参与路由决策——路由仍然按
+  // provider id 选；但没有这个字段时，面板只能显示「小水管 (副本)」。
+  // 空串等同"未设置"：表单在未填时会原样回传 ''，不能因此拒绝保存。
+  if (Object.hasOwn(provider, 'group') && provider.group != null && String(provider.group).trim() !== '') {
+    if (typeof provider.group !== 'string') return 'group 必须是字符串';
+    if (provider.group.trim().length > 48) return 'group 最长 48 字符';
+  }
   // 出站策略：inherit 跟随网关；direct 绕过代理直连；proxy 强制走代理。
   // 代理本身是进程级环境变量（NODE_USE_ENV_PROXY），所以这一项改动需要重启
   // 网关才会重新计算 NO_PROXY，面板上会明确提示。

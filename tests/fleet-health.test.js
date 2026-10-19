@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/src/app.js';
-import { loadConfig } from '../server/src/config/loader.js';
+import { loadConfig, validateProviderConfig } from '../server/src/config/loader.js';
 import { healthAlerts, routeRedundancy } from '../server/src/core/healthReport.js';
 
 function tempDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'llgw-fleet-health-')); }
@@ -76,6 +76,14 @@ test('routeRedundancy：区分单候选、无候选与多候选', () => {
   assert.deepEqual(out.models_without_candidates, ['dead', 'off']);
   assert.equal(out.single_candidate_count, 1);
   assert.equal(out.unavailable_count, 2);
+});
+
+test('provider.group 允许为空、限长 48，非字符串拒绝', () => {
+  const base = { id: 'p', type: 'openai-chat', base_url: 'https://a.example.com/v1', api_key: 'x' };
+  assert.equal(validateProviderConfig({ ...base, group: '' }), null);
+  assert.equal(validateProviderConfig({ ...base, group: 'Claude 专线' }), null);
+  assert.match(validateProviderConfig({ ...base, group: 'x'.repeat(49) }), /48/);
+  assert.match(validateProviderConfig({ ...base, group: 42 }), /字符串/);
 });
 
 test('provider.network 与 gateway.proxy_bypass 在加载期校验', () => {

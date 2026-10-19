@@ -57,6 +57,10 @@ export function credentialKeyOf(p) {
 }
 
 export function credentialLabelOf(p) {
+  // 配了 group（站内套餐/专线）就用它——这是用户能记住的名字。
+  // 没配时退回脱敏 key + 指纹；指纹每个进程重启都会重新生成，只适合当次
+  // 会话里的区分，不适合作为长期标签。
+  if (p.group) return p.group;
   if (!p.api_key && (!p.api_key_fingerprint || p.api_key_fingerprint === 'anonymous')) return '匿名 Key';
   const masked = p.api_key || '已配置 Key';
   const fingerprint = p.api_key_fingerprint && p.api_key_fingerprint !== 'anonymous'
@@ -86,6 +90,7 @@ function groupCredentials(members) {
     return {
       key,
       label: credentialLabelOf(first || {}),
+      group: first?.group || '',
       name: first?.name || first?.id || '未命名站点',
       fingerprint: first?.api_key_fingerprint || '',
       members: sorted,

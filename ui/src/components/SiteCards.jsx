@@ -63,7 +63,7 @@ export default function SiteCards({ groups, onEdit, onAction, onQuickAddType }) 
           {g.credentials.map((c) => (
             <div key={c.key} className="site-credential">
               <div className="site-credential-label">
-                <span>{c.label}</span>
+                <span className={c.group ? 'credential-group' : ''}>{c.group ? `分组 · ${c.group}` : c.label}</span>
                 <span className="site-credential-meta">{c.members.length} 个协议</span>
               </div>
               {c.members.map((p) => (
