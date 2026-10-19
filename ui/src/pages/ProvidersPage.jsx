@@ -11,7 +11,7 @@ import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
 import PopoverMenu from '../components/PopoverMenu.jsx';
 
-const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '' };
+const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '', network: 'inherit' };
 
 // 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
 function isHttpUrl(s) {
@@ -817,6 +817,27 @@ export default function ProvidersPage() {
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           </div>
           <div className="form-grid">
+            <label>出站网络</label>
+            <select
+              value={form.network || 'inherit'}
+              onChange={(e) => setForm({ ...form, network: e.target.value })}
+            >
+              <option value="inherit">跟随网关（默认）</option>
+              <option value="direct">直连（绕过代理）</option>
+              <option value="proxy">强制走代理</option>
+            </select>
+          </div>
+          <div className="form-grid">
+            <label></label>
+            <span className="form-hint">
+              {form.network === 'direct'
+                ? `直连主机 ${hostnameOf(form.base_url) || '（先填 Base URL）'} 会写入 NO_PROXY，重启网关后生效。`
+                : form.network === 'proxy'
+                  ? '该主机会从直连白名单里剔除，强制经过网关代理。重启网关后生效。'
+                  : '继承全局 network_mode；需要单独绕开代理时选「直连」。'}
+            </span>
+          </div>
+          <div className="form-grid">
             <label>并发上限</label>
             <input
               type="number"
@@ -895,4 +916,10 @@ export default function ProvidersPage() {
       )}
     </div>
   );
+}
+
+// 只用于把 Base URL 里的主机名展示给用户看：真正写进 NO_PROXY 的是后端
+// 从同一份配置推导出来的主机，前端不做二次加工。
+function hostnameOf(url) {
+  try { return new URL(String(url)).hostname; } catch { return ''; }
 }

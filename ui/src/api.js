@@ -64,6 +64,7 @@ export const api = {
   networkSettings: () => request('/api/network/settings'),
   setNetworkSettings: (settings) => request('/api/network/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   overview: () => request('/api/overview'),
+  diagnostics: () => request('/api/diagnostics'),
   catalog: () => request('/api/catalog'),
   catalogHistory: (limit = 50) => request(`/api/catalog/history?limit=${limit}`),
   catalogSettings: () => request('/api/catalog/settings'),

@@ -17,15 +17,21 @@ import { adminAuth, localAuth } from './middleware/auth.js';
 // admin 路由必须调用 app.saveConfig()（而不是直接 import saveConfig）来落盘，
 // 这样测试传入 configPath 指向临时文件时，写入也会落在同一个隔离路径，
 // 不会碰到真实的 config/providers.json。
-export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath } = {}) {
+export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
   const persistentLogPath = logPath || path.join(ROOT, 'logs', 'gateway.jsonl');
+  // 健康/冷却快照跟配置文件放同一目录：测试传临时 configPath 时，落盘路径
+  // 自动落到同一个临时目录，不会写进开发机的真实 logs/。真实运行时就是
+  // config/health.json（已在 .gitignore 中）。
+  const healthFilePath = healthPath || path.join(path.dirname(configPath), 'health.json');
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
     ewmaAlpha: cfg.gateway.health_ewma_alpha,
     failureThreshold: cfg.gateway.failure_threshold,
+    persistPath: healthFilePath,
   });
+  health.load();
   const logs = new LogRing(cfg.gateway.max_log_entries, {
     filePath: cfg.gateway.persistent_logs === true ? persistentLogPath : null,
     maxFileBytes: cfg.gateway.max_log_file_bytes,

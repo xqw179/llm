@@ -22,6 +22,7 @@ import {
   redactSecretValue,
 } from '../security/secrets.js';
 import { buildTransferExport, validateTransferImport } from './transfer.js';
+import { healthAlerts, routeRedundancy } from '../core/healthReport.js';
 
 // 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
@@ -77,6 +78,7 @@ export function createAdminRouter(app) {
       ...(p.cost_usd !== undefined && p.cost_usd !== '' ? { cost_usd: Number(p.cost_usd) } : {}),
     };
     if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
+    if (p.network && p.network !== 'inherit') provider.network = p.network;
     persistConfigMutation(() => app.cfg.providers.push(provider));
     res.status(201).json(maskProvider(provider));
   });
@@ -610,6 +612,12 @@ export function createAdminRouter(app) {
       mgw_proxy: app.cfg.gateway.mgw_proxy || '',
       network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
       mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
+      // 当前磁盘配置推导出的直连主机：手工白名单 + provider.network=direct，
+      // 减去 provider.network=proxy。它描述"下次重启后"的 NO_PROXY，而不是
+      // 本进程正在用的环境变量——两者可能不同，所以单独给个字段说明。
+      proxy_bypass: [...(app.cfg.gateway.proxy_bypass || [])],
+      derived_bypass: bypassHosts(app.cfg),
+      applied_no_proxy: process.env.NO_PROXY || '',
     });
   });
 
@@ -639,6 +647,15 @@ export function createAdminRouter(app) {
   router.get('/config/export/redacted', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(redactedConfig(app.cfg));
+  });
+
+  // 一键诊断包：把"出事时要看的东西"打包成一个 JSON，供离线分析或直接发给
+  // 别人看。凭据全部走 redactedConfig 的掩码路径，日志本身也不含请求体。
+  router.get('/diagnostics', (req, res) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="llm-gateway-diagnostics-${stamp}.json"`);
+    res.json(buildDiagnostics(app));
   });
 
   // Make accidental raw-export attempts explicit instead of leaving room for
@@ -774,6 +791,7 @@ function maskProvider(p) {
     enabled: p.enabled,
     timeout_ms: p.timeout_ms,
     max_concurrency: p.max_concurrency,
+    network: p.network || 'inherit',
     headers: maskProviderHeaders(p.headers),
     paths: { ...(p.paths || {}) },
     cost_usd: p.cost_usd ?? null,
@@ -843,6 +861,86 @@ function validateGatewayPatch(patch) {
     }
   }
   return null;
+}
+
+// 出站直连主机：与 scripts/start-with-proxy.ps1 的 Get-BypassHosts 保持一致。
+// priority 是 proxy > direct > 手工白名单：显式要求走代理的 provider 不能被
+// 白名单"顺手"放行，否则改一处配置会被另一处悄悄覆盖。
+function hostOfUrl(value) {
+  try { return new URL(String(value)).hostname || null; } catch { return null; }
+}
+
+function bypassHosts(cfg) {
+  const forced = new Set();
+  const direct = new Set();
+  for (const provider of cfg.providers || []) {
+    const host = hostOfUrl(provider.base_url);
+    if (!host) continue;
+    if (provider.network === 'proxy') forced.add(host);
+    else if (provider.network === 'direct') direct.add(host);
+  }
+  const manual = (cfg.gateway?.proxy_bypass || [])
+    .map((host) => String(host).trim())
+    .filter(Boolean);
+  return [...new Set([...manual, ...direct])].filter((host) => !forced.has(host));
+}
+
+function buildDiagnostics(app) {
+  const cfg = app.cfg;
+  const snapshot = app.health.snapshot();
+  const routes = cfg.routes || {};
+  const catalogEntries = app.modelCatalog?.entries?.() || [];
+  return {
+    format: 'llm-local-diagnostics-v1',
+    generated_at: new Date().toISOString(),
+    redacted: true,
+    runtime: {
+      node: process.versions.node,
+      platform: `${process.platform}-${process.arch}`,
+      pid: process.pid,
+      uptime_seconds: Math.round(process.uptime()),
+      host: cfg.gateway.host,
+      port: cfg.gateway.port,
+      network_mode: cfg.gateway.network_mode,
+      // 进程真实生效的代理环境（与磁盘配置可能不同，重启前一直是旧值）
+      applied_no_proxy: process.env.NO_PROXY || '',
+      node_use_env_proxy: process.env.NODE_USE_ENV_PROXY || '',
+    },
+    counts: {
+      providers: cfg.providers.length,
+      enabled_providers: cfg.providers.filter((p) => p.enabled !== false).length,
+      routes: Object.keys(routes).length,
+      health_entries: snapshot.length,
+      catalog_models: catalogEntries.length,
+    },
+    routing: {
+      strategy: cfg.gateway.routing_strategy || 'priority',
+      profile: cfg.gateway.routing_profile || 'balanced',
+      exploration_interval: cfg.gateway.routing_exploration_interval ?? 20,
+      failure_threshold: cfg.gateway.failure_threshold,
+      cooldown_error_ms: cfg.gateway.cooldown_error_ms,
+      cooldown_auth_ms: cfg.gateway.cooldown_auth_ms,
+    },
+    network: {
+      mode: cfg.gateway.network_mode || 'proxy-all',
+      mgw_proxy: cfg.gateway.mgw_proxy || '',
+      proxy_bypass: [...(cfg.gateway.proxy_bypass || [])],
+      derived_bypass: bypassHosts(cfg),
+    },
+    // 与首页横幅同源：诊断包必须能回答"面板上那条告警是怎么来的"
+    health_alerts: healthAlerts(snapshot, routes),
+    redundancy: routeRedundancy(cfg),
+    health: snapshot,
+    catalog: {
+      last_scanned_at: catalogEntries.reduce((latest, e) => (!latest || e.scanned_at > latest ? e.scanned_at : latest), null),
+      events: (app.modelCatalog?.events?.() || []).slice(-30).reverse(),
+    },
+    logs: {
+      status: app.logs.status(),
+      recent: app.logs.list(100),
+    },
+    config: redactedConfig(cfg),
+  };
 }
 
 function redactedConfig(cfg) {

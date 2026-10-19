@@ -21,6 +21,7 @@
     "default_max_tokens": 8192,
     "network_mode": "proxy-all",
     "mgw_proxy": "",
+    "proxy_bypass": [],
     "cowagent_enabled": false
   },
   "providers": [
@@ -31,6 +32,7 @@
       "base_url": "https://api-gateway.merge.dev/v1",
       "api_key": "${MERGE_API_KEY}",
       "enabled": true,
+      "network": "inherit",
       "timeout_ms": 120000,
       "max_concurrency": 4,
       "headers": {

@@ -18,6 +18,9 @@ Anthropic Messages 三种客户端协议归一到同一套模型路由，并支�
 - 首页区分已注册、上游声明和已实际验证健康的模型；扫描结果跨重启保留。
 - 用量总账会写入 `logs/usage-ledger.json`，按 UTC 日聚合 token/cost；请求日志可按大小轮转落盘。
 - 默认保持优先级路由，也可启用按均衡、可靠性、延迟或成本优化的自适应路由；首页会展示当前选择及原因，provider 与单路由均可设置并发上限。
+- 首页「稳定性体检」按 (provider, model) 汇总失败率，并单独列出没有兜底的单候选模型；
+  `GET /api/diagnostics` 可导出一份脱敏诊断包（运行时、健康快照、告警、路由冗余、最近日志）。
+- provider 可单独声明出站网络策略（`inherit` / `direct` / `proxy`）：标为 `direct` 的主机在启动时写入 `NO_PROXY`，用于「代理节点对某个上游直接 RST、但本机直连正常」的场景。
 - 模型目录支持安全持久化、手动/定时扫描及新增、移除、失败、恢复历史；定时扫描默认关闭。
 
 ## 环境要求
@@ -149,6 +152,7 @@ Windows 登录自启可把 `scripts/start.vbs` 的快捷方式放入当前用户
       "base_url": "https://example.com/v1",
       "api_key": "upstream-secret",
       "enabled": true,
+      "network": "inherit",
       "timeout_ms": 120000,
       "max_concurrency": 4,
       "headers": {}
@@ -194,6 +198,26 @@ EWMA 延迟、已观测成本和选择次数排序。`routing_profile` 可选 `b
 首页会显示当前文件、轮转数量与磁盘余量告警。配置热重载可更新这些运行参数。
 从旧版 UsageLedger 迁移时无法还原逐日历史，旧累计会标为估算；迁移后的新请求按
 完整 UTC 日期精确记入日桶。
+
+### 出站网络策略
+
+`network` 是 provider 级出站策略，默认 `inherit`（跟随 `gateway.network_mode`）：
+
+| 取值 | 行为 |
+|---|---|
+| `inherit` | 跟随全局模式；`proxy-all` 下走代理，`split` 下直连 |
+| `direct` | 该 provider 的主机写入 `NO_PROXY`，始终直连 |
+| `proxy` | 即使主机出现在 `gateway.proxy_bypass` 里也强制走代理 |
+
+直连名单 = `gateway.proxy_bypass`（手工维护的主机名）∪ 所有 `network: "direct"` 的
+provider 主机，再减去 `network: "proxy"` 的主机。它由启动脚本在进程启动时计算并
+注入 `NO_PROXY`，**改动后需要重启网关**。`GET /api/network/settings` 同时返回：
+
+- `derived_bypass`：按当前磁盘配置推导出的名单（下次启动生效）
+- `applied_no_proxy`：本进程真实生效的 `NO_PROXY`（可能是重启前的旧值）
+
+两者不一致说明有未重启的改动。典型用法：代理节点对某个上游直接 RST 或返回
+Cloudflare 403，而本机直连正常——把那个 provider 设为 `direct` 即可。
 
 ## 调用示例
 
@@ -246,6 +270,7 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 - `/api/logs`：当前进程请求日志环；`/api/logs/status` 返回安全的落盘/磁盘状态。
 - `/api/usage`：持久化 token 总账；`since_days` 返回精确日桶窗口总量。
 - `/api/config/export/redacted`：只读脱敏配置导出。
+- `/api/diagnostics`：脱敏诊断包（运行时、健康快照、失败率告警、路由冗余、最近 100 条请求日志），用于离线排障。
 - `/api/spend`：仅统计当前进程日志环中仍保留的 `usage.cost`，不是持久账单。
 - `/api/test`：从管理面板发起单次协议测试。
 - `/api/reload`：从磁盘立即热重载配置。

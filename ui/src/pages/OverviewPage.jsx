@@ -17,6 +17,7 @@ export default function OverviewPage() {
   const [catalogSaving, setCatalogSaving] = useState(false);
   const [catalogDraft, setCatalogDraft] = useState({ enabled: false, intervalMinutes: 360 });
   const [scanning, setScanning] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
   const [net, setNet] = useState(null);
   const [netDraft, setNetDraft] = useState(null);
   const [netSaving, setNetSaving] = useState(false);
@@ -90,6 +91,25 @@ export default function OverviewPage() {
     catch (e) { setError(e.message); }
     finally { setScanning(false); }
   }
+  // 诊断包：把健康快照、失败率告警、无兜底模型、脱敏配置和最近日志一次性
+  // 拉下来存成文件。出问题时先存证再排查，比事后翻日志环可靠。
+  async function downloadDiagnostics() {
+    setDiagBusy(true);
+    try {
+      const bundle = await api.diagnostics();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `llm-gateway-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.ok('诊断包已下载（凭据已脱敏）');
+    } catch (e) { toast.err(e.message); }
+    finally { setDiagBusy(false); }
+  }
   const sidecarLabel = !sidecar ? '未知' : sidecar.status === 'online' ? '在线' : sidecar.status === 'not_required' ? '未需要' : sidecar.status === 'blocked' ? '身份阻塞' : '离线';
   return (
     <div>
@@ -100,6 +120,7 @@ export default function OverviewPage() {
       {error && <div className="alert err">无法读取管理状态：{error}。请确认网关在线并填写正确的管理面板 Key。</div>}
       {gateway && <QuickConnect gateway={gateway} />}
       <HealthDashboard />
+      <FleetHealth data={data} />
       <div className="overview-grid">
         <Stat label="Providers" value={`${c.enabled_providers ?? 0} / ${c.providers ?? 0}`} hint="已启用 / 已配置" />
         <Stat label="已注册路由模型" value={c.registered_models ?? 0} hint="配置中存在的模型 ID" />
@@ -197,7 +218,10 @@ export default function OverviewPage() {
       </div>
       {(data.catalog?.events || []).length > 0 && <div className="card compact overview-card"><strong>最近模型变化</strong><div className="catalog-events">{data.catalog.events.slice(0, 12).map((event, index) => <div key={`${event.time}-${event.provider_id}-${event.model_id || ''}-${index}`}><span className="observe-hint">{fmtLogTime(event.time)}</span><code>{event.provider_id}</code><span>{eventLabel(event)}</span>{event.model_id && <code>{event.model_id}</code>}</div>)}</div></div>}
       <div className="card compact overview-card">
-        <div className="row between"><strong>运行状态</strong><span className={`badge ${sidecar?.status === 'online' || sidecar?.status === 'not_required' ? 'ok' : 'warn'}`}>Merge sidecar：{sidecarLabel}</span></div>
+        <div className="row between"><strong>运行状态</strong><div className="row">
+          <button className="btn secondary" onClick={downloadDiagnostics} disabled={diagBusy}>{diagBusy ? '打包中…' : '下载诊断包'}</button>
+          <span className={`badge ${sidecar?.status === 'online' || sidecar?.status === 'not_required' ? 'ok' : 'warn'}`}>Merge sidecar：{sidecarLabel}</span>
+        </div></div>
         {sidecar?.reason && <div className="observe-hint overview-reason">{sidecar.reason}</div>}
         <div className="runtime-strip">
           <span>路由策略：<b>{data.runtime?.routing_strategy === 'adaptive' ? '自适应' : '优先级'}</b></span>
@@ -249,6 +273,55 @@ export default function OverviewPage() {
             {netDraft.network_mode === 'split' && !netDraft.mgw_proxy.trim() && ' 注意：分流模式下 sidecar 无代理，merge 上游可能被 Cloudflare 拦截。'}
             保存写入配置文件，完整生效需重启网关。
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 稳定性体检：把"正在坏但还没坏透"的情况摆到首页。两类信号分开显示——
+// 失败率异常是已经在流血，单候选是还没有兜底；混在一起会让人分不清优先级。
+function FleetHealth({ data }) {
+  const alerts = data.health_alerts || [];
+  const redundancy = data.redundancy || {};
+  const singles = redundancy.single_candidate_models || [];
+  const unavailable = redundancy.models_without_candidates || [];
+  if (!alerts.length && !singles.length && !unavailable.length) return null;
+  return (
+    <div className="card compact overview-card">
+      <div className="row between">
+        <strong>稳定性体检</strong>
+        <span className="observe-hint">统计窗口为本进程启动至今</span>
+      </div>
+      {alerts.length > 0 && (
+        <div className="fleet-block">
+          <div className="row">
+            <span className="badge err">{alerts.length} 个组合失败率异常</span>
+            <span className="observe-hint">失败率 ≥ 20% 且样本 ≥ 10 次</span>
+          </div>
+          <div className="fleet-rows">
+            {alerts.slice(0, 8).map((a) => (
+              <div className="fleet-row" key={`${a.provider_id}::${a.model}`}>
+                <code>{a.model}</code>
+                <span className="observe-hint">{a.provider_id}</span>
+                <span className="badge err">{Math.round(a.failure_rate * 100)}%</span>
+                <span className="observe-hint">{a.failures}/{a.attempts} 次失败{a.last_error ? ` · ${a.last_error}` : ''}</span>
+              </div>
+            ))}
+          </div>
+          {alerts.length > 8 && <div className="observe-hint">另有 {alerts.length - 8} 个组合未显示，完整清单见诊断包</div>}
+        </div>
+      )}
+      {unavailable.length > 0 && (
+        <div className="fleet-block">
+          <div className="row"><span className="badge err">{unavailable.length} 个模型没有可用候选</span><span className="observe-hint">调用必然失败</span></div>
+          <div className="trust-list">{unavailable.slice(0, 30).map((model) => <code key={model} className="model-chip">{model}</code>)}</div>
+        </div>
+      )}
+      {singles.length > 0 && (
+        <div className="fleet-block">
+          <div className="row"><span className="badge warn">{singles.length} 个模型只有单候选</span><span className="observe-hint">该 provider 一挂，这个模型就没有兜底</span></div>
+          <div className="trust-list">{singles.slice(0, 30).map((s) => <span key={s.model} className="trust-chip"><code>{s.model}</code> · {s.provider_name}</span>)}</div>
         </div>
       )}
     </div>

@@ -723,3 +723,12 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   .scan-section-title { flex-wrap: wrap; }
   .addable-filter { width: min(100%, 170px); }
 }
+
+/* 首页「稳定性体检」：失败率告警与无兜底模型 */
+.fleet-block { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.fleet-rows { display: flex; flex-direction: column; gap: 4px; }
+.fleet-row { display: grid; grid-template-columns: minmax(140px, 1.4fr) minmax(90px, 0.8fr) 56px minmax(160px, 1.6fr); align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--border, rgba(0,0,0,.08)); border-radius: 8px; }
+.fleet-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) {
+  .fleet-row { grid-template-columns: 1fr; gap: 2px; }
+}

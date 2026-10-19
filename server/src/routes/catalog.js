@@ -1,6 +1,7 @@
 import express from 'express';
 import { catalogView, scanProviders, sidecarStatus } from '../core/modelCatalog.js';
 import { previewRoute } from '../core/router.js';
+import { healthAlerts, routeRedundancy } from '../core/healthReport.js';
 
 // Read-only inventory and aggregate status for the dashboard. The route does
 // not return provider objects, URLs, headers, or any credential material.
@@ -54,6 +55,10 @@ export function createCatalogRouter(app) {
       upstream_models: catalog.models,
       healthy_models: [...healthy].sort(),
       model_trust: modelTrust,
+      // 两个"体检"结论：一直失败的组合、没有兜底的模型。首页用它们做横幅，
+      // 诊断包用同一份数据，避免两处口径分叉。
+      health_alerts: healthAlerts(health, routes),
+      redundancy: routeRedundancy(app.cfg),
       routing_previews: registeredModels.map((model) => previewRoute(app.cfg, app.health, model)),
       provider_status: providers.map((p) => ({
         id: p.id, name: p.name || p.id, type: p.type, enabled: p.enabled !== false,

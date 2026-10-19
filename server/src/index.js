@@ -129,6 +129,7 @@ async function shutdown(signal) {
       // process.exit() 不会等待 finally；强退前逐项 best-effort 清理，避免
       // UsageLedger 尚未落盘、sidecar 孤儿和陈旧 runtime 文件残留。
       try { app.ledger.flush(); } catch {}
+      try { app.health?.flush(); } catch {}
       try { app.catalogScheduler?.stop(); } catch {}
       try { stopMgwProxy(); } catch {}
       try { stopCowAgent(); } catch {}
@@ -151,6 +152,7 @@ async function shutdown(signal) {
 
       // UsageLedger 默认延迟 2 秒写盘；优雅退出必须在进程结束前同步刷完。
       app.ledger.flush();
+      try { app.health?.flush(); } catch {}
       try { fs.unlinkSync(runtimePath); } catch {}
     } catch (err) {
       closeError = closeError || err;

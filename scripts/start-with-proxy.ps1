@@ -41,12 +41,37 @@ function Assert-ProxyNodeVersion {
 }
 
 function Merge-NoProxy {
-    param([string]$Existing)
+    param([string]$Existing, [string[]]$Extra = @())
     $items = @($Existing -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    foreach ($loopback in @('127.0.0.1', 'localhost', '::1')) {
-        if ($items -notcontains $loopback) { $items += $loopback }
+    # 配置里的直连域名（gateway.proxy_bypass）优先于全代理：代理节点对个别上游
+    # 会直接 RST 或返回 Cloudflare 403，但本机直连正常，这类域名必须绕开代理。
+    foreach ($entry in @(@($Extra) + @('127.0.0.1', 'localhost', '::1'))) {
+        $hostName = ([string]$entry).Trim()
+        if (-not $hostName) { continue }
+        if ($items -notcontains $hostName) { $items += $hostName }
     }
     return $items -join ','
+}
+
+# 直连主机清单，与 server/src/routes/admin.js 的 bypassHosts() 同一套规则：
+# 手工白名单 + provider.network="direct" 的主机；provider.network="proxy" 的
+# 主机即使出现在白名单里也会被剔除（显式走代理优先）。
+function Get-BypassHosts {
+    param($Cfg)
+    if (-not $Cfg) { return @() }
+    $forced = @{}
+    $derived = @()
+    foreach ($provider in @($Cfg.providers)) {
+        if (-not $provider -or -not $provider.base_url) { continue }
+        try { $hostName = ([Uri]([string]$provider.base_url)).Host } catch { continue }
+        if (-not $hostName) { continue }
+        if ($provider.network -eq 'proxy') { $forced[$hostName] = $true }
+        elseif ($provider.network -eq 'direct') { $derived += $hostName }
+    }
+    $manual = @($Cfg.gateway.proxy_bypass | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    return @((@($manual) + @($derived)) |
+        Where-Object { $_ -and -not $forced.ContainsKey($_) } |
+        Select-Object -Unique)
 }
 
 # 读 UI 持久化的网络设置；文件缺失/损坏时按"无配置"处理，走默认值。
@@ -56,8 +81,9 @@ function Get-ConfigNetworkDefaults {
     try {
         $cfg = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
         return @{
-            Mode  = [string]$cfg.gateway.network_mode
-            Proxy = [string]$cfg.gateway.mgw_proxy
+            Mode   = [string]$cfg.gateway.network_mode
+            Proxy  = [string]$cfg.gateway.mgw_proxy
+            Bypass = Get-BypassHosts -Cfg $cfg
         }
     } catch {
         Write-Host "[start-with-proxy] 读取 config/providers.json 网络配置失败，按默认值处理: $($_.Exception.Message)"
@@ -127,7 +153,7 @@ try {
             Remove-Item "Env:$name" -ErrorAction SilentlyContinue
         }
         Remove-Item Env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue
-        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
+        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY -Extra $configNet.Bypass
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'
         Write-Host "[start-with-proxy] 分流模式: Node providers 直连; merge sidecar 代理=$effectiveProxy; CPA 使用自身配置"
     } else {
@@ -135,7 +161,7 @@ try {
         $env:HTTP_PROXY = $effectiveProxy
         $env:HTTPS_PROXY = $effectiveProxy
         $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $null
-        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
+        $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY -Extra $configNet.Bypass
         $env:NODE_USE_ENV_PROXY = '1'
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'proxy-all'
         Write-Host "[start-with-proxy] 全代理模式: HTTP(S)_PROXY=$effectiveProxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"

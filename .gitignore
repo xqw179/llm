@@ -4,9 +4,12 @@ ui/dist/
 playwright-report/
 test-results/
 config/providers.json
+# provider 健康/冷却快照：本机运行态，换机器没有意义，也不该跟着配置走
+config/health.json
 logs/
 *.local
 .env
+.workbuddy/
 
 # CLIProxyAPI 本机运行时：二进制、OAuth 凭据、配置、日志和管理状态不入库
 .zcode/

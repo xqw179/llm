@@ -1,8 +1,45 @@
 // provider+model 级别的健康状态：连续失败计数、冷却截止时间、最近错误
+import fs from 'node:fs';
+import path from 'node:path';
+
+const HEALTH_FILE_FORMAT = 'llm-local-health-v1';
+// 只恢复这些字段：磁盘文件可能被手工改过或被旧版本写入，逐字段挑比整体
+// 展开安全——展开会把未知字段带进运行态，也会让 NaN/字符串污染打分。
+const NUMERIC_FIELDS = [
+  'consecutive_failures', 'cooldown_until', 'successes', 'failures',
+  'ewma_latency_ms', 'cost_samples', 'total_cost_usd', 'ewma_cost_usd',
+  'last_cost_usd', 'selections', 'last_success_at', 'last_failure_at', 'last_selected_at',
+];
+
+function blankEntry(providerId, model) {
+  return {
+    provider_id: providerId,
+    model,
+    consecutive_failures: 0,
+    cooldown_until: 0,
+    last_error: null,
+    last_success_at: null,
+    last_failure_at: null,
+    successes: 0,
+    failures: 0,
+    ewma_latency_ms: null,
+    // 只记录数值型、非负的上游 usage.cost；不保存请求内容或凭据。
+    cost_samples: 0,
+    total_cost_usd: 0,
+    ewma_cost_usd: null,
+    last_cost_usd: null,
+    selections: 0,
+    last_selected_at: null,
+  };
+}
+
 export class HealthStore {
   constructor({
     cooldownErrorMs = 60000, cooldownAuthMs = 300000, now = Date.now,
     ewmaAlpha = 0.2, failureThreshold = 3,
+    // 健康/冷却落盘路径。为空表示纯内存（测试默认）。重启后仍能知道「哪个
+    // provider 昨天一直在挂」比冷启动清零更有用，否则事故一重启就断档。
+    persistPath = null, persistMaxAgeMs = 7 * 24 * 60 * 60 * 1000, persistDebounceMs = 2000,
   } = {}) {
     this.map = new Map();
     this.cooldownErrorMs = cooldownErrorMs;
@@ -12,6 +49,11 @@ export class HealthStore {
     // 连续失败多少次才进入冷却。单次偶发抖动（5xx/超时/网络错误）只计数不冷却，
     // 避免一个健康 provider 被一次抖动踢出候选。成功一次即清零计数。
     this.failureThreshold = Math.max(1, Math.floor(Number(failureThreshold) || 3));
+    this.persistPath = persistPath || null;
+    this.persistMaxAgeMs = Math.max(60000, Number(persistMaxAgeMs) || 7 * 24 * 60 * 60 * 1000);
+    this.persistDebounceMs = Math.max(0, Number(persistDebounceMs) || 0);
+    this._persistTimer = null;
+    this._persistWarned = false;
   }
 
   key(providerId, model) {
@@ -20,27 +62,7 @@ export class HealthStore {
 
   entry(providerId, model) {
     const k = this.key(providerId, model);
-    if (!this.map.has(k)) {
-      this.map.set(k, {
-        provider_id: providerId,
-        model,
-        consecutive_failures: 0,
-        cooldown_until: 0,
-        last_error: null,
-        last_success_at: null,
-        last_failure_at: null,
-        successes: 0,
-        failures: 0,
-        ewma_latency_ms: null,
-        // 只记录数值型、非负的上游 usage.cost；不保存请求内容或凭据。
-        cost_samples: 0,
-        total_cost_usd: 0,
-        ewma_cost_usd: null,
-        last_cost_usd: null,
-        selections: 0,
-        last_selected_at: null,
-      });
-    }
+    if (!this.map.has(k)) this.map.set(k, blankEntry(providerId, model));
     return this.map.get(k);
   }
 
@@ -55,6 +77,7 @@ export class HealthStore {
     e.successes += 1;
     this._observeLatency(e, durationMs);
     this._observeCost(e, meta && typeof meta === 'object' ? (meta.cost_usd ?? meta.cost) : null);
+    this.schedulePersist();
   }
 
   // cooldownDisabled 由调用方从路由条目配置传入（router 在记录失败时
@@ -71,13 +94,14 @@ export class HealthStore {
     this._observeLatency(e, durationMs);
     // grace 期内只累计失败次数，不进入冷却：一次偶发抖动不该把健康 provider
     // 踢出候选。达到阈值才开始冷却，之后每次失败仍按指数退避延长。
-    if (e.consecutive_failures < this.failureThreshold) return;
-    if (cooldownDisabled) return; // 计数照记，但不冷却
-    const base = kind === 'auth_failed' ? this.cooldownAuthMs : this.cooldownErrorMs;
-    // 阈值之上的第 1 次失败算 base，之后每次翻倍，上限 10 分钟
-    const over = e.consecutive_failures - this.failureThreshold + 1;
-    const backoff = Math.min(base * Math.pow(2, Math.min(over - 1, 4)), 600000);
-    e.cooldown_until = now + backoff;
+    if (e.consecutive_failures >= this.failureThreshold && !cooldownDisabled) {
+      const base = kind === 'auth_failed' ? this.cooldownAuthMs : this.cooldownErrorMs;
+      // 阈值之上的第 1 次失败算 base，之后每次翻倍，上限 10 分钟
+      const over = e.consecutive_failures - this.failureThreshold + 1;
+      const backoff = Math.min(base * Math.pow(2, Math.min(over - 1, 4)), 600000);
+      e.cooldown_until = now + backoff;
+    }
+    this.schedulePersist();
   }
 
   _observeLatency(e, durationMs) {
@@ -104,6 +128,7 @@ export class HealthStore {
     const e = this.entry(providerId, model);
     e.selections += 1;
     e.last_selected_at = at;
+    this.schedulePersist();
   }
 
   selectionCount(model) {
@@ -114,12 +139,11 @@ export class HealthStore {
 
   stats(providerId, model) {
     const e = this.map.get(this.key(providerId, model));
-    return e ? { ...e } : {
-      provider_id: providerId, model, consecutive_failures: 0, cooldown_until: 0,
-      successes: 0, failures: 0, ewma_latency_ms: null, selections: 0,
-      cost_samples: 0, total_cost_usd: 0, ewma_cost_usd: null, last_cost_usd: null,
-      last_success_at: null, last_failure_at: null, last_selected_at: null,
-    };
+    if (e) return { ...e };
+    // 未记录过的组合沿用旧的默认快照形状（不含 last_error / cooldown_disabled）：
+    // router 的冷启动打分依赖字段集合稳定，多出来的字段会让调用方误判"有样本"。
+    const { last_error, cooldown_disabled, ...blank } = blankEntry(providerId, model);
+    return blank;
   }
 
   isAvailable(providerId, model, now = this.now()) {
@@ -174,5 +198,84 @@ export class HealthStore {
   // 否则已经累积失败的条目不会立刻反映「现在豁免了」
   applyRouteCooldownFlag(providerId, model, disabled) {
     this.markCooldownDisabled(providerId, model, disabled);
+  }
+
+  // ===== 持久化 =====
+  // 目的不是「记住所有细节」，而是让重启后仍能回答：哪个 provider 昨天一直在
+  // 挂、冷却到几点。因此只恢复最近 persistMaxAgeMs 内有过活动的条目。
+  load() {
+    if (!this.persistPath) return 0;
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(this.persistPath, 'utf8'));
+    } catch {
+      return 0; // 首次启动、文件损坏都不是错误：从零开始即可
+    }
+    const entries = Array.isArray(raw?.entries) ? raw.entries : [];
+    const now = this.now();
+    let restored = 0;
+    for (const item of entries) {
+      if (!item || typeof item.provider_id !== 'string' || typeof item.model !== 'string') continue;
+      const last = Math.max(Number(item.last_success_at) || 0, Number(item.last_failure_at) || 0);
+      if (!last || now - last > this.persistMaxAgeMs) continue;
+      const e = blankEntry(item.provider_id, item.model);
+      for (const field of NUMERIC_FIELDS) {
+        const n = Number(item[field]);
+        if (Number.isFinite(n) && n >= 0) e[field] = n;
+      }
+      // 归档时还没到期的冷却才有意义；已经过期的归零，快照里不会出现
+      // 「available=false 但 cooldown_until 在过去」这种自相矛盾的状态。
+      if (e.cooldown_until <= now) e.cooldown_until = 0;
+      e.last_error = typeof item.last_error === 'string' ? item.last_error : null;
+      e.cooldown_disabled = item.cooldown_disabled === true;
+      this.map.set(this.key(e.provider_id, e.model), e);
+      restored += 1;
+    }
+    return restored;
+  }
+
+  // 原子写：先写临时文件再 rename。直接覆盖的话，进程在写一半时被杀会留下
+  // 半个 JSON，下一次启动 load() 只能当损坏处理，等于丢掉全部历史。
+  save() {
+    if (!this.persistPath) return false;
+    try {
+      const payload = {
+        format: HEALTH_FILE_FORMAT,
+        saved_at: this.now(),
+        entries: [...this.map.values()],
+      };
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
+      const tmp = `${this.persistPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload));
+      fs.renameSync(tmp, this.persistPath);
+      return true;
+    } catch (err) {
+      // 磁盘满/只读不该影响推理主链路：健康数据是观测资产，丢了能重新积累。
+      if (!this._persistWarned) {
+        this._persistWarned = true;
+        console.warn(`[health] 健康状态落盘失败（后续静默重试）: ${err.message}`);
+      }
+      return false;
+    }
+  }
+
+  // 每个请求都会改计数，逐次写盘会把磁盘打满；这里做去抖，只在安静
+  // persistDebounceMs 之后落一次。unref 保证定时器不会拖住进程退出。
+  schedulePersist() {
+    if (!this.persistPath) return;
+    if (this._persistTimer) return;
+    this._persistTimer = setTimeout(() => {
+      this._persistTimer = null;
+      this.save();
+    }, this.persistDebounceMs);
+    this._persistTimer.unref?.();
+  }
+
+  flush() {
+    if (this._persistTimer) {
+      clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
+    return this.save();
   }
 }

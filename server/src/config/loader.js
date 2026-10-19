@@ -38,6 +38,10 @@ const GATEWAY_DEFAULTS = {
   default_max_tokens: 8192,
   network_mode: 'proxy-all',
   mgw_proxy: '',
+  // 直连白名单：全代理模式下这些主机绕过 HTTP(S)_PROXY。内容按主机名比较，
+  // 与 provider.network === 'direct' 推导出的主机合并后写入 NO_PROXY。
+  // 这里只负责保存和展示，实际生效点在 scripts/start-with-proxy.ps1。
+  proxy_bypass: [],
   // CowAgent 多 Agent 编排 sidecar（9899）。默认关：它要额外装 Python 依赖、
   // 占一个端口，只有真要用 agent 编排时才开。开了之后每个 agent 的模型都走
   // 本网关出口，复用优先级/健康度/冷却与用量统计。
@@ -89,6 +93,14 @@ export function validateProviderConfig(provider, { partial = false } = {}) {
   if (Object.hasOwn(provider, 'name') && typeof provider.name !== 'string') return 'name 必须是字符串';
   if (Object.hasOwn(provider, 'api_key') && typeof provider.api_key !== 'string') return 'api_key 必须是字符串';
   if (Object.hasOwn(provider, 'enabled') && typeof provider.enabled !== 'boolean') return 'enabled 必须是布尔值';
+  // 出站策略：inherit 跟随网关；direct 绕过代理直连；proxy 强制走代理。
+  // 代理本身是进程级环境变量（NODE_USE_ENV_PROXY），所以这一项改动需要重启
+  // 网关才会重新计算 NO_PROXY，面板上会明确提示。
+  if (Object.hasOwn(provider, 'network') && provider.network != null) {
+    if (!['inherit', 'direct', 'proxy'].includes(provider.network)) {
+      return 'network 必须是 inherit / direct / proxy 之一';
+    }
+  }
   if (Object.hasOwn(provider, 'timeout_ms')) {
     if (!Number.isFinite(provider.timeout_ms) || provider.timeout_ms <= 0) return 'timeout_ms 必须是正数';
   }
@@ -171,6 +183,15 @@ function validateGateway(gateway) {
   if (typeof gateway.mgw_proxy !== 'string') throw new Error('gateway.mgw_proxy 必须是字符串');
   if (gateway.mgw_proxy && !validHttpUrl(gateway.mgw_proxy)) {
     throw new Error('gateway.mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串');
+  }
+  // NO_PROXY 是逗号分隔的主机名列表；写进 URL 或带端口/路径都不会被匹配到，
+  // 与其让它在启动脚本里静默失效，不如在加载期直接拒绝。
+  if (gateway.proxy_bypass != null) {
+    if (!Array.isArray(gateway.proxy_bypass)) throw new Error('gateway.proxy_bypass 必须是字符串数组');
+    for (const host of gateway.proxy_bypass) {
+      if (typeof host !== 'string' || !host.trim()) throw new Error('gateway.proxy_bypass 的条目必须是非空字符串');
+      if (/[\/\s@?#]/.test(host)) throw new Error(`gateway.proxy_bypass 的条目必须是主机名（不能带协议、端口或路径）: ${host}`);
+    }
   }
   if (typeof gateway.cowagent_enabled !== 'boolean') {
     throw new Error('gateway.cowagent_enabled 必须是布尔值');
