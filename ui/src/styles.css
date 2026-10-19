@@ -772,3 +772,25 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   font-weight: 500;
 }
 .site-missing-btn:hover { background: rgba(127, 119, 221, 0.12) !important; border-color: var(--accent) !important; }
+
+/* 观测页调用趋势：纯 CSS 柱状图，避免为一个图引图表库 */
+.usage-trend-wrap { margin: 4px 0 12px; }
+.usage-trend-tabs { gap: 4px; }
+.usage-trend-tab {
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+  font-size: 11px; padding: 1px 8px; border-radius: 999px; cursor: pointer;
+}
+.usage-trend-tab.active { color: var(--text); border-color: var(--accent); background: rgba(127,119,221,0.12); }
+.usage-trend { display: flex; align-items: flex-end; gap: 3px; height: 76px; margin-top: 6px; }
+.usage-trend-col { flex: 1; min-width: 2px; display: flex; align-items: flex-end; height: 100%; }
+.usage-trend-bar { width: 100%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: 0.75; }
+.usage-trend-col:hover .usage-trend-bar { opacity: 1; }
+.usage-trend-axis { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+/* 快接卡的显示/隐藏按钮 */
+.connect-reveal { font-size: 11px !important; padding: 2px 8px !important; }
+
+/* 免费雷达空状态：扫描前先把"会得到什么"说清楚 */
+.radar-empty { margin-top: 14px; padding: 14px 16px; border: 1px dashed var(--border); border-radius: 8px; }
+.radar-empty-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.radar-empty ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.8; }

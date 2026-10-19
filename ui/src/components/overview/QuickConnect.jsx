@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import CopyButton from '../CopyButton.jsx';
 
 // 首页「快速接入」：三种协议的 Base URL + 推理 API Key，一键复制。
@@ -5,6 +6,9 @@ import CopyButton from '../CopyButton.jsx';
 // 本就用这个 key 鉴权过，没必要再让用户手动填一次同一个值。
 // 环境变量形态（${VAR}）返回的是引用名，不解析，提示用户去环境变量里看。
 export default function QuickConnect({ gateway }) {
+  // 默认掩码：这张卡经常出现在截图/录屏里，而 key 就是本机推理凭据。
+  // 掩码只隐藏显示，复制按钮拿到的仍是真值。
+  const [revealed, setRevealed] = useState(false);
   const apiKey = gateway?.local_api_key || '';
   const isEnv = gateway?.local_api_key_is_env;
   const isDefault = gateway?.local_api_key_is_default;
@@ -38,8 +42,19 @@ export default function QuickConnect({ gateway }) {
         <div className="connect-row">
           <span className="connect-protocol">API Key</span>
           <code className="connect-key full">
-            {hasKey ? apiKey : '未设置（回环监听，推理不需要 key）'}
+            {!hasKey ? '未设置（回环监听，推理不需要 key）' : (revealed || isEnv ? apiKey : maskKey(apiKey))}
           </code>
+          {hasKey && !isEnv && (
+            <button
+              type="button"
+              className="btn secondary connect-reveal"
+              aria-label={revealed ? '隐藏 API Key' : '显示 API Key'}
+              title={revealed ? '隐藏' : '显示'}
+              onClick={() => setRevealed((v) => !v)}
+            >
+              {revealed ? '隐藏' : '显示'}
+            </button>
+          )}
           <CopyButton text={apiKey} title="复制 API Key" disabled={!hasKey} />
         </div>
       </div>
@@ -61,4 +76,11 @@ export default function QuickConnect({ gateway }) {
       )}
     </div>
   );
+}
+
+// 只露头尾各 4 位：足够确认"是不是这把"，又不至于一眼被抄走。
+function maskKey(key) {
+  const value = String(key || '');
+  if (value.length <= 10) return '••••••';
+  return `${value.slice(0, 4)}••••••${value.slice(-4)}`;
 }

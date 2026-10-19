@@ -43,6 +43,8 @@ export default function DailyUsageCard({ usage }) {
         ))}
       </div>
 
+      {days.length > 1 && <UsageTrend days={days} />}
+
       {days.length === 0 ? (
         <span style={{ color: 'var(--muted)', fontSize: 13 }}>总账暂无任何成功请求记录</span>
       ) : (
@@ -71,6 +73,52 @@ export default function DailyUsageCard({ usage }) {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// 调用趋势：总账里本来就有逐日桶，这里只做可视化，不新增接口。
+// 没有数据的日期不会出现在 days 里，所以这是"活跃日"序列——tooltip 里
+// 带日期，避免把间隔当成连续天。
+function UsageTrend({ days }) {
+  const [span, setSpan] = useState(14);
+  const slice = days.slice(0, span).slice().reverse();
+  const max = Math.max(...slice.map((d) => Number(d.calls) || 0), 1);
+  return (
+    <div className="usage-trend-wrap">
+      <div className="row between">
+        <span className="observe-hint">调用趋势 · 最近 {slice.length} 个活跃日</span>
+        <div className="row usage-trend-tabs">
+          {[7, 14, 30].map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={`usage-trend-tab${span === n ? ' active' : ''}`}
+              onClick={() => setSpan(n)}
+            >
+              {n} 天
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="usage-trend" role="img" aria-label={`最近 ${slice.length} 个活跃日的调用量`}>
+        {slice.map((d) => {
+          const calls = Number(d.calls) || 0;
+          return (
+            <div
+              className="usage-trend-col"
+              key={d.date}
+              title={`${d.date} · ${calls} 次 · $${Number(d.cost_usd || 0).toFixed(4)}`}
+            >
+              <div className="usage-trend-bar" style={{ height: `${Math.max(2, (calls / max) * 100)}%` }} />
+            </div>
+          );
+        })}
+      </div>
+      <div className="row between usage-trend-axis">
+        <span>{slice[0]?.date}</span>
+        <span>{slice[slice.length - 1]?.date}</span>
+      </div>
     </div>
   );
 }
