@@ -215,7 +215,9 @@ export function createAdminRouter(app) {
       let outcome;
       try {
         const r = await callProvider(probeProvider, {
-          model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 8,
+          // 16 是常见的上游下限（Atria 明确要求 max_output_tokens >= 16），
+          // 比 8 多几个 token，成本仍然可以忽略，但不会把整站模型误判成不可用。
+          model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 16,
         });
         if (r.ok) {
           // 探活只需要状态码；立即取消 body，避免异常上游借成功响应灌入无界数据。

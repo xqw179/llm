@@ -20,8 +20,11 @@ export function classifyUpstream(status, contentType, bodyText) {
     // clientCaused:请求本身非法,是客户端/网关编码的问题,不是上游故障。
     // handler 据此跳过健康度记录——provider 可能好得很,把 400 记进健康度
     // 会把一个健康 provider 推进冷却,殃及同模型的所有正常流量。
-    // max_tokens 过小这类探测不兼容不能降级为“故障”，但也不该无限换 provider
-    if (lower.includes('max_tokens') || lower.includes('output limit')) {
+    // max_tokens 过小这类探测不兼容不能降级为"故障"，但也不该无限换 provider。
+    // 注意 max_output_tokens 并不包含子串 max_tokens：Atria 这类上游只报前者，
+    // 漏掉的话一次 4 token 的探测会被判成 bad_request —— 既不故障转移，还会让
+    // 「免费雷达」把整站模型标死。
+    if (/max_(output_)?tokens|max_completion_tokens|output limit/.test(lower)) {
       return { kind: 'probe_incompatible', retriable: true, authFailure: false, clientCaused: true };
     }
     return { kind: 'bad_request', retriable: false, authFailure: false, clientCaused: true };

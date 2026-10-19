@@ -56,6 +56,9 @@ test('400 含 max_tokens：probe_incompatible，可重试但仍是客户端引�
     '{"error":{"param":"max_tokens"}}',
     'The maximum output limit is 4096 tokens',
     'max_tokens must be less than 32000',
+    // Atria 只报 max_output_tokens，而这个字符串并不包含子串 max_tokens
+    '{"error":{"message":"field `max_output_tokens` must be at least 16"}}',
+    '{"error":{"param":"max_completion_tokens"}}',
   ]) {
     const info = classifyUpstream(400, 'application/json', body);
     assert.equal(info.kind, 'probe_incompatible', `body=${body}`);
