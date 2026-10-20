@@ -10,7 +10,7 @@ import SettingsPage from './pages/SettingsPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
 import ToastHost from './toast.jsx';
 import { toast } from './toast.jsx';
-import ConfirmDialogHost from './confirm.jsx';
+import ConfirmDialogHost, { confirmAction } from './confirm.jsx';
 import NotificationStrip from './components/NotificationStrip.jsx';
 
 const PAGES = [
@@ -34,6 +34,8 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [pingOk, setPingOk] = useState(null);
   const [keyInput, setKeyInput] = useState(getAdminKey());
+  const [savedKey, setSavedKey] = useState(() => getAdminKey());
+  const [keyRevealed, setKeyRevealed] = useState(false);
   const [security, setSecurity] = useState(null);
   // 全局故障横幅的数据源：App 层只拉轻量日志（30 条/30 秒），与观测页的
   // 3 秒重轮询解耦——横幅只需要「有没有 provider 连败」这一个信号。
@@ -43,6 +45,46 @@ export default function App() {
   useEffect(() => {
     api.ping().then(() => setPingOk(true)).catch(() => setPingOk(false));
   }, []);
+
+  // 侧栏 Key 的状态机：empty（没有可用凭据）/ saved（与已存值一致）/
+  // dirty（改过没存）/ clearing（把已有 Key 清成空，需要二次确认）
+  const trimmedKey = keyInput.trim();
+  const keyState = (() => {
+    if (!savedKey) {
+      return {
+        tone: 'err',
+        label: '未配置',
+        saveLabel: '保存',
+        hint: '管理接口返回 401。仅存本浏览器，换 origin 读不到。',
+      };
+    }
+    if (!trimmedKey) {
+      return { tone: 'warn', label: '待清除', saveLabel: '清除', hint: '保存会删掉本地凭据，之后要重新粘贴。' };
+    }
+    if (trimmedKey !== savedKey) {
+      return { tone: 'warn', label: '未保存', saveLabel: '保存', hint: '点了保存才生效。' };
+    }
+    return { tone: 'ok', label: '已保存', saveLabel: '保存', hint: '仅存本浏览器 localStorage，刷新仍在。' };
+  })();
+
+  async function saveAdminKey() {
+    if (!trimmedKey) {
+      const sure = await confirmAction({
+        title: '清除管理面板 Key',
+        message: '输入框是空的，保存会删掉本浏览器保存的 Key，之后所有管理接口都会返回 401。确认要清除吗？',
+        confirmText: '仍然清除',
+        cancelText: '取消',
+      });
+      if (!sure) return;
+      setAdminKey('');
+      setSavedKey('');
+      toast.ok('已清除本地凭据');
+      return;
+    }
+    setAdminKey(trimmedKey);
+    setSavedKey(trimmedKey);
+    toast.ok('管理面板 Key 已保存，请刷新页面');
+  }
 
   // 横幅轮询：页面隐藏时浏览器定时器自然节流，无需额外可见性处理
   useEffect(() => {
@@ -110,27 +152,49 @@ export default function App() {
           <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
             网关状态：{pingOk == null ? '检测中…' : pingOk ? <span className="badge ok">在线</span> : <span className="badge err">离线</span>}
           </div>
-          <label htmlFor="admin-api-key" style={{ display: 'block', fontSize: 12, color: 'var(--muted)', marginBottom: 4 }}>
-            管理面板 Key
-          </label>
-          <div className="row" style={{ marginBottom: 6, flexWrap: 'nowrap' }}>
+          <div className="row between" style={{ marginBottom: 4 }}>
+            <label htmlFor="admin-api-key" style={{ fontSize: 12, color: 'var(--muted)' }}>
+              管理面板 Key
+            </label>
+            {/* Key 只存在浏览器 localStorage，换 origin（localhost ↔ 127.0.0.1）就
+                读不到了。把状态显式标出来，否则「key 怎么没了」只能靠猜。 */}
+            <span
+              className={`badge ${keyState.tone}`}
+              title={keyState.hint}
+            >
+              {keyState.label}
+            </span>
+          </div>
+          <div className="row" style={{ marginBottom: 4, flexWrap: 'wrap', gap: 4 }}>
             <input
               id="admin-api-key"
-              style={{ flex: 1, minWidth: 0 }}
-              type="password"
+              style={{ flex: '1 1 100%', minWidth: 0 }}
+              type={keyRevealed ? 'text' : 'password'}
               placeholder="admin_api_key"
               value={keyInput}
               onChange={(e) => setKeyInput(e.target.value)}
+              title="只保存在本浏览器 localStorage；换 origin（localhost ↔ 127.0.0.1）会读不到"
             />
+            <button
+              type="button"
+              className="btn secondary"
+              style={{ flex: '0 0 auto' }}
+              title={keyRevealed ? '隐藏' : '显示明文'}
+              onClick={() => setKeyRevealed((v) => !v)}
+            >
+              {keyRevealed ? '隐藏' : '显示'}
+            </button>
             <CopyButton text={keyInput} title="复制管理面板 Key" />
+            <button
+              type="button"
+              className="btn secondary"
+              style={{ flex: '1 1 auto' }}
+              onClick={saveAdminKey}
+            >
+              {keyState.saveLabel}
+            </button>
           </div>
-          <button
-            className="btn secondary"
-            style={{ width: '100%' }}
-            onClick={() => { setAdminKey(keyInput); toast.ok('管理面板 Key 已保存，请刷新页面'); }}
-          >
-            保存
-          </button>
+          <div className="admin-key-hint">{keyState.hint}</div>
         </div>
       </aside>
       {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}

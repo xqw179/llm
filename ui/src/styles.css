@@ -34,6 +34,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .sidebar nav a.active, .sidebar nav button.active { color: var(--text); background: var(--panel-2); border-left: 2px solid var(--accent); }
 .sidebar nav a:hover, .sidebar nav button:hover { color: var(--text); }
 .radar-nav { font-size: 13px; }
+/* 侧栏凭据状态：一眼看出 localStorage 里到底有没有可用 Key */
+.admin-key-hint { font-size: 10.5px; line-height: 1.4; color: var(--muted); margin-top: 4px; }
 
 /* 窄屏抽屉式导航：宽屏下按钮不渲染、侧栏保持静态布局 */
 .nav-toggle { display: none; }
@@ -310,12 +312,48 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .providers-page .providers-card .provider-menu-popover button:focus-visible { background: var(--provider-surface); }
 .provider-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 /* 站点卡片：一个中转站一张卡，协议条目平铺在卡内 */
-.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 10px; }
-.site-card { padding: 9px 12px; }
-.site-card-head { margin-bottom: 6px; }
-.site-card-name { font-size: 13.5px; }
+.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 8px; }
+.site-cards .card { margin-bottom: 0; }
+.site-card { padding: 0; overflow: hidden; }
+.site-card-open { border-color: var(--accent); }
+/* 摘要行整行是按钮：折叠态下每张卡只剩一个可点元素，展开后才出现具体操作 */
+.site-card-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 10px 12px; background: none; border: none; cursor: pointer;
+  text-align: left; color: var(--text); font: inherit;
+}
+.site-card-head:hover { background: var(--panel-2); }
+.site-card-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.site-card-name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.health-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--border); }
+.health-dot--ok { background: var(--ok); }
+.health-dot--warn { background: var(--warn); }
+.health-dot--err { background: var(--err); }
+.health-dot--idle { background: var(--border); }
+.site-proto-dots { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.proto-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; }
+.proto-dot--chat { background: #45d6b0; }
+.proto-dot--resp { background: #c09af2; }
+.proto-dot--anth { background: #f0b45d; }
+.proto-dot-off { opacity: 0.25; }
+.site-health-text { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.site-health-text--err { color: var(--err); }
+.site-health-text--warn { color: var(--warn); }
+.site-card-count { color: var(--muted); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.site-card-chevron { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.site-card-body { padding: 0 12px 10px; border-top: 1px solid var(--border); }
+.site-card-urlrow { display: flex; align-items: center; gap: 6px; padding: 6px 0 2px; }
 .site-card-url { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.site-card-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.site-sections { display: grid; gap: 12px; }
+.site-section-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 2px 0 7px; background: none; border: none; cursor: pointer;
+  color: var(--muted); font-size: 12px;
+}
+.site-section-head:hover { color: var(--text); }
+.site-section-label { color: var(--text); font-size: 12.5px; }
+.site-section-note { color: var(--muted); font-size: 11px; }
+.site-section-chevron { font-size: 11px; width: 11px; color: var(--muted); }
 .site-credential { border-top: 1px solid var(--border); padding-top: 4px; margin-top: 4px; }
 .site-credential-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
 .site-entry {
@@ -572,7 +610,12 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 }
 /* 设置页：三列表单（标签 / 输入 / 说明） */
 .settings-section-title { font-weight: 600; margin-bottom: 8px; }
+/* 数字输入框默认宽度约 186px，会撑破 170px 的网格列并把单位挤到提示文字上 */
+.settings-page .form-grid input[type="number"] { width: 110px; }
+.settings-page .form-grid > div { min-width: 0; }
 .field-err { color: var(--err); font-size: 11px; margin-top: 2px; }
+/* 单位后缀：数字框旁边直接标「分钟/秒/MB」，比在提示文案里埋单位可靠 */
+.field-unit { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .input-err { border-color: var(--err) !important; }
 .log-show-more { width: 100%; margin: 8px 0; font-size: 12px; }
 .usage-days .observe-hint { margin-bottom: 5px; }

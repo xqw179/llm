@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   PROVIDER_TYPES, idForType, stripTypeSuffix, plannedCreates,
   normalizeBaseUrl, siteKeyOf, credentialKeyOf, credentialLabelOf,
-  groupProviders, missingTypes,
+  groupProviders, missingTypes, summarizeHealth, buildSiteSections,
 } from '../ui/src/providerGroups.js';
 
 test('idForType：openai-chat 用裸 id，其余带固定后缀', () => {
@@ -94,4 +94,90 @@ test('groupProviders 分组名：多组凭据（同站不同 key）时退回 hos
   // 凭据层各自保留自己的 name
   assert.equal(group.credentials[0].name, '便宜站 A');
   assert.equal(group.credentials[1].name, '另一个 A');
+});
+
+// ---- 站点卡片摘要与分节：折叠态下用户看到的全部信息都来自这两个函数 ----
+
+const site = (name, members) => ({ key: name, name, members });
+
+test('summarizeHealth：多协议共用一把 key，样本合并后算成功率', () => {
+  const members = [{ id: 'a' }, { id: 'a-anthropic' }];
+  const h = summarizeHealth(members, {
+    a: { successes: 9, failures: 1, latencySum: 800, latencyN: 1, cooling: false },
+    'a-anthropic': { successes: 0, failures: 0, latencySum: 400, latencyN: 1, cooling: false },
+  });
+  assert.equal(h.tone, 'warn', '有失败但不是多数 → warn，不标红');
+  assert.equal(h.text, '成功 9 · 失败 1 · 600ms', '延迟取有样本条目的均值');
+});
+
+test('summarizeHealth：熔断优先于冷却，且优先于成功率', () => {
+  const members = [{ id: 'a', auth_blocked: true }];
+  const h = summarizeHealth(members, {
+    a: { successes: 999, failures: 0, latencySum: 100, latencyN: 1, cooling: true },
+  });
+  assert.equal(h.tone, 'err');
+  assert.match(h.title, /熔断/);
+});
+
+test('summarizeHealth：累计样本里失败多于成功才标红', () => {
+  const members = [{ id: 'a' }];
+  const h = summarizeHealth(members, { a: { successes: 0, failures: 2, latencySum: 0, latencyN: 0, cooling: false } });
+  assert.equal(h.tone, 'err');
+  assert.equal(h.text, '成功 0 · 失败 2');
+});
+
+test('summarizeHealth：没有任何样本时不报警，只显示无样本', () => {
+  const h = summarizeHealth([{ id: 'a' }], {});
+  assert.equal(h.tone, 'idle');
+  assert.equal(h.text, '无样本');
+  assert.equal(h.rate, null);
+});
+
+test('summarizeHealth：健康表里没有该 provider 也不报错', () => {
+  const h = summarizeHealth([{ id: 'ghost' }], undefined);
+  assert.equal(h.tone, 'idle');
+});
+
+test('buildSiteSections：没有分组时退化成启用中/已停用，停用区默认收起', () => {
+  const sections = buildSiteSections([
+    site('b-off', [{ id: 'b', enabled: false }]),
+    site('a-on', [{ id: 'a', enabled: true }]),
+  ]);
+  assert.deepEqual(sections.map((s) => s.label), ['启用中', '已停用']);
+  assert.equal(sections[0].defaultOpen, true);
+  assert.equal(sections[1].defaultOpen, false);
+  assert.deepEqual(sections[0].groups.map((g) => g.name), ['a-on']);
+});
+
+test('buildSiteSections：配了分组就按分组分节，未分组排最后', () => {
+  const sections = buildSiteSections([
+    site('z-loose', [{ id: 'z', enabled: true }]),
+    site('m-a', [{ id: 'm', enabled: true, group: '甲组' }]),
+    site('m-b', [{ id: 'n', enabled: true, group: '乙组' }]),
+  ]);
+  // localeCompare 对中文按拼音序（甲 jia < 乙 yi），不按码位
+  assert.deepEqual(sections.map((s) => s.label), ['甲组', '乙组', '未分组']);
+  assert.equal(sections[2].key, 'group:未分组');
+});
+
+test('buildSiteSections：同一节内启用优先，再按站名', () => {
+  // 同一分组才会落进同一节；无分组时停用站会自成「已停用」节
+  const sections = buildSiteSections([
+    site('b', [{ id: 'b', enabled: true, group: 'g' }]),
+    site('a', [{ id: 'a', enabled: true, group: 'g' }]),
+    site('c', [{ id: 'c', enabled: false, group: 'g' }]),
+  ]);
+  assert.equal(sections.length, 1);
+  assert.deepEqual(sections[0].groups.map((g) => g.name), ['a', 'b', 'c']);
+});
+
+test('buildSiteSections：混合启停的站点算启用（任一成员可用即算可用）', () => {
+  const sections = buildSiteSections([
+    site('mixed', [{ id: 'a', enabled: false }, { id: 'a-resp', enabled: true }]),
+  ]);
+  assert.deepEqual(sections.map((s) => s.label), ['启用中']);
+});
+
+test('buildSiteSections：空列表返回空数组，不产生空节', () => {
+  assert.deepEqual(buildSiteSections([]), []);
 });

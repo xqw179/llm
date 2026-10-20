@@ -4,21 +4,27 @@ import { toast } from '../toast.jsx';
 
 // 字段元数据：label / 单位 / 校验。与后端 GATEWAY_EDITABLE 白名单一一对应，
 // 后端拒掉的字段前端先挡一层，避免保存按钮点了才报错。
+// scale：界面单位 → 配置单位的倍数。配置里存毫秒/字节，界面按分钟/秒/MB 展示，
+// 让人填「5 分钟」而不是「300000」；min/max/step 一律按界面单位写。
 const FIELDS = [
   { section: '健康与容错', items: [
     { key: 'failure_threshold', label: '连续失败阈值', unit: '次', min: 1, max: 100, int: true,
       hint: '连续失败多少次才进入冷却。单次抖动只计数不冷却' },
-    { key: 'cooldown_error_ms', label: '普通错误冷却', unit: '毫秒', min: 1000, step: 1000,
+    { key: 'cooldown_error_ms', label: '普通错误冷却', unit: '分钟', scale: 60000, min: 0.5, step: 0.5,
       hint: '5xx/超时/网络错误的基准冷却时长，达阈值后按指数退避' },
-    { key: 'cooldown_auth_ms', label: '鉴权失败冷却', unit: '毫秒', min: 1000, step: 1000,
-      hint: '401/403 的基准冷却时长，通常给更久' },
+    { key: 'cooldown_auth_ms', label: '鉴权失败冷却', unit: '分钟', scale: 60000, min: 0.5, step: 0.5,
+      hint: '第 2 次 401/403 的冷却；只计数不熔断的那次也用它' },
+    { key: 'provider_auth_cooldown_ms', label: '熔断起始时长', unit: '分钟', scale: 60000, min: 1, step: 1,
+      hint: '确认 key 失效（连续第 3 次）后整条渠道停摆的起始时长，之后逐次翻倍' },
+    { key: 'provider_auth_max_ms', label: '熔断封顶', unit: '分钟', scale: 60000, min: 1, step: 1,
+      hint: '指数退避的上限，超过就按这个值循环等待' },
     { key: 'health_ewma_alpha', label: '延迟平滑系数', unit: '', min: 0.01, max: 1, step: 0.05,
       hint: 'EWMA 越大新样本权重越高，0.2 偏稳定、0.5 偏灵敏' },
   ] },
   { section: '请求超时', items: [
-    { key: 'request_timeout_ms', label: '请求总超时', unit: '毫秒', min: 1000, step: 1000,
+    { key: 'request_timeout_ms', label: '请求总超时', unit: '秒', scale: 1000, min: 1, step: 1,
       hint: '到响应头到达为止的上限' },
-    { key: 'body_idle_ms', label: '响应体空闲超时', unit: '毫秒', min: 1000, step: 1000,
+    { key: 'body_idle_ms', label: '响应体空闲超时', unit: '秒', scale: 1000, min: 1, step: 1,
       hint: '相邻两块数据之间的最大间隔，防止上游发一帧后装死' },
   ] },
   { section: '日志', items: [
@@ -26,7 +32,7 @@ const FIELDS = [
       hint: '环状缓冲区大小，超出最旧的被淘汰' },
     { key: 'log_retention', label: '日志文件保留', unit: '份', min: 1, int: true,
       hint: '滚动归档的文件份数' },
-    { key: 'max_log_file_bytes', label: '日志文件大小上限', unit: '字节', min: 1024, int: true,
+    { key: 'max_log_file_bytes', label: '日志文件大小上限', unit: 'MB', scale: 1048576, min: 0.5, step: 0.5,
       hint: '超过后滚动到下一份' },
     { key: 'persistent_logs', label: '持久化日志', unit: '', bool: true,
       hint: '关闭后日志只存内存，重启即丢' },
@@ -40,6 +46,14 @@ const FIELDS = [
 ];
 
 const ALL_KEYS = FIELDS.flatMap((s) => s.items.map((i) => i.key));
+
+// 界面单位 → 配置单位。配置一律存毫秒/字节，界面按分钟/秒/MB 展示。
+const scaleOf = (meta) => meta.scale || 1;
+function toConfig(meta, display) {
+  const n = Number(display);
+  if (!Number.isFinite(n)) return NaN;
+  return Math.round(n * scaleOf(meta));
+}
 
 export default function SettingsPage() {
   const [saved, setSaved] = useState(null);
@@ -73,13 +87,12 @@ export default function SettingsPage() {
     let value = raw;
     if (meta.bool) value = raw;
     else if (raw === '' || raw === '-') value = '';
-    else if (meta.int) value = Number.parseInt(raw, 10);
-    else value = Number(raw);
+    else value = toConfig(meta, raw);
     setDraft((prev) => ({ ...prev, [key]: value }));
-    // 即时校验：错的立刻标红，不用等到点保存
+    // 即时校验：错的立刻标红，不用等到点保存。校验用界面单位，提示才读得懂
     setErrors((prev) => {
       const next = { ...prev };
-      const err = validateField(meta, value);
+      const err = value === '' ? '不能为空' : validateField(meta, value / scaleOf(meta));
       if (err) next[key] = err; else delete next[key];
       return next;
     });
@@ -97,7 +110,7 @@ export default function SettingsPage() {
         nextErrors[meta.key] = '不能为空';
         continue;
       }
-      const err = validateField(meta, value);
+      const err = value === '' ? '不能为空' : validateField(meta, Number(value) / scaleOf(meta));
       if (err) { nextErrors[meta.key] = err; continue; }
       // 只提交变化的字段，减少误覆盖并发修改
       if (Number(value) !== Number(saved[meta.key]) || Boolean(value) !== Boolean(saved[meta.key])) {
@@ -167,21 +180,26 @@ export default function SettingsPage() {
 }
 
 function FieldRow({ meta, value, error, onChange }) {
+  const scale = scaleOf(meta);
+  const display = value === '' || value == null ? '' : Number(value) / scale;
   return (
     <>
       <label htmlFor={meta.key}>{meta.label}</label>
-      <div>
+      <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
         {meta.bool ? (
           <input id={meta.key} type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
         ) : (
-          <input
-            id={meta.key}
-            type="number"
-            value={value}
-            min={meta.min} max={meta.max} step={meta.step || 1}
-            className={error ? 'input-err' : ''}
-            onChange={(e) => onChange(e.target.value)}
-          />
+          <>
+            <input
+              id={meta.key}
+              type="number"
+              value={display}
+              min={meta.min} max={meta.max} step={meta.step || 1}
+              className={error ? 'input-err' : ''}
+              onChange={(e) => onChange(e.target.value)}
+            />
+            {meta.unit && <span className="field-unit">{meta.unit}</span>}
+          </>
         )}
         {error && <div className="field-err">{error}</div>}
       </div>

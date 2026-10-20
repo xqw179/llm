@@ -137,3 +137,98 @@ export function missingTypes(group) {
   const have = new Set(group.members.map((m) => m.type));
   return PROVIDER_TYPES.filter((t) => !have.has(t));
 }
+
+// 站点摘要里的健康度合成：多协议共用一把 key，健康本就是一体的，按协议分开
+// 显示会让人误判「anthropic 挂了、chat 还行」。
+// tone 只表达「现在能不能用」（熔断 / 冷却），成功率放进 text 当质量参考——
+// 健康样本是累计值，一次历史失败会永久留在分母里，拿它变红会让所有跑过一阵的
+// 渠道都标红，警示就失效了。
+export function summarizeHealth(members, healthById) {
+  let successes = 0;
+  let failures = 0;
+  let latencySum = 0;
+  let latencyN = 0;
+  let cooling = false;
+  let blocked = false;
+  for (const p of members) {
+    if (p.auth_blocked) blocked = true;
+    const h = healthById?.[p.id];
+    if (!h) continue;
+    successes += h.successes || 0;
+    failures += h.failures || 0;
+    if (h.latencySum > 0) {
+      latencySum += h.latencySum;
+      latencyN += h.latencyN;
+    }
+    if (h.cooling) cooling = true;
+  }
+  const total = successes + failures;
+  const rate = total > 0 ? (successes / total) * 100 : null;
+  const latency = latencyN > 0 ? latencySum / latencyN : null;
+
+  let tone = 'idle';
+  let title = '暂无调用记录';
+  if (blocked) {
+    tone = 'err';
+    title = '鉴权失效已熔断：换 key 或在明细里解除';
+  } else if (cooling) {
+    tone = 'warn';
+    title = '正在冷却：连续失败达到阈值';
+  } else if (total === 0) {
+    tone = 'idle';
+  } else if (failures > successes) {
+    tone = 'err';
+    title = `成功率 ${rate.toFixed(1)}%：失败多于成功`;
+  } else if (failures > 0) {
+    tone = 'warn';
+    title = `成功率 ${rate.toFixed(1)}%：有过失败，当前可用`;
+  } else {
+    tone = 'ok';
+    title = `成功率 ${rate.toFixed(1)}%`;
+  }
+
+  const parts = [];
+  if (total > 0) {
+    parts.push(`成功 ${successes}`);
+    if (failures > 0) parts.push(`失败 ${failures}`);
+  }
+  if (latency != null) parts.push(latency >= 1000 ? `${(latency / 1000).toFixed(1)}s` : `${Math.round(latency)}ms`);
+  return { tone, title, text: parts.length > 0 ? parts.join(' · ') : '无样本', rate };
+}
+
+// 站点视图分节：配了 group 就按分组分节（用户自己定义的站内分组语义），一个
+// 都没配时退化成「启用中 / 已停用」，停用区默认收起——否则停用渠道散在启用
+// 渠道中间，灰卡反复打断扫视还占掉半个首屏。
+// 节内一律「启用优先 + 站名」，折叠态下这决定了先看到哪些站。
+export function buildSiteSections(groups) {
+  const grouped = groups.some((g) => g.members.some((m) => m.group));
+  let sections;
+  if (grouped) {
+    const byName = new Map();
+    for (const g of groups) {
+      const name = g.members.map((m) => m.group).find(Boolean) || '未分组';
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(g);
+    }
+    sections = [...byName.entries()]
+      .sort((a, b) => (a[0] === '未分组' ? 1 : 0) - (b[0] === '未分组' ? 1 : 0) || a[0].localeCompare(b[0]))
+      .map(([name, list]) => ({
+        key: `group:${name}`, label: name, note: `${list.length} 个站点`, groups: list, defaultOpen: true,
+      }));
+  } else {
+    const enabled = groups.filter((g) => g.members.some((m) => m.enabled));
+    const disabled = groups.filter((g) => !g.members.some((m) => m.enabled));
+    sections = [
+      { key: 'enabled', label: '启用中', note: `${enabled.length} 个站点`, groups: enabled, defaultOpen: true },
+      { key: 'disabled', label: '已停用', note: `${disabled.length} 个站点`, groups: disabled, defaultOpen: false },
+    ].filter((s) => s.groups.length > 0);
+  }
+  return sections.map((s) => ({
+    ...s,
+    groups: [...s.groups].sort((a, b) => {
+      const ea = a.members.some((m) => m.enabled) ? 0 : 1;
+      const eb = b.members.some((m) => m.enabled) ? 0 : 1;
+      return ea - eb || a.name.localeCompare(b.name);
+    }),
+  }));
+}

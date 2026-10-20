@@ -1,4 +1,5 @@
-import { PROVIDER_TYPES, idForType, stripTypeSuffix } from '../providerGroups.js';
+import { useState } from 'react';
+import { idForType, stripTypeSuffix, summarizeHealth } from '../providerGroups.js';
 import CopyButton from './CopyButton.jsx';
 import PopoverMenu from './PopoverMenu.jsx';
 
@@ -7,9 +8,14 @@ function baseIdOf(memberId) {
   return stripTypeSuffix(memberId);
 }
 
-// 站点卡片：一个中转站一张卡，站内的多个协议条目（openai-chat / responses /
-// anthropic）平铺在卡内。比表格直观的地方在于：站点身份、协议覆盖情况、
-// 缺哪种协议一眼可见，不用在行间跳跃拼凑。
+// 协议名到色点的短标签：卡片折叠时只留三个点，靠颜色区分协议覆盖情况。
+// 与 .type-chip--* 的配色保持一致，避免同一概念两套颜色。
+const TYPE_DOT = {
+  'openai-chat': { cls: 'chat', short: 'chat' },
+  'openai-responses': { cls: 'resp', short: 'resp' },
+  'anthropic-messages': { cls: 'anth', short: 'anth' },
+};
+
 // provider 操作（编辑/启停/复制/添加类型/删除）沿用父组件的回调，避免
 // 在卡片里重做一套状态机。
 function TypeEntry({ p, onEdit, onAction }) {
@@ -42,23 +48,45 @@ function TypeEntry({ p, onEdit, onAction }) {
   );
 }
 
-export default function SiteCards({ groups, onEdit, onAction, onQuickAddType }) {
-  if (groups.length === 0) {
-    return <div className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</div>;
-  }
+// 站点卡片：一个中转站一张卡。折叠态只留一行摘要（健康点、站名、协议色点、
+// 成功率），点开展开协议明细。这样一屏能看十几张卡——之前每张卡把三条协议行
+// 和四五个按钮全摊开，25 张卡铺出 214 个可点元素，扫视成本高得离谱。
+// 一次只展开一张：展开是为了改配置，不是为了同时看两张卡的细节。
+function SiteCard({ g, healthById, open, onToggle, onEdit, onAction, onQuickAddType }) {
+  const health = summarizeHealth(g.members, healthById);
+  const enabledCount = g.members.filter((m) => m.enabled).length;
   return (
-    <div className="site-cards">
-      {groups.map((g) => (
-        <div key={g.key} className="card site-card">
-          <div className="site-card-head">
-            <div className="row between" style={{ flexWrap: 'nowrap' }}>
-              <span className="row" style={{ flexWrap: 'nowrap', gap: 8, minWidth: 0 }}>
-                <strong className="site-card-name">{g.name}</strong>
-                <span className="site-card-url">{g.baseUrl}</span>
-                <CopyButton text={g.baseUrl} title="复制 Base URL" />
-              </span>
-              <span className="site-card-count">{g.members.length} 个条目</span>
-            </div>
+    <div className={`card site-card${open ? ' site-card-open' : ''}`}>
+      <button
+        type="button"
+        className="site-card-head"
+        aria-expanded={open}
+        onClick={onToggle}
+        title={open ? '收起明细' : '展开协议明细'}
+      >
+        <span className={`health-dot health-dot--${health.tone}`} title={health.title} aria-label={health.title} />
+        <strong className="site-card-name">{g.name}</strong>
+        <span className="site-proto-dots">
+          {g.members.map((p) => (
+            <i
+              key={p.id}
+              className={`proto-dot proto-dot--${TYPE_DOT[p.type]?.cls || 'chat'}${p.enabled ? '' : ' proto-dot-off'}`}
+              title={`${p.type} · ${p.id} · ${p.enabled ? '启用' : '停用'}`}
+            />
+          ))}
+        </span>
+        <span className={`site-health-text site-health-text--${health.tone}`}>{health.text}</span>
+        <span className="site-card-count">
+          {enabledCount < g.members.length ? `${enabledCount}/${g.members.length} 协议` : `${g.members.length} 协议`}
+        </span>
+        <span className="site-card-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
+      </button>
+
+      {open && (
+        <div className="site-card-body">
+          <div className="site-card-urlrow">
+            <span className="site-card-url">{g.baseUrl}</span>
+            <CopyButton text={g.baseUrl} title="复制 Base URL" />
           </div>
           {g.credentials.map((c) => (
             <div key={c.key} className="site-credential">
@@ -91,6 +119,29 @@ export default function SiteCards({ groups, onEdit, onAction, onQuickAddType }) 
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+export default function SiteCards({ groups, healthById, onEdit, onAction, onQuickAddType }) {
+  const [openKey, setOpenKey] = useState(null);
+  if (groups.length === 0) {
+    return <div className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</div>;
+  }
+  return (
+    <div className="site-cards">
+      {groups.map((g) => (
+        <SiteCard
+          key={g.key}
+          g={g}
+          healthById={healthById}
+          open={openKey === g.key}
+          onToggle={() => setOpenKey((prev) => (prev === g.key ? null : g.key))}
+          onEdit={onEdit}
+          onAction={onAction}
+          onQuickAddType={onQuickAddType}
+        />
       ))}
     </div>
   );

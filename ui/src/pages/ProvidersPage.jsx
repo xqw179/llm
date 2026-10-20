@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, Fragment } from 'react';
 import { api } from '../api.js';
 import {
   PROVIDER_TYPES, plannedCreates, idForType, stripTypeSuffix,
-  groupProviders, missingTypes,
+  groupProviders, missingTypes, buildSiteSections,
 } from '../providerGroups.js';
 import { toast } from '../toast.jsx';
 import { confirmAction } from '../confirm.jsx';
@@ -87,6 +87,10 @@ export default function ProvidersPage() {
   const [providerStatus, setProviderStatus] = useState('all');
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
+  // { [providerId]: { successes, failures, latencySum, latencyN, cooling } }
+  const [healthById, setHealthById] = useState({});
+  // 分节折叠：undefined 表示用分节自带的默认值（停用区默认收起）
+  const [sectionOverrides, setSectionOverrides] = useState({});
   // 新增/编辑表单做成了弹窗，editingId 区分两种模式，null 时表单也是空白的
   const [formOpen, setFormOpen] = useState(false);
   const firstFieldRef = useRef(null);
@@ -127,6 +131,31 @@ export default function ProvidersPage() {
     }
   }
 
+  // 健康度按 provider 汇总：卡片摘要要显示「成功/失败/平均延迟」，不点进观测页
+  // 也能判断哪个站现在有问题。取不到就降级成「暂无调用记录」，不影响列表本身。
+  async function loadHealth() {
+    try {
+      const list = await api.health();
+      const map = {};
+      for (const e of list || []) {
+        const cur = map[e.provider_id]
+          || { successes: 0, failures: 0, latencySum: 0, latencyN: 0, cooling: false };
+        cur.successes += Number(e.successes) || 0;
+        cur.failures += Number(e.failures) || 0;
+        const lat = Number(e.ewma_latency_ms) || 0;
+        if (lat > 0) {
+          cur.latencySum += lat;
+          cur.latencyN += 1;
+        }
+        if (e.state === 'cooling' || (Number(e.cooldown_until) || 0) > Date.now()) cur.cooling = true;
+        map[e.provider_id] = cur;
+      }
+      setHealthById(map);
+    } catch {
+      // 健康快照读不到只是少一路信息，不该让 provider 列表报错
+    }
+  }
+
   async function reload() {
     const seq = ++reloadSeq.current;
     setListLoading(true);
@@ -135,6 +164,7 @@ export default function ProvidersPage() {
       if (seq !== reloadSeq.current) return;
       setProviders(next);
       setListError('');
+      loadHealth();
     } catch (e) {
       if (seq !== reloadSeq.current) return;
       setListError(e.message);
@@ -437,6 +467,9 @@ export default function ProvidersPage() {
       ? [...filteredProviders].sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id))
       : siteGroups.flatMap((g) => g.credentials.flatMap((c) => c.members));
 
+  const siteSections = buildSiteSections(cardGroups);
+  const isSectionOpen = (s) => sectionOverrides[s.key] ?? s.defaultOpen;
+
   // 批量迁移：导出下载 + 导入弹窗。导入默认只看校验结果（preview），
   // 用户确认后才真正落盘；导出带明文 key 前要二次确认
   const [importDraft, setImportDraft] = useState(null);
@@ -577,7 +610,31 @@ export default function ProvidersPage() {
         </div>
       )}
       {view === 'site' && !listLoading && !listError && (
-        <SiteCards groups={cardGroups} onEdit={startEdit} onAction={handleProviderAction} onQuickAddType={quickAddType} />
+        <div className="site-sections">
+          {siteSections.map((s) => (
+            <section className="site-section" key={s.key}>
+              <button
+                type="button"
+                className="site-section-head"
+                aria-expanded={isSectionOpen(s)}
+                onClick={() => setSectionOverrides((prev) => ({ ...prev, [s.key]: !isSectionOpen(s) }))}
+              >
+                <span className="site-section-chevron" aria-hidden="true">{isSectionOpen(s) ? '▾' : '▸'}</span>
+                <span className="site-section-label">{s.label}</span>
+                <span className="site-section-note">{s.note}</span>
+              </button>
+              {isSectionOpen(s) && (
+                <SiteCards
+                  groups={s.groups}
+                  healthById={healthById}
+                  onEdit={startEdit}
+                  onAction={handleProviderAction}
+                  onQuickAddType={quickAddType}
+                />
+              )}
+            </section>
+          ))}
+        </div>
       )}
       {view !== 'site' && (
       <div className="card providers-card">
