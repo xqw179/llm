@@ -191,6 +191,18 @@ export function createModelCatalog(catalogPath = DEFAULT_CATALOG_PATH) {
     replaceForScan(results, options) {
       return this.replaceForProviders(results, options);
     },
+    // 删除 provider 时清掉它的扫描记录。不记 model_removed 事件：那是「上游
+    // 下架了模型」的语义，用来解释「模型为什么消失」；用户主动删渠道是配置
+    // 变更，混进去会让变化历史读起来像是上游在动。
+    removeProvider(providerId) {
+      if (typeof providerId !== 'string' || !providerId) return false;
+      const before = entries.length;
+      entries = entries.filter((e) => e.provider_id !== providerId);
+      successfulModels.delete(providerId);
+      if (entries.length === before) return false;
+      saveCatalog(entries, catalogPath, { events });
+      return true;
+    },
   };
 }
 

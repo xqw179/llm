@@ -368,9 +368,17 @@ export function createAdminRouter(app) {
         if (before.length === 0) continue; // 本来就是空的，不是这次删除造成的
         const after = before.filter((r) => r.provider_id !== req.params.id);
         if (after.length === before.length) continue; // 没引用被删的 provider，不动
-        app.cfg.routes[model] = after;
+        // 变成空数组就整条删掉，而不是留一个 []。空数组会让这个模型继续出现
+        // 在 /v1/models 里，客户端拉到之后每次调用都必然 404（没候选）。
+        if (after.length === 0) delete app.cfg.routes[model];
+        else app.cfg.routes[model] = after;
       }
     });
+    // 渠道没了，它的健康/冷却与模型目录记录也没有意义：留着会让健康页出现
+    // 「查不到 provider 的幽灵条目」，模型目录里也还能看到它的模型。
+    // 用量总账不动——那是已发生的事实，不是缓存。
+    app.health.reset(req.params.id);
+    app.modelCatalog?.removeProvider?.(req.params.id);
     res.status(204).end();
   });
 
