@@ -50,16 +50,16 @@ export default function DailyUsageCard({ usage }) {
       ) : (
         <>
           <table>
-            <thead><tr><th>日期</th><th>调用</th><th>输入</th><th>输出</th><th>缓存命中</th><th>花费 USD</th></tr></thead>
+            <thead><tr><th>日期</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">缓存命中</th><th className="num">花费 USD</th></tr></thead>
             <tbody>
               {visibleDays.map((d) => (
                 <tr key={d.date} style={d.date === todayUtc ? { fontWeight: 700 } : undefined}>
                   <td>{d.date}{d.date === todayUtc ? '（今天）' : ''}</td>
-                  <td>{d.calls}</td>
-                  <td>{formatTokens(d.input_tokens)}</td>
-                  <td>{formatTokens(d.output_tokens)}</td>
-                  <td>{formatTokens(d.cache_read_tokens)}</td>
-                  <td>{formatCost(d.cost_usd)}</td>
+                  <td className="num">{d.calls}</td>
+                  <td className="num">{formatTokens(d.input_tokens)}</td>
+                  <td className="num">{formatTokens(d.output_tokens)}</td>
+                  <td className="num">{formatTokens(d.cache_read_tokens)}</td>
+                  <td className="num">{formatCost(d.cost_usd)}</td>
                 </tr>
               ))}
             </tbody>

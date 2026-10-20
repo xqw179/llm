@@ -128,10 +128,10 @@ export default function TokenUsageCard({ fullUsage }) {
         <div className="usage-days">
           <div className="observe-hint">按完整 UTC 日期统计{usage.period_estimated ? '；从旧版迁移的历史累计只可估算到最后活跃日' : ''}</div>
           <table>
-            <thead><tr><th>日期</th><th>调用</th><th>输入</th><th>输出</th><th>缓存命中</th><th>花费 USD</th></tr></thead>
+            <thead><tr><th>日期</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">缓存命中</th><th className="num">花费 USD</th></tr></thead>
             <tbody>
               {usage.days.map((d) => <tr key={d.date}>
-                <td>{d.date}</td><td>{d.calls}</td><td>{formatTokens(d.input_tokens)}</td><td>{formatTokens(d.output_tokens)}</td><td>{formatTokens(d.cache_read_tokens)}</td><td>{formatCost(d.cost_usd)}</td>
+                <td>{d.date}</td><td className="num">{d.calls}</td><td className="num">{formatTokens(d.input_tokens)}</td><td className="num">{formatTokens(d.output_tokens)}</td><td className="num">{formatTokens(d.cache_read_tokens)}</td><td className="num">{formatCost(d.cost_usd)}</td>
               </tr>)}
             </tbody>
           </table>
@@ -166,7 +166,7 @@ export default function TokenUsageCard({ fullUsage }) {
               <table style={{ marginTop: 8 }}>
                 <thead>
                   <tr>
-                    <th>Provider</th><th>下游</th><th>调用</th><th>输入</th><th>输出</th><th>总 Tokens</th><th>缓存命中</th><th>花费 USD</th>
+                    <th>Provider</th><th>下游</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">总 Tokens</th><th className="num">缓存命中</th><th className="num">花费 USD</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -174,15 +174,15 @@ export default function TokenUsageCard({ fullUsage }) {
                     <tr key={g.key}>
                       <td>{g.provider_id}</td>
                       <td>{g.agent}</td>
-                      <td>{g.calls}</td>
-                      <td>{formatTokens(g.input_tokens)}</td>
-                      <td>{formatTokens(g.output_tokens)}</td>
-                      <td>{formatTokens(g.input_tokens + g.output_tokens)}</td>
-                      <td>
+                      <td className="num">{g.calls}</td>
+                      <td className="num">{formatTokens(g.input_tokens)}</td>
+                      <td className="num">{formatTokens(g.output_tokens)}</td>
+                      <td className="num">{formatTokens(g.input_tokens + g.output_tokens)}</td>
+                      <td className="num">
                         {formatTokens(g.cache_read_tokens)}
                         <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
                       </td>
-                      <td>{formatCost(g.cost_usd)}</td>
+                      <td className="num">{formatCost(g.cost_usd)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -72,6 +72,9 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--bor
 th { color: var(--muted); font-weight: 500; }
 tbody tr:hover { background: rgba(255,255,255,0.03); }
 td { font-variant-numeric: tabular-nums; }
+/* 数值列右对齐：金额从 $0 到 $11.44 宽度差很大，左对齐时小数点对不上，
+   逐行扫读要比对右边沿。tabular-nums 保证同位数字等宽。 */
+.num { text-align: right; }
 
 /* 宽表兜底：横向滚动 + 粘性表头 */
 .table-scroll { overflow-x: auto; max-height: 70vh; }
@@ -405,7 +408,6 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 /* ---- 观测页：用量/健康/日志三个子页签 ---- */
 .observe-hint { color: var(--muted); font-size: 12px; }
 .cooldown-left { color: var(--warn); font-size: 12px; }
-/* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
 /* 健康表：长错误信息截断，悬停 title 看全文，避免撑乱行高 */
 .cell-truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 健康表行内展开：次要列收进来，主表只留核心列 */

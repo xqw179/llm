@@ -259,10 +259,10 @@ export default function ObservePage() {
                 <SortTh label="Provider" sortKey="provider" sort={sort} onSort={toggleSort} />
                 <SortTh label="模型" sortKey="model" sort={sort} onSort={toggleSort} />
                 <th>状态</th>
-                <SortTh label="成功率" sortKey="success" sort={sort} onSort={toggleSort} />
-                <SortTh label="EWMA 延迟" sortKey="ewma" sort={sort} onSort={toggleSort} />
-                <SortTh label="连续失败" sortKey="failures" sort={sort} onSort={toggleSort} />
-                <th>冷却剩余</th>
+                <SortTh label="成功率" sortKey="success" sort={sort} onSort={toggleSort} className="num" />
+                <SortTh label="EWMA 延迟" sortKey="ewma" sort={sort} onSort={toggleSort} className="num" />
+                <SortTh label="连续失败" sortKey="failures" sort={sort} onSort={toggleSort} className="num" />
+                <th className="num">冷却剩余</th>
                 <th></th>
               </tr>
             </thead>
@@ -276,10 +276,10 @@ export default function ObservePage() {
                       <td>{e.provider_id}</td>
                       <td>{e.model}</td>
                       <td><span className={`badge ${e.state === 'cooling' ? 'err' : e.state === 'degraded' ? 'warn' : 'ok'}`}>{e.state === 'cooling' ? '冷却中' : e.state === 'degraded' ? `告警 ${e.consecutive_failures}/${e.failure_threshold || 3}` : '可用'}</span></td>
-                      <td>{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
-                      <td>{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
-                      <td>{e.consecutive_failures}</td>
-                      <td className="cooldown-left">{cooldownLeft(e)}</td>
+                      <td className="num">{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
+                      <td className="num">{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
+                      <td className="num">{e.consecutive_failures}</td>
+                      <td className="cooldown-left num">{cooldownLeft(e)}</td>
                       <td>
                         <button className="btn secondary" title="展开次要信息" onClick={() => setHealthDetail(open ? null : rowKey)}>{open ? '收起' : '详情'}</button>{' '}
                         <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
@@ -397,11 +397,11 @@ export default function ObservePage() {
   );
 }
 
-function SortTh({ label, sortKey, sort, onSort }) {
+function SortTh({ label, sortKey, sort, onSort, className = '' }) {
   const active = sort?.key === sortKey;
   return (
     <th
-      className="th-sort"
+      className={`th-sort ${className}`.trim()}
       onClick={() => onSort(sortKey)}
       aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}
       title={`按${label}排序`}
