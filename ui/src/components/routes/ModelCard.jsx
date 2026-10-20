@@ -1,14 +1,14 @@
 import { groupProviders, credentialLabelOf } from '../../providerGroups.js';
+import { summarizeRouteChain } from '../../routeChain.js';
 import { goTest } from '../../nav.js';
 import CopyButton from '../CopyButton.jsx';
 import PopoverMenu from '../PopoverMenu.jsx';
 
-// 单个模型卡：收起态显示路由数/健康分布/当前首选；展开后是路由行列表。
+// 单个模型卡：收起态只有一行——模型名 + 各路由的健康胶囊 + 操作。
 // 所有写操作通过 props 回调上抛，由 RoutesPage 统一落盘。
 export default function ModelCard({
   model, list, providers, isOpen,
-  healthInfo, activeName, activeHealth,
-  expandedSummary, picker,
+  healthInfo, picker,
   upstreamEdit,
   onToggle, onRemove, onGoTest,
   onMove, onMoveToTop, onToggleEnabled, onToggleCooldown,
@@ -17,7 +17,7 @@ export default function ModelCard({
   onChooseSite, onChooseProviderEntry,
 }) {
   const unusedProviders = providers.filter((p) => !list.some((r) => r.provider_id === p.id));
-  const enabledCount = list.filter((r) => r.enabled).length;
+  const chain = summarizeRouteChain(list, providers, (providerId) => healthInfo(model, providerId));
 
   return (
     <div className="card compact model-card">
@@ -32,29 +32,40 @@ export default function ModelCard({
         >
           <span className={`chevron ${isOpen ? 'open' : ''}`}>▶</span>{' '}
           <span className="model-name">{model}</span>
-          <span className="model-meta">{list.length} 路由 · {enabledCount} 启用</span>
-          <span className="model-health-counts">
-            {expandedSummary.ok > 0 && <span className="health-count ok">{expandedSummary.ok} 可用</span>}
-            {expandedSummary.cooling > 0 && <span className="health-count cooling">{expandedSummary.cooling} 冷却</span>}
-            {expandedSummary.unknown > 0 && <span className="health-count unknown">{expandedSummary.unknown} 未测试</span>}
+          {/* 路由链直接长在这一行上：原来「2 路由 · 2 启用」+ 健康计数 + 「首选 X」
+              再加一行 provider 圆点，四处在说同一件事，光这一块就吃掉半屏。 */}
+          <span
+            className="model-pills"
+            title={list.length > 0 ? list.map((r) => r.provider_id).join(' → ') : undefined}
+          >
+            {list.length === 0 && <span className="model-pill empty">未挂载站点</span>}
+            {chain.items.map((item) => (
+              <span
+                key={item.provider_id}
+                className={[
+                  'model-pill',
+                  item.enabled ? '' : 'off',
+                  item.gone ? 'gone' : '',
+                  item.provider_id === chain.active ? 'active' : '',
+                ].filter(Boolean).join(' ')}
+                title={`${item.provider_id}：${item.gone
+                  ? 'provider 已被删除，请求不会落到这里'
+                  : `${item.health.label}${item.enabled ? '' : '（已禁用）'}${item.provider_id === chain.active ? ' · 当前首选' : ''}`}`}
+              >
+                <span className={`dot ${item.health.className}`} />
+                {item.provider_id}
+              </span>
+            ))}
+            {chain.allBlocked && (
+              <span className="model-pill alert" title="所有路由都已禁用或正在冷却，请求会回退到最早恢复的一条">无可路由</span>
+            )}
           </span>
-          {activeName ? (
-            <span className={`model-active ${activeHealth.className}`} title={`首选 ${activeName}：${activeHealth.label}`}>
-              <span className={`dot ${activeHealth.className}`} />
-              {activeName}
-            </span>
-          ) : (
-            <span className="model-active none">无可用首选</span>
-          )}
         </div>
         <div className="model-actions">
           <CopyButton text={model} title="复制模型 ID" />
           <button className="icon-btn" type="button" title="去测试控制台验证此模型" onClick={(e) => { e.stopPropagation(); onGoTest(model); }}>测</button>
           <button className="icon-btn danger" type="button" title="删除此模型" onClick={(e) => onRemove(model, e)}>✕</button>
         </div>
-      </div>
-      <div className="route-health-summary">
-        {list.map((r) => { const h = healthInfo(model, r.provider_id); return <span key={r.provider_id} title={`${r.provider_id}: ${h.label}${r.enabled ? '' : '（已禁用）'}`}><span className={`dot ${h.className}`} />{!r.enabled ? <s>{r.provider_id}</s> : r.provider_id}</span>; })}
       </div>
 
       {isOpen && (

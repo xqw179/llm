@@ -471,12 +471,6 @@ export default function RoutesPage() {
     return { className: 'cooling', label: `冷却 ${seconds}s` };
   }
 
-  function healthSummary(model, list) {
-    const summary = { ok: 0, cooling: 0, unknown: 0 };
-    for (const route of list) summary[healthInfo(model, route.provider_id).className] += 1;
-    return summary;
-  }
-
   // 扫描结果派生分类：见上面 startScan 后的注释
   const supportMap = {};
   for (const [pid, s] of Object.entries(scanById)) {
@@ -525,6 +519,7 @@ export default function RoutesPage() {
         onRegisterModel={registerModel}
         expandedScanError={expandedScanError}
         setExpandedScanError={setExpandedScanError}
+        hasRoutes={allModels.length > 0}
       />
 
       <div className="card compact model-toolbar">
@@ -550,11 +545,6 @@ export default function RoutesPage() {
       {models.map((model) => {
         const list = [...(routes[model] || [])].sort((a, b) => a.priority - b.priority);
         const isOpen = expanded.has(model);
-        const summary = healthSummary(model, list);
-        // 收起态也要能看到「谁在扛量」：第一个启用且 provider 存在的路由就是实际首选
-        const active = list.find((r) => r.enabled && providers.some((p) => p.id === r.provider_id));
-        const activeName = active ? (providers.find((p) => p.id === active.provider_id)?.name || active.provider_id) : null;
-        const activeHealth = active ? healthInfo(model, active.provider_id) : null;
 
         return (
           <ModelCard
@@ -564,9 +554,6 @@ export default function RoutesPage() {
             providers={providers}
             isOpen={isOpen}
             healthInfo={healthInfo}
-            activeName={activeName}
-            activeHealth={activeHealth}
-            expandedSummary={summary}
             picker={picker}
             upstreamEdit={upstreamEdit}
             onToggle={() => toggleExpanded(model)}

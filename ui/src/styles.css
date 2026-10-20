@@ -127,21 +127,24 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .model-card { padding: 7px 12px; margin-bottom: 8px; }
 .model-header { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
 .model-header .model-name { font-size: 12.5px; font-weight: 600; font-family: var(--mono, ui-monospace, monospace); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
-.model-header .model-meta { color: var(--muted); font-size: 11.5px; margin-left: 7px; font-weight: 400; }
 .model-header .chevron { color: var(--muted); font-size: 11px; transition: transform 0.15s; }
 .model-header .chevron.open { transform: rotate(90deg); }
 .model-heading { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
 .model-heading .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-health-counts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+/* 路由链胶囊：一行里同时给出「有几个站 / 哪个在扛量 / 哪个挂了」 */
+.model-pills { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
+.model-pill {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  font-size: 11px; color: var(--muted); background: var(--panel-2);
+  border: 1px solid transparent; border-radius: 4px; padding: 0 5px;
+  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.model-pill.active { color: var(--text); border-color: var(--border); }
+.model-pill.off { opacity: 0.45; text-decoration: line-through; }
+.model-pill.gone { color: var(--err); text-decoration: line-through; }
+.model-pill.empty { font-style: italic; opacity: 0.75; }
+.model-pill.alert { color: var(--err); border-color: rgba(217,112,112,0.45); background: rgba(217,112,112,0.1); }
 .model-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.model-card .route-health-summary { margin: 3px 0 0 20px; }
-
-/* 收起态的「当前首选」标记：不展开也能看到谁在扛量、健康与否 */
-.model-active { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); flex-shrink: 0; max-width: 200px; overflow: hidden; }
-.model-active > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-active.ok { color: var(--ok); }
-.model-active.cooling { color: var(--err); }
-.model-active.none { font-style: italic; opacity: 0.7; }
 .model-expand-btn { font-size: 11.5px !important; padding: 2px 9px !important; }
 .model-toolbar { display: grid; gap: 8px; }
 .model-toolbar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -455,17 +458,18 @@ tr.row-expanded td { border-bottom: none; }
 tr.provider-group-row:first-child th { padding-top: 0; }
 
 /* ---- 路由页内联健康状态 ---- */
-.route-health-summary {
-  display: inline-flex; gap: 10px; margin-left: 12px;
-  color: var(--muted); font-size: 11px;
-  overflow: hidden; max-width: 420px; white-space: nowrap;
-}
-.route-health-summary > span { display: inline-flex; align-items: center; gap: 3px; }
 .route-health { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); flex-shrink: 0; }
 .route-details { margin-top: 5px; }
 
 /* ---- 全站模型扫描（Models/Routing 页） ---- */
 .scan-status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* 站点状态摘要行：24 个徽标铺三行占掉近百像素，而这里 95% 的时间只看「有没有站挂了」 */
+.scan-site-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+.scan-fail-count { color: var(--err); }
+.scan-off-count { opacity: 0.75; }
+.scan-site-toggle { background: none; border: none; padding: 0; margin-left: auto; color: var(--accent); font-size: 11.5px; cursor: pointer; }
+.scan-site-toggle:hover { text-decoration: underline; }
+.scan-more-btn { font-size: 11.5px !important; padding: 2px 9px !important; margin-top: 6px; }
 /* 扫描失败 badge：可点开内联查看错误原因，不用悬停 title */
 .scan-fail-badge { font: inherit; cursor: pointer; }
 .scan-fail-badge.open { outline: 1px solid var(--err); }
@@ -754,9 +758,7 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   .model-header { align-items: flex-start; gap: 8px; }
   .model-heading { flex-wrap: wrap; }
   .model-heading .model-name { flex-basis: calc(100% - 24px); }
-  .model-meta { margin-left: 24px !important; }
-  .model-health-counts { margin-left: 24px; }
-  .model-card .route-health-summary { width: calc(100% - 24px); max-width: none; margin-left: 24px; overflow-x: auto; }
+  .model-pills { flex-wrap: wrap; overflow: visible; }
   .route-picker { align-items: stretch; }
   .route-picker select { max-width: 100%; }
   .provider-row { flex-wrap: wrap; }
