@@ -4,6 +4,7 @@ import { callProvider } from '../upstreams/request.js';
 import { iterateSSE, sseFrame, sseDone } from './sse.js';
 import { classifyAgent } from './usageLedger.js';
 import { ConcurrencyLimiter, concurrencyLimits } from './concurrency.js';
+import { summarizeBudget, budgetBlockError } from './budget.js';
 import {
   canonicalToChatRequest, canonicalToResponsesRequest, canonicalToMessagesRequest,
   chatResponseToCanonical, responsesResponseToCanonical, messagesResponseToCanonical,
@@ -48,6 +49,28 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
   // 下游客户端类型：从 User-Agent 猜（codex / zcode / browser / curl …），
   // 进请求日志的 client_agent 字段和用量总账的 agent 维度。
   const clientAgent = classifyAgent(req?.headers?.['user-agent']);
+  // 成本护栏：放在挑候选之前，超预算的请求一次上游调用都不会发生。
+  // 定向测试（providerId 存在）故意放行——预算打满之后还要能用控制台验证
+  // 配置是不是好的，否则只能去手改配置文件才能自证，体验太差。
+  // 默认配置里没有 budget（或全 0），这里零成本短路。
+  const budgetCfg = cfg.gateway?.budget;
+  if (!providerId && budgetCfg
+    && (Number(budgetCfg.daily_usd) > 0 || Number(budgetCfg.monthly_usd) > 0)) {
+    const budgetState = summarizeBudget(ledger?.days?.values?.() ?? [], budgetCfg);
+    const blockErr = budgetBlockError(budgetState, model);
+    if (blockErr) {
+      // 只按「日 + 口径」告警一次，否则超限后每个请求刷一行控制台
+      const warnKey = `${budgetState.today}:${budgetState.reason}`;
+      if (app._budgetWarnKey !== warnKey) {
+        app._budgetWarnKey = warnKey;
+        const scope = blockErr.scope === 'monthly' ? '本月' : '今日';
+        console.warn(`[budget] ${scope}成本 $${blockErr.spent_usd.toFixed(4)} 已达预算 $${blockErr.limit_usd}，请求被拒绝`);
+      }
+      res.status(402).json({ error: blockErr });
+      return;
+    }
+  }
+
   let candidates;
   if (providerId) {
     // 定向测试：面板已校验 provider 属于该路由，这里从同一条路由里取出

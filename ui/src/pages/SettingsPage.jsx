@@ -43,9 +43,34 @@ const FIELDS = [
     { key: 'catalog_scan_interval_minutes', label: '扫描间隔', unit: '分钟', min: 5, int: true,
       hint: '自动扫描的触发间隔' },
   ] },
+  // 嵌套在 gateway.budget 下，key 用点号表示路径，读写时按路径拆开。
+  { section: '成本护栏', items: [
+    { key: 'budget.daily_usd', label: '每日预算', unit: 'USD', min: 0, step: 1,
+      hint: '按 UTC 日桶累计；0 表示不限。到顶即算超限，不是超过才超' },
+    { key: 'budget.monthly_usd', label: '每月预算', unit: 'USD', min: 0, step: 1,
+      hint: '自然月（UTC）累计；0 表示不限。月底不清零，按日期自动滚动' },
+    { key: 'budget.enforce', label: '超限拦截', unit: '', bool: true,
+      hint: '关闭时只告警不拦截（默认）。成本是估算值——没配 cost_usd 的通道记 0，所以默认不硬拦' },
+  ] },
 ];
 
 const ALL_KEYS = FIELDS.flatMap((s) => s.items.map((i) => i.key));
+const META_BY_KEY = new Map(FIELDS.flatMap((s) => s.items.map((i) => [i.key, i])));
+
+// 按点号路径从配置里取值。嵌套项（budget.*）在 cfg 里是对象套对象，
+// 扁平项直接取；两者都归一成「数字或布尔」，下游比较/校验才不用分支。
+function readField(cfg, meta) {
+  if (!cfg) return meta.bool ? false : 0;
+  let cur = cfg;
+  for (const part of String(meta.key).split('.')) cur = cur?.[part];
+  if (meta.bool) return cur === true;
+  const n = Number(cur);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function draftFrom(cfg) {
+  return ALL_KEYS.reduce((acc, k) => ({ ...acc, [k]: readField(cfg, META_BY_KEY.get(k)) }), {});
+}
 
 // 界面单位 → 配置单位。配置一律存毫秒/字节，界面按分钟/秒/MB 展示。
 const scaleOf = (meta) => meta.scale || 1;
@@ -69,7 +94,7 @@ export default function SettingsPage() {
     try {
       const cfg = await api.gatewayConfig();
       setSaved(cfg);
-      setDraft(ALL_KEYS.reduce((acc, k) => ({ ...acc, [k]: cfg[k] }), {}));
+      setDraft(draftFrom(cfg));
       setErrors({});
     } catch (e) {
       // 只 toast 会让页面永久停在「加载设置中」：draft 一直是 null，
@@ -98,8 +123,13 @@ export default function SettingsPage() {
     });
   }
 
-  const dirty = draft && saved && ALL_KEYS.some((k) => Number(draft[k]) !== Number(saved[k])
-    || Boolean(draft[k]) !== Boolean(saved[k]));
+  // 嵌套项（budget.*）在 saved 里是 undefined，直接比会把「未改动」判成 dirty，
+  // 所以两边都过 readField 归一
+  const dirty = draft && saved && ALL_KEYS.some((k) => {
+    const meta = META_BY_KEY.get(k);
+    const prev = readField(saved, meta);
+    return meta.bool ? Boolean(draft[k]) !== prev : Number(draft[k]) !== Number(prev);
+  });
 
   async function save() {
     const patch = {};
@@ -113,8 +143,17 @@ export default function SettingsPage() {
       const err = value === '' ? '不能为空' : validateField(meta, Number(value) / scaleOf(meta));
       if (err) { nextErrors[meta.key] = err; continue; }
       // 只提交变化的字段，减少误覆盖并发修改
-      if (Number(value) !== Number(saved[meta.key]) || Boolean(value) !== Boolean(saved[meta.key])) {
-        patch[meta.key] = meta.bool ? Boolean(value) : Number(value);
+      const prev = readField(saved, meta);
+      const changed = meta.bool ? Boolean(value) !== prev : Number(value) !== Number(prev);
+      if (!changed) continue;
+      const normalized = meta.bool ? Boolean(value) : Number(value);
+      const path = String(meta.key).split('.');
+      if (path.length > 1) {
+        // 嵌套项按字段累进 patch[budget]；后端做的是部分更新，不会冲掉没传的兄弟字段
+        const [group, sub] = path;
+        patch[group] = { ...(patch[group] || {}), [sub]: normalized };
+      } else {
+        patch[meta.key] = normalized;
       }
     }
     if (Object.keys(nextErrors).length > 0) {
@@ -126,13 +165,17 @@ export default function SettingsPage() {
     setSaving(true);
     try {
       await api.setGatewayConfig(patch);
-      setSaved((prev) => ({ ...prev, ...patch }));
+      // 保存后重读：嵌套项在 saved 里是对象套对象，只把 patch 铺回去补不出
+      // budget.* 的路径，dirty 会一直是真、按钮永远亮着
+      const cfg = await api.gatewayConfig();
+      setSaved(cfg);
+      setDraft(draftFrom(cfg));
       toast.ok(`已保存 ${Object.keys(patch).length} 项设置`);
     } catch (e) { toast.err(e.message); }
     finally { setSaving(false); }
   }
 
-  function reset() { setDraft(ALL_KEYS.reduce((acc, k) => ({ ...acc, [k]: saved[k] }), {})); setErrors({}); }
+  function reset() { setDraft(draftFrom(saved)); setErrors({}); }
 
   if (loading) return <div className="page"><p>加载设置中…</p></div>;
   if (loadError) {

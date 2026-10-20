@@ -116,5 +116,7 @@ export const api = {
   // token 用量总账（服务端持久累计，跨重启不清零）
   // sinceDays：period_totals / days 是精确日桶；groups 保留活跃组兼容视图
   usage: (sinceDays) => request(`/api/usage${sinceDays ? `?since_days=${sinceDays}` : ''}`),
+  // 成本护栏状态：已花/限额/是否超限，与请求侧 402 判定同源（都是 summarizeBudget）
+  budget: () => request('/api/budget'),
   clearUsage: () => request('/api/usage', { method: 'DELETE' }),
 };

@@ -47,6 +47,10 @@ const GATEWAY_DEFAULTS = {
   // 这里只负责保存和展示，实际生效点在 scripts/start-with-proxy.ps1。
   proxy_bypass: [],
   allowed_hosts: [],
+  // 成本护栏：读总账的 UTC 日桶，日/月任一超限即「超预算」。
+  // 限额 0 = 不限（默认全 0，装好之后什么都不拦）；enforce=false 只告警不拦截——
+  // 成本是估算值（没配 cost_usd 的通道记 0），拿估算值硬拦必须由用户显式开启。
+  budget: { daily_usd: 0, monthly_usd: 0, enforce: false },
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
@@ -142,6 +146,26 @@ export function validateProviderConfig(provider, { partial = false } = {}) {
 
 function validateGateway(gateway) {
   if (!isRecord(gateway)) throw new Error('gateway 必须是对象');
+  // budget 是嵌套对象，`{...GATEWAY_DEFAULTS, ...overrides}` 的浅合并补不进内层
+  // 默认值：用户只写 {"daily_usd":5} 时 enforce 会是 undefined。这里就地规范化，
+  // 保证下游（handler / 管理接口 / 面板）拿到的结构永远完整。
+  if (gateway.budget != null) {
+    if (!isRecord(gateway.budget)) throw new Error('gateway.budget 必须是对象');
+    for (const field of ['daily_usd', 'monthly_usd']) {
+      const v = gateway.budget[field];
+      if (v != null && (!Number.isFinite(Number(v)) || Number(v) < 0)) {
+        throw new Error(`gateway.budget.${field} 必须是非负数（0 表示不限）`);
+      }
+    }
+    if (gateway.budget.enforce != null && typeof gateway.budget.enforce !== 'boolean') {
+      throw new Error('gateway.budget.enforce 必须是布尔值');
+    }
+    gateway.budget = {
+      daily_usd: Number(gateway.budget.daily_usd) || 0,
+      monthly_usd: Number(gateway.budget.monthly_usd) || 0,
+      enforce: gateway.budget.enforce === true,
+    };
+  }
   if (typeof gateway.host !== 'string' || !gateway.host.trim()) throw new Error('gateway.host 必须是非空字符串');
   if (!Number.isInteger(gateway.port) || gateway.port < 1 || gateway.port > 65535) {
     throw new Error('gateway.port 必须是 1-65535 的整数');

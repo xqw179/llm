@@ -5,6 +5,7 @@ import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { confirmAction } from '../confirm.jsx';
 import DailyUsageCard from '../components/observe/DailyUsageCard.jsx';
+import BudgetCard from '../components/observe/BudgetCard.jsx';
 import TokenUsageCard from '../components/observe/TokenUsageCard.jsx';
 import ProviderSpeedCard from '../components/observe/ProviderSpeedCard.jsx';
 import LatencyTimelineCard from '../components/observe/LatencyTimelineCard.jsx';
@@ -49,6 +50,7 @@ export default function ObservePage() {
   // 用量数据统一在这里拉：DailyUsageCard 与 TokenUsageCard（默认窗口）共享同一份
   // /api/usage，不再各打一次；仅在用量页签时轮询，其他页签不浪费
   const [usage, setUsage] = useState(null);
+  const [budget, setBudget] = useState(null);
   const lastSeq = useRef(0);
   const bootIdRef = useRef(null);
 
@@ -113,6 +115,14 @@ export default function ObservePage() {
   }, []);
   useEffect(() => { if (tab === 'usage') loadUsage(); }, [tab, loadUsage]);
   useVisiblePolling(loadUsage, tab === 'usage' && auto ? 3000 : null, [loadUsage, tab, auto]);
+
+  // 预算状态跟用量同一个刷新节奏：两者都是「现在花了多少」的读数，
+  // 分开轮询只会在面板上出现"用量跳了、进度条没跳"的错位
+  const loadBudget = useCallback(async () => {
+    try { setBudget(await api.budget()); } catch { /* 老服务端没有这个接口时静默隐藏 */ }
+  }, []);
+  useEffect(() => { if (tab === 'usage') loadBudget(); }, [tab, loadBudget]);
+  useVisiblePolling(loadBudget, tab === 'usage' && auto ? 3000 : null, [loadBudget, tab, auto]);
 
   async function reset(provider_id, model) {
     try {
@@ -243,6 +253,7 @@ export default function ObservePage() {
 
       {tab === 'usage' && (
         <>
+          <BudgetCard budget={budget} />
           <DailyUsageCard usage={usage} />
           <TokenUsageCard fullUsage={usage} />
           <ProviderSpeedCard logs={items} />

@@ -134,6 +134,7 @@ Windows 登录自启可把 `scripts/start.vbs` 的快捷方式放入当前用户
     "cooldown_auth_ms": 300000,
     "provider_auth_cooldown_ms": 1800000,
     "provider_auth_max_ms": 21600000,
+    "budget": { "daily_usd": 0, "monthly_usd": 0, "enforce": false },
     "max_log_entries": 500,
     "routing_strategy": "priority",
     "routing_profile": "balanced",
@@ -262,6 +263,26 @@ Cloudflare 403，而本机直连正常——把那个 provider 设为 `direct` �
 或者 `POST /api/health/unblock {"provider_id": "xxx"}` 立刻解除。
 后者只清熔断、保留成功率与延迟统计，比 `POST /api/health/reset` 温和。
 面板的 provider 列表会显示「鉴权熔断 · 剩余时间」徽标和对应的操作入口。
+
+### 成本护栏
+
+`gateway.budget` 对「今日」「本月」（都是 UTC 日桶）设花费上限：
+
+| 字段 | 含义 |
+| --- | --- |
+| `daily_usd` | 每日上限，`0` = 不限（默认） |
+| `monthly_usd` | 每月上限，`0` = 不限（默认） |
+| `enforce` | `false` = 超限只告警（默认）；`true` = 超限拒绝请求 |
+
+判定读的是用量总账的日桶，和观测页上显示的花费同一个数据源。花到上限即算超限
+（`>=`，不是超过才超）。超限且 `enforce: true` 时返回 **402 `budget_exceeded`**
+——用 402 不用 429，是因为 429 会让下游 SDK 当成限流自动重试，而这里重试不会变好。
+
+**默认只告警**，因为这个成本是估算值：只有配了 `cost_usd` 的通道才计价，
+订阅制/免费通道一律记 0。拿估算值做硬拦截会拦得莫名其妙，所以要不要真拦交给
+你自己开。管理面板「测试控制台」的定向测试在超限时仍放行，方便自证配置。
+
+`GET /api/budget` 返回当前口径；观测页「用量」页签顶部有对应的进度卡。
 
 ## 调用示例
 

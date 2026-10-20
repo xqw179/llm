@@ -13,6 +13,7 @@ import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { summarizeBudget } from '../core/budget.js';
 import { fetchProviderModels, callProvider } from '../upstreams/request.js';
 import { fetchProviderBalance } from '../upstreams/balance.js';
 import {
@@ -518,6 +519,18 @@ export function createAdminRouter(app) {
   // ---- token 用量总账：跨重启持久累计，与易失的 /api/logs 不同 ----
   // ?since_days=N 只统计最近 N 天内有调用的组（按组级 updated_at 过滤），
   // 供面板在"活跃用量/全部累计"之间切换；不传返回全量。
+  // 成本护栏状态：面板用它画预算进度条，也是排查「为什么请求开始返回 402」
+  // 的第一现场。estimated=true 表示日桶里有旧版迁移出来的估算值，读数只能参考。
+  router.get('/budget', (req, res) => {
+    const budget = app.cfg.gateway?.budget || {};
+    const state = summarizeBudget(app.ledger.days?.values?.() ?? [], budget);
+    res.json({
+      ...state,
+      // 换算成人民币供参考：面板上写人民币更直观，但判定一律用美元原值
+      estimated: app.ledger.dailyEstimated === true,
+    });
+  });
+
   router.get('/usage', (req, res) => {
     const days = Number(req.query.since_days);
     // 日桶按日期完整统计；“近 7 天”含今天应正好是 7 个 UTC 日期，而不是
@@ -579,6 +592,8 @@ export function createAdminRouter(app) {
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
       'network_mode', 'mgw_proxy',
+      // 嵌套对象，设置页按 budget.daily_usd 这类点号路径读取
+      'budget',
     ].map((field) => [field, app.cfg.gateway[field]]));
     // local_api_key 返回明文：能进到这个接口的请求已经通过了 admin 鉴权
     // （loopback 下 admin 就是 local key），掩码纯属自我遮挡——首页「快速
@@ -611,6 +626,17 @@ export function createAdminRouter(app) {
     if (invalid) return res.status(400).json({ error: { type: 'invalid_gateway_settings', message: invalid } });
     persistConfigMutation(() => {
       for (const [field, value] of Object.entries(patch)) {
+        // budget 是嵌套对象，整体替换会把用户没传的字段抹成 undefined。
+        // 按字段部分更新，缺省沿用当前值。
+        if (field === 'budget') {
+          const base = app.cfg.gateway.budget || {};
+          app.cfg.gateway.budget = {
+            daily_usd: value.daily_usd != null ? Number(value.daily_usd) : (Number(base.daily_usd) || 0),
+            monthly_usd: value.monthly_usd != null ? Number(value.monthly_usd) : (Number(base.monthly_usd) || 0),
+            enforce: value.enforce != null ? value.enforce === true : base.enforce === true,
+          };
+          continue;
+        }
         app.cfg.gateway[field] = value;
       }
       // 冷却/阈值/EWMA 是 HealthStore 的运行期参数，落盘同时要推进到内存实例，
@@ -871,6 +897,8 @@ const GATEWAY_EDITABLE = {
   persistent_logs: 'boolean',
   max_log_file_bytes: 'positiveInt',
   log_retention: 'positiveInt',
+  // 嵌套对象：按其自身字段校验，见下面的 case 'budget'
+  budget: 'budget',
 };
 
 function validateGatewayPatch(patch) {
@@ -908,6 +936,20 @@ function validateGatewayPatch(patch) {
       case 'boolean':
         if (typeof value !== 'boolean') return `${field} 必须是布尔值`;
         break;
+      case 'budget': {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return 'budget 必须是对象';
+        for (const k of Object.keys(value)) {
+          if (!['daily_usd', 'monthly_usd', 'enforce'].includes(k)) return `不支持的预算字段：${k}`;
+        }
+        for (const f of ['daily_usd', 'monthly_usd']) {
+          const v = value[f];
+          if (v != null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+            return `budget.${f} 必须是非负数（0 表示不限）`;
+          }
+        }
+        if (value.enforce != null && typeof value.enforce !== 'boolean') return 'budget.enforce 必须是布尔值';
+        break;
+      }
       default: break;
     }
   }
