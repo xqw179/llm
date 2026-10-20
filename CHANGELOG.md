@@ -1,5 +1,37 @@
 # 变更记录
 
+## 0.2.1 — 2026-10-20
+
+本版主题：**鉴权失效不再反复打穿**。
+
+### 修复
+
+- **provider 级鉴权熔断**：`401/403` 此前只按 `(provider, model)` 冷却 5 分钟，
+  key 作废后会无限循环「冷却→重试→再失败」，且同 provider 下每个模型都要各踩一遍。
+  实测 31 天 988 次「路由未命中」（占全部失败的 78.7%）里，639 次来自同一个
+  鉴权失效的渠道。现在鉴权失败单独记到 provider 级：首次只计数（403 可能来自 WAF，
+  不该一棒子打死），连续第二次起整条渠道停摆，之后按
+  `provider_auth_cooldown_ms`（默认 30 分钟）指数翻倍，封顶 `provider_auth_max_ms`
+  （默认 6 小时）。
+- 全候选都被熔断时返回 **503 `provider_auth_blocked`**（附被熔断的 provider 与解冻
+  时间），不再误报 404「没有配置 provider」。
+- 熔断状态随健康快照落盘，重启不会重新踩坑；已过期的熔断在恢复时归零。
+
+### 新增
+
+- `GET /api/health/providers`：provider 级熔断视图（含剩余时间）。
+- `POST /api/health/unblock`：只解熔断、保留成功率与延迟统计，用于换 key 后立刻恢复。
+- `gateway.provider_auth_cooldown_ms` / `provider_auth_max_ms`：熔断退避起点与上限，
+  面板设置接口与热重载均支持。
+- provider 列表新增 `auth_blocked` / `auth_failures` / `remaining_ms` 字段；面板显示
+  「鉴权熔断 · 剩余时间」徽标、行首红色标记，以及「解除鉴权熔断」操作。
+
+### 测试
+
+- 新增 `tests/provider-breaker.test.js`（12 例）：熔断升级、provider 级扩散、
+  到期试探、退避封顶、成功自愈、reset 语义、持久化、路由兜底行为。
+- 全量 387 例通过。
+
 ## 0.2.0 — 2026-10-19
 
 本版主题：**把失败信号接回决策**，并砍掉与网关定位无关的旁支。

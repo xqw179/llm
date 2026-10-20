@@ -755,6 +755,9 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 /* 表格视图里停用的 provider 整行降权，避免和启用的一模一样 */
 .provider-row-disabled { opacity: 0.55; }
 .provider-row-disabled:hover { opacity: 0.8; }
+/* 鉴权熔断：渠道还启用着但调度已经停了，用左侧色条和淡背景区分于「禁用」 */
+.provider-row-blocked { background: rgba(239, 90, 90, 0.05); }
+.provider-row-blocked > td:first-child { box-shadow: inset 3px 0 0 var(--err); }
 
 /* 路由行的权重徽标：只在非默认权重时出现 */
 .route-weight {

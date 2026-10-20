@@ -219,12 +219,23 @@ export function pickCandidates(cfg, health, model, now) {
       || a.score - b.score || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
       || a.provider.id.localeCompare(b.provider.id));
   }
-  const soonest = unique.slice().sort((a, b) => (health?.cooldownUntil?.(a.provider.id, model) ?? 0)
+  // 幂等兜底：全部候选都在冷却时挑最早恢复的那个试一次。但 provider 级
+  // 鉴权熔断是「确定性不可用」——key 失效时再试必然 401，试一次只是把
+  // 失败延迟几百毫秒并继续打穿上游。这类候选直接排除，让请求快速失败。
+  const notBlocked = unique.filter((x) => health?.isProviderBlocked?.(x.provider.id, observedAt) !== true);
+  const soonest = notBlocked.slice().sort((a, b) => (health?.cooldownUntil?.(a.provider.id, model) ?? 0)
     - (health?.cooldownUntil?.(b.provider.id, model) ?? 0)
     || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
     || a.provider.id.localeCompare(b.provider.id))[0];
   return soonest ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: soonest.route.upstream_model || model,
     selection_reason: '所有候选均在冷却中：选择最早恢复的 provider', safety_score: 0, available: false }] : [];
+}
+
+// 配置层面该模型有多少条启用中的路由。用来区分「压根没配」和「配了但全被
+// 熔断」——两者对客户端都是空候选，但一个是配置错误、一个是上游凭据问题，
+// 返回 404 会把后者误导成前者。
+export function configuredRouteCount(cfg, model) {
+  return routeEntries(cfg, model).length;
 }
 
 // 只读路由预览：不返回 key、headers 或 URL，可直接作为管理 API 的响应数据。

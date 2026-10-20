@@ -10,6 +10,9 @@ const NUMERIC_FIELDS = [
   'ewma_latency_ms', 'cost_samples', 'total_cost_usd', 'ewma_cost_usd',
   'last_cost_usd', 'selections', 'last_success_at', 'last_failure_at', 'last_selected_at',
 ];
+const PROVIDER_NUMERIC_FIELDS = [
+  'auth_failures', 'quarantine_until', 'last_auth_failure_at', 'last_auth_success_at',
+];
 
 function blankEntry(providerId, model) {
   return {
@@ -33,17 +36,39 @@ function blankEntry(providerId, model) {
   };
 }
 
+function blankProviderEntry(providerId) {
+  return {
+    provider_id: providerId,
+    auth_failures: 0,
+    quarantine_until: 0,
+    last_auth_error: null,
+    last_auth_failure_at: null,
+    last_auth_success_at: null,
+  };
+}
+
 export class HealthStore {
   constructor({
     cooldownErrorMs = 60000, cooldownAuthMs = 300000, now = Date.now,
     ewmaAlpha = 0.2, failureThreshold = 3,
+    // provider 级鉴权熔断：key 失效是确定性的，重试只会白白打穿。第一次先按
+    // cooldownAuthMs 短冷却（上游偶尔会用 403 表达 WAF/限流，别一棒子打死），
+    // 第二次起升到 providerAuthCooldownMs 并指数翻倍，上限 providerAuthMaxMs。
+    providerAuthCooldownMs = 30 * 60 * 1000,
+    providerAuthMaxMs = 6 * 60 * 60 * 1000,
     // 健康/冷却落盘路径。为空表示纯内存（测试默认）。重启后仍能知道「哪个
     // provider 昨天一直在挂」比冷启动清零更有用，否则事故一重启就断档。
     persistPath = null, persistMaxAgeMs = 7 * 24 * 60 * 60 * 1000, persistDebounceMs = 2000,
   } = {}) {
     this.map = new Map();
+    // 按 provider 汇总的鉴权熔断，与 (provider, model) 的健康度分开放：
+    // 一个 key 作废会让该 provider 下所有模型同时 401/403，按模型记账等于
+    // 让 N 个模型各踩一次坑；按 provider 记账只需撞一次就整体停摆。
+    this.providerMap = new Map();
     this.cooldownErrorMs = cooldownErrorMs;
     this.cooldownAuthMs = cooldownAuthMs;
+    this.providerAuthCooldownMs = Math.max(1000, Number(providerAuthCooldownMs) || 30 * 60 * 1000);
+    this.providerAuthMaxMs = Math.max(this.providerAuthCooldownMs, Number(providerAuthMaxMs) || 6 * 60 * 60 * 1000);
     this.now = now;
     this.ewmaAlpha = Math.min(1, Math.max(0.01, Number(ewmaAlpha) || 0.2));
     // 连续失败多少次才进入冷却。单次偶发抖动（5xx/超时/网络错误）只计数不冷却，
@@ -66,6 +91,69 @@ export class HealthStore {
     return this.map.get(k);
   }
 
+  // ===== provider 级鉴权熔断 =====
+  providerEntry(providerId) {
+    if (!this.providerMap.has(providerId)) this.providerMap.set(providerId, blankProviderEntry(providerId));
+    return this.providerMap.get(providerId);
+  }
+
+  // 鉴权失败按 provider 累计。**第一次只计数不熔断**：上游常用 403 表达
+  // WAF 拦截或权限策略，一棒子打死会把健康渠道误停 5 分钟。连续第二次才
+  // 视为凭据确认失效，此时按 cooldownAuthMs 起步、之后升到
+  // providerAuthCooldownMs 指数翻倍（上限 providerAuthMaxMs）。
+  recordProviderAuthFailure(providerId, kind = 'auth_failed') {
+    const p = this.providerEntry(providerId);
+    const now = this.now();
+    p.auth_failures += 1;
+    p.last_auth_error = kind;
+    p.last_auth_failure_at = now;
+    if (p.auth_failures < 2) {
+      this.schedulePersist();
+      return { provider_id: providerId, auth_failures: p.auth_failures, quarantined: false, quarantine_until: 0 };
+    }
+    const base = p.auth_failures === 2 ? this.cooldownAuthMs : this.providerAuthCooldownMs;
+    // 第 2 次 = base，第 3 次起每多一次翻倍，直到上限
+    const over = Math.max(0, p.auth_failures - 3);
+    const backoff = Math.min(base * Math.pow(2, Math.min(over, 5)), this.providerAuthMaxMs);
+    p.quarantine_until = now + backoff;
+    this.schedulePersist();
+    return { provider_id: providerId, auth_failures: p.auth_failures, quarantined: true,
+      quarantine_until: p.quarantine_until, backoff_ms: backoff };
+  }
+
+  clearProviderAuth(providerId) {
+    const p = this.providerMap.get(providerId);
+    if (!p) return false;
+    const had = p.auth_failures > 0 || p.quarantine_until > 0 || p.last_auth_error != null;
+    if (!had) return false;
+    p.auth_failures = 0;
+    p.quarantine_until = 0;
+    p.last_auth_error = null;
+    p.last_auth_success_at = this.now();
+    this.schedulePersist();
+    return true;
+  }
+
+  // provider 是否因鉴权被整体熔断。到期后自动放行一次试探，失败会立刻以
+  // 双倍退避重新熔断——这是标准断路器语义，不需要额外的半开计数。
+  isProviderBlocked(providerId, now = this.now()) {
+    const p = this.providerMap.get(providerId);
+    if (!p) return false;
+    return p.quarantine_until > 0 && p.quarantine_until > now;
+  }
+
+  providerQuarantineUntil(providerId) {
+    return this.providerMap.get(providerId)?.quarantine_until ?? 0;
+  }
+
+  providerSnapshot(now = this.now()) {
+    return [...this.providerMap.values()].map((p) => ({
+      ...p,
+      blocked: p.quarantine_until > 0 && p.quarantine_until > now,
+      remaining_ms: p.quarantine_until > now ? p.quarantine_until - now : 0,
+    }));
+  }
+
   recordSuccess(providerId, model, meta = {}) {
     const e = this.entry(providerId, model);
     const now = this.now();
@@ -77,6 +165,8 @@ export class HealthStore {
     e.successes += 1;
     this._observeLatency(e, durationMs);
     this._observeCost(e, meta && typeof meta === 'object' ? (meta.cost_usd ?? meta.cost) : null);
+    // 任意模型成功即证明该 provider 的凭据仍然有效，解除 provider 级熔断。
+    this.clearProviderAuth(providerId);
     this.schedulePersist();
   }
 
@@ -101,6 +191,11 @@ export class HealthStore {
       const backoff = Math.min(base * Math.pow(2, Math.min(over - 1, 4)), 600000);
       e.cooldown_until = now + backoff;
     }
+    // 鉴权失败额外记到 provider 级：key 作废时同 provider 下所有模型都会
+    // 401/403，只在模型级冷却会让每个模型各自重试一轮。cooldownDisabled
+    // 是「这条路由先观察不切走」的豁免，鉴权是不可绕过的事实，仍然记账；
+    // 但豁免路由不会被 router 排除（见 isAvailable），语义保持不变。
+    if (kind === 'auth_failed') this.recordProviderAuthFailure(providerId, kind);
     this.schedulePersist();
   }
 
@@ -148,9 +243,12 @@ export class HealthStore {
 
   isAvailable(providerId, model, now = this.now()) {
     const e = this.map.get(this.key(providerId, model));
-    if (!e) return true;
     // 手动豁免冷却的条目始终算可用：用户明确要它留在候选里
-    if (e.cooldown_disabled === true) return true;
+    if (e?.cooldown_disabled === true) return true;
+    // provider 级鉴权熔断先于模型级冷却：key 失效时所有模型都过不去，
+    // 逐个模型的 cooldown_until 只会让请求多绕几圈才失败。
+    if (this.isProviderBlocked(providerId, now)) return false;
+    if (!e) return true;
     return e.cooldown_until <= now;
   }
 
@@ -165,10 +263,17 @@ export class HealthStore {
     else if (providerId) {
       for (const k of [...this.map.keys()]) if (k.startsWith(providerId + '::')) this.map.delete(k);
     } else this.map.clear();
+    // 复位是人工确认「这个渠道现在能用」的动作，provider 级熔断一并解除，
+    // 否则面板上复位了单个模型却仍然被整体拦在门外，只能是困惑。
+    if (providerId) this.providerMap.delete(providerId);
+    else this.providerMap.clear();
+    this.schedulePersist();
   }
 
   // grace 期内（失败未达阈值）仍算可用，但前端要能区分「健康」和「在积累失败」
   state(e, now = this.now()) {
+    // provider 级鉴权熔断优先展示：此时模型自己的冷却状态已经不重要了
+    if (this.isProviderBlocked(e.provider_id, now)) return 'blocked';
     if (e.cooldown_until > now) return 'cooling';
     if (e.consecutive_failures > 0) return 'degraded';
     return 'ok';
@@ -188,9 +293,10 @@ export class HealthStore {
     const now = this.now();
     return [...this.map.values()].map((e) => ({
       ...e,
-      available: e.cooldown_until <= now,
+      available: e.cooldown_until <= now && !this.isProviderBlocked(e.provider_id, now),
       state: this.state(e, now),
       failure_threshold: this.failureThreshold,
+      provider_blocked: this.isProviderBlocked(e.provider_id, now),
     }));
   }
 
@@ -231,6 +337,20 @@ export class HealthStore {
       this.map.set(this.key(e.provider_id, e.model), e);
       restored += 1;
     }
+    // provider 级熔断同样恢复：重启不该让一个已确认失效的 key 重新开始
+    // 「冷却 5 分钟 → 重试 → 再失败」的循环。已过期的不恢复。
+    const providers = Array.isArray(raw?.providers) ? raw.providers : [];
+    for (const item of providers) {
+      if (!item || typeof item.provider_id !== 'string') continue;
+      const p = blankProviderEntry(item.provider_id);
+      for (const field of PROVIDER_NUMERIC_FIELDS) {
+        const n = Number(item[field]);
+        if (Number.isFinite(n) && n >= 0) p[field] = n;
+      }
+      if (p.quarantine_until <= now) p.quarantine_until = 0;
+      p.last_auth_error = typeof item.last_auth_error === 'string' ? item.last_auth_error : null;
+      this.providerMap.set(item.provider_id, p);
+    }
     return restored;
   }
 
@@ -243,6 +363,7 @@ export class HealthStore {
         format: HEALTH_FILE_FORMAT,
         saved_at: this.now(),
         entries: [...this.map.values()],
+        providers: [...this.providerMap.values()],
       };
       fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
       const tmp = `${this.persistPath}.tmp`;

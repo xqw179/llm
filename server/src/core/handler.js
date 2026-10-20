@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { pickCandidates } from './router.js';
+import { pickCandidates, configuredRouteCount } from './router.js';
 import { callProvider } from '../upstreams/request.js';
 import { iterateSSE, sseFrame, sseDone } from './sse.js';
 import { classifyAgent } from './usageLedger.js';
@@ -68,6 +68,23 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
   }
 
   if (candidates.length === 0) {
+    // 配了路由却选不出候选，只可能是所有 provider 都被鉴权熔断了。报 404
+    // 「没有配置 provider」会把用户引向配置排查，而真正要做的是换 key。
+    const configured = configuredRouteCount(cfg, model);
+    if (configured > 0) {
+      const blocked = (cfg.routes[model] || [])
+        .map((r) => r?.provider_id)
+        .filter((id) => id && health.isProviderBlocked?.(id))
+        .map((id) => ({ provider_id: id, quarantine_until: health.providerQuarantineUntil?.(id) ?? null }));
+      res.status(503).json({
+        error: {
+          type: 'provider_auth_blocked',
+          message: `模型 "${model}" 的 ${configured} 条路由均因 provider 鉴权失效被熔断，请更新凭据或用 /api/health/reset 复位`,
+          blocked,
+        },
+      });
+      return;
+    }
     res.status(404).json({
       error: { type: 'no_provider', message: `没有为模型 "${model}" 配置任何 provider（检查 config/providers.json 的 routes）` },
     });

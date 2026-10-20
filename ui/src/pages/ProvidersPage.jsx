@@ -13,6 +13,17 @@ import PopoverMenu from '../components/PopoverMenu.jsx';
 
 const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '', network: 'inherit', group: '' };
 
+// 熔断剩余时间：只给一个粗粒度的人话刻度，秒级精度对运维没意义
+function formatRemaining(ms) {
+  const total = Number(ms);
+  if (!Number.isFinite(total) || total <= 0) return '';
+  const minutes = Math.max(1, Math.round(total / 60000));
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`;
+}
+
 // 与后端 PUT 校验同规则：合法 URL 且必须是 http/https
 function isHttpUrl(s) {
   try {
@@ -326,7 +337,20 @@ export default function ProvidersPage() {
     if (action === 'add-type') startAddType(provider);
     if (action === 'balance') fetchBalance(provider.id);
     if (action === 'copy-key') copyProviderKey(provider.id);
+    if (action === 'unblock') unblockProvider(provider);
     if (action === 'delete') remove(provider.id);
+  }
+
+  // 换 key 后立刻恢复调度：只解熔断不动历史统计。失败直接抛给 toast，
+  // 用户能立刻看出是「key 还没生效」还是「接口出错」。
+  async function unblockProvider(provider) {
+    try {
+      await api.unblockProvider(provider.id);
+      toast.ok(`已解除 ${provider.id} 的鉴权熔断，下次请求将重新尝试该渠道`);
+      await reload();
+    } catch (e) {
+      toast.err(e.message);
+    }
   }
 
   async function submitDuplicate(e) {
@@ -598,7 +622,8 @@ export default function ProvidersPage() {
                     </th>
                   </tr>
                 )}
-                <tr className={p.enabled ? undefined : 'provider-row-disabled'}>
+                <tr className={[p.enabled ? null : 'provider-row-disabled',
+                  p.auth_blocked ? 'provider-row-blocked' : null].filter(Boolean).join(' ') || undefined}>
                   <td>
                     <span className="row provider-cell-nowrap">
                       {p.id}
@@ -617,7 +642,17 @@ export default function ProvidersPage() {
                   <td className="provider-meta-num">{p.cost_usd != null ? `$${Number(p.cost_usd).toFixed(4)}` : <span className="provider-meta-empty">-</span>}</td>
                   <td className="provider-meta-num">{p.max_concurrency != null ? p.max_concurrency : <span className="provider-meta-empty">不限</span>}</td>
                   <td>
-                    <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
+                    <span className="row">
+                      <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
+                      {p.auth_blocked && (
+                        <span
+                          className="badge err"
+                          title={`连续 ${p.auth_failures} 次鉴权失败，该渠道下所有模型已停止调度。换 key 后成功一次即自动恢复，也可在健康页复位。`}
+                        >
+                          鉴权熔断{formatRemaining(p.remaining_ms) ? ` · ${formatRemaining(p.remaining_ms)}` : ''}
+                        </span>
+                      )}
+                    </span>
                   </td>
                   <td>
                     <div className="provider-actions">
@@ -634,6 +669,9 @@ export default function ProvidersPage() {
                             添加类型
                           </button>
                           <button type="button" onClick={(e) => handleProviderAction('copy-key', p, e)}>复制 API Key</button>
+                      {p.auth_blocked && (
+                        <button type="button" onClick={(e) => handleProviderAction('unblock', p, e)}>解除鉴权熔断</button>
+                      )}
                           <button type="button" disabled={balance[p.id]?.loading} onClick={(e) => handleProviderAction('balance', p, e)}>{balance[p.id]?.loading ? '查询中…' : '查询余额'}</button>
                           <button type="button" className="danger-text" onClick={(e) => handleProviderAction('delete', p, e)}>删除</button>
                         </PopoverMenu>

@@ -102,6 +102,9 @@ export const api = {
 
   health: () => request('/api/health'),
   resetHealth: (provider_id, model) => request('/api/health/reset', { method: 'POST', body: JSON.stringify({ provider_id, model }) }),
+  // 只解 provider 级鉴权熔断，保留成功率/延迟等实测统计
+  unblockProvider: (provider_id) => request('/api/health/unblock', { method: 'POST', body: JSON.stringify({ provider_id }) }),
+  providerHealth: () => request('/api/health/providers'),
 
   logs: (limit = 100) => request(`/api/logs?limit=${limit}`),
   logsSince: (seq) => request(`/api/logs?after_seq=${seq}`),

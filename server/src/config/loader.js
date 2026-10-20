@@ -19,6 +19,10 @@ const GATEWAY_DEFAULTS = {
   body_idle_ms: 120000,
   cooldown_error_ms: 60000,
   cooldown_auth_ms: 300000,
+  // provider 级鉴权熔断：连续两次 401/403 后整条渠道停摆，起步 provider_auth_cooldown_ms，
+  // 之后每次失败翻倍，上限 provider_auth_max_ms。换 key 成功一次即自动恢复。
+  provider_auth_cooldown_ms: 1800000,
+  provider_auth_max_ms: 21600000,
   // 连续失败多少次才进入冷却：单次抖动只计数不冷却，给上游自愈的机会
   failure_threshold: 3,
   max_log_entries: 500,
@@ -142,8 +146,12 @@ function validateGateway(gateway) {
   if (!Number.isInteger(gateway.port) || gateway.port < 1 || gateway.port > 65535) {
     throw new Error('gateway.port 必须是 1-65535 的整数');
   }
-  for (const field of ['request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms', 'cooldown_auth_ms']) {
+  for (const field of ['request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms', 'cooldown_auth_ms',
+    'provider_auth_cooldown_ms', 'provider_auth_max_ms']) {
     if (!Number.isFinite(gateway[field]) || gateway[field] <= 0) throw new Error(`gateway.${field} 必须是正数`);
+  }
+  if (gateway.provider_auth_max_ms < gateway.provider_auth_cooldown_ms) {
+    throw new Error('gateway.provider_auth_max_ms 不能小于 provider_auth_cooldown_ms');
   }
   if (!Number.isInteger(gateway.failure_threshold) || gateway.failure_threshold < 1 || gateway.failure_threshold > 100) {
     throw new Error('gateway.failure_threshold 必须是 1-100 的整数');

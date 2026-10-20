@@ -28,6 +28,8 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
+    providerAuthCooldownMs: cfg.gateway.provider_auth_cooldown_ms,
+    providerAuthMaxMs: cfg.gateway.provider_auth_max_ms,
     ewmaAlpha: cfg.gateway.health_ewma_alpha,
     failureThreshold: cfg.gateway.failure_threshold,
     persistPath: healthFilePath,
@@ -72,6 +74,9 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
     if (changed) {
       health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
       health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+      health.providerAuthCooldownMs = Math.max(1000, Number(app.cfg.gateway.provider_auth_cooldown_ms) || 1800000);
+      health.providerAuthMaxMs = Math.max(health.providerAuthCooldownMs,
+        Number(app.cfg.gateway.provider_auth_max_ms) || 21600000);
       health.failureThreshold = Math.max(1, Math.floor(Number(app.cfg.gateway.failure_threshold) || 3));
       health.ewmaAlpha = Math.min(1, Math.max(0.01, Number(app.cfg.gateway.health_ewma_alpha) || 0.2));
       logs.configure({

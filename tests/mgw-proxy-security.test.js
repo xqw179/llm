@@ -33,8 +33,14 @@ async function reservePort() {
   return port;
 }
 
-async function waitForSidecar(port) {
-  for (let i = 0; i < 40; i += 1) {
+// 并发跑全部测试文件时 CPU 被抢，Python 冷启动（解释器 + 依赖 import）会明显
+// 变慢；原来的 40×50ms 窗口经常不够，表现为偶发的 "did not start"。这里把
+// 窗口放宽到约 15 秒，并在子进程提前退出时立刻失败——那种情况等再久也没用。
+async function waitForSidecar(port, child) {
+  for (let i = 0; i < 150; i += 1) {
+    if (child && child.exitCode != null) {
+      throw new Error(`temporary mgw sidecar exited before listening (code=${child.exitCode})`);
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/__mgw_ping`, {
         signal: AbortSignal.timeout(250),
@@ -43,9 +49,9 @@ async function waitForSidecar(port) {
     } catch {
       // The Python listener may still be starting.
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error('temporary mgw sidecar did not start');
+  throw new Error(`temporary mgw sidecar did not start on port ${port}`);
 }
 
 test('Merge sidecar 哨兵必须验证当前网关 token', async (t) => {
@@ -63,7 +69,7 @@ test('Merge sidecar 哨兵必须验证当前网关 token', async (t) => {
   });
 
   try {
-    await waitForSidecar(port);
+    await waitForSidecar(port, child);
 
     const withoutToken = await fetch(`http://127.0.0.1:${port}/__mgw_ping`);
     assert.equal(withoutToken.status, 403);

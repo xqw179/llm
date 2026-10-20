@@ -1,6 +1,6 @@
 {
   "name": "local-llm-gateway",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "本地统一 LLM 网关：多 provider 管理、同模型多上游按优先级+健康状态故障转移，对外同时提供 OpenAI Chat / OpenAI Responses / Anthropic Messages 三种接口。",

@@ -59,7 +59,17 @@ export function createAdminRouter(app) {
 
   // ---- providers ----
   router.get('/providers', (req, res) => {
-    res.json(app.cfg.providers.map(maskProvider));
+    // 顺带带上鉴权熔断状态：provider 页要能直接标出「key 已失效、整体停摆」，
+    // 否则只能从路由失败的 401 里反推。字段可为空，老前端忽略即可。
+    const blocked = new Map(app.health.providerSnapshot().map((p) => [p.provider_id, p]));
+    res.json(app.cfg.providers.map((p) => {
+      const masked = maskProvider(p);
+      const state = blocked.get(p.id);
+      return state && (state.blocked || state.auth_failures > 0)
+        ? { ...masked, auth_blocked: state.blocked, auth_failures: state.auth_failures,
+          quarantine_until: state.quarantine_until, remaining_ms: state.remaining_ms }
+        : masked;
+    }));
   });
 
   router.post('/providers', (req, res) => {
@@ -453,9 +463,27 @@ export function createAdminRouter(app) {
     res.json(app.health.snapshot());
   });
 
+  // provider 级鉴权熔断的独立视图。不混进 /health 的数组返回，是因为前端
+  // 已经在按「(provider, model) 列表」消费那个接口，改形状会连带改一堆页面。
+  router.get('/health/providers', (req, res) => {
+    res.json(app.health.providerSnapshot());
+  });
+
   router.post('/health/reset', (req, res) => {
     app.health.reset(req.body?.provider_id, req.body?.model);
     res.json(app.health.snapshot());
+  });
+
+  // 只解除 provider 级鉴权熔断，保留该渠道的成功率/延迟等实测统计。
+  // 换完 key 想立刻恢复调度时用这个，而不是 reset —— 后者会把「这个渠道
+  // 历史上不稳」的证据一起抹掉，adaptive 又要从零学一遍。
+  router.post('/health/unblock', (req, res) => {
+    const providerId = req.body?.provider_id;
+    if (!providerId) {
+      return res.status(400).json({ error: { type: 'invalid_request', message: '缺少 provider_id' } });
+    }
+    const cleared = app.health.clearProviderAuth(String(providerId));
+    res.json({ cleared, providers: app.health.providerSnapshot() });
   });
 
   // ---- logs ----
@@ -537,7 +565,8 @@ export function createAdminRouter(app) {
     const { local_api_key, admin_api_key } = app.cfg.gateway;
     const rest = Object.fromEntries([
       'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
-      'cooldown_auth_ms', 'failure_threshold', 'max_log_entries', 'routing_strategy', 'routing_profile',
+      'cooldown_auth_ms', 'provider_auth_cooldown_ms', 'provider_auth_max_ms',
+      'failure_threshold', 'max_log_entries', 'routing_strategy', 'routing_profile',
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
@@ -581,6 +610,9 @@ export function createAdminRouter(app) {
       // mergeConfigInPlace 比较的是同一份 cfg，判定为无变化会跳过）
       app.health.cooldownErrorMs = app.cfg.gateway.cooldown_error_ms;
       app.health.cooldownAuthMs = app.cfg.gateway.cooldown_auth_ms;
+      app.health.providerAuthCooldownMs = Math.max(1000, Number(app.cfg.gateway.provider_auth_cooldown_ms) || 1800000);
+      app.health.providerAuthMaxMs = Math.max(app.health.providerAuthCooldownMs,
+        Number(app.cfg.gateway.provider_auth_max_ms) || 21600000);
       app.health.ewmaAlpha = Math.min(1, Math.max(0.01, Number(app.cfg.gateway.health_ewma_alpha) || 0.2));
       app.health.failureThreshold = Math.max(1, Math.floor(Number(app.cfg.gateway.failure_threshold) || 3));
     });
@@ -818,6 +850,8 @@ const GATEWAY_EDITABLE = {
   body_idle_ms: 'positive',
   cooldown_error_ms: 'positive',
   cooldown_auth_ms: 'positive',
+  provider_auth_cooldown_ms: 'positive',
+  provider_auth_max_ms: 'positive',
   failure_threshold: 'threshold',
   max_log_entries: 'positiveInt',
   routing_strategy: 'strategy',
@@ -929,6 +963,8 @@ function buildDiagnostics(app) {
       failure_threshold: cfg.gateway.failure_threshold,
       cooldown_error_ms: cfg.gateway.cooldown_error_ms,
       cooldown_auth_ms: cfg.gateway.cooldown_auth_ms,
+      provider_auth_cooldown_ms: cfg.gateway.provider_auth_cooldown_ms,
+      provider_auth_max_ms: cfg.gateway.provider_auth_max_ms,
     },
     network: {
       mode: cfg.gateway.network_mode || 'proxy-all',
@@ -955,7 +991,8 @@ function buildDiagnostics(app) {
 function redactedConfig(cfg) {
   const gateway = Object.fromEntries([
     'host', 'port', 'request_timeout_ms', 'body_idle_ms', 'cooldown_error_ms',
-    'cooldown_auth_ms', 'max_log_entries', 'routing_strategy', 'routing_profile',
+    'cooldown_auth_ms', 'provider_auth_cooldown_ms', 'provider_auth_max_ms',
+    'max_log_entries', 'routing_strategy', 'routing_profile',
     'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
     'catalog_scan_interval_minutes',
     'persistent_logs', 'max_log_file_bytes', 'log_retention', 'local_api_key', 'admin_api_key',

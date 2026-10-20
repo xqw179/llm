@@ -8,6 +8,8 @@
     "body_idle_ms": 120000,
     "cooldown_error_ms": 60000,
     "cooldown_auth_ms": 300000,
+    "provider_auth_cooldown_ms": 1800000,
+    "provider_auth_max_ms": 21600000,
     "max_log_entries": 500,
     "routing_strategy": "priority",
     "routing_profile": "balanced",

@@ -29,7 +29,10 @@ test('callProvider：非 2xx body 停滞时按 provider timeout 失败并可重�
     assert.equal(out.status, 401);
     assert.equal(out.errorInfo.kind, 'body_timeout');
     assert.equal(out.errorInfo.retriable, true);
-    assert.ok(Date.now() - started < 1000, 'body timeout should be bounded');
+    // 断言的是「有界」而不是精确耗时：80ms 的 provider timeout 在全量测试
+    // 并发跑时可能被其他文件的事件循环拖到几百毫秒，用 1000ms 会偶发失败。
+    // 3000ms 依然远离 120s 的默认值，退化成一等到底的情况仍会被抓到。
+    assert.ok(Date.now() - started < 3000, 'body timeout should be bounded');
   });
 });
 

@@ -132,6 +132,8 @@ Windows 登录自启可把 `scripts/start.vbs` 的快捷方式放入当前用户
     "body_idle_ms": 120000,
     "cooldown_error_ms": 60000,
     "cooldown_auth_ms": 300000,
+    "provider_auth_cooldown_ms": 1800000,
+    "provider_auth_max_ms": 21600000,
     "max_log_entries": 500,
     "routing_strategy": "priority",
     "routing_profile": "balanced",
@@ -238,6 +240,29 @@ Cloudflare 403，而本机直连正常——把那个 provider 设为 `direct` �
 或 `weight` 控制：同 priority 且 `weight` **有差异**时按权重随机，`weight` 全相同
 则固定按 id 字母序（确定性优先，便于排障）。
 
+### 鉴权熔断
+
+普通失败（5xx、超时、网络错误）按 `(provider, model)` 记冷却，连续
+`failure_threshold` 次才进入，给上游自愈的机会。**401/403 不一样**：一把 key 作废
+时，该 provider 下所有模型会同时失败，只在模型级冷却等于让每个模型各踩一次坑。
+所以鉴权失败单独记到 **provider 级**：
+
+| 连续鉴权失败 | 行为 |
+|---|---|
+| 第 1 次 | 只计数，仍可路由（403 也可能来自 WAF / 权限策略，不是 key 失效） |
+| 第 2 次 | 确认失效，整条渠道停摆 `cooldown_auth_ms`（默认 5 分钟） |
+| 第 3 次起 | 按 `provider_auth_cooldown_ms` 起步指数翻倍（30m → 1h → 2h …） |
+| 上限 | `provider_auth_max_ms`（默认 6 小时） |
+
+熔断期间请求会直接跳过该 provider；**所有候选都被熔断时返回 503
+`provider_auth_blocked`**，而不是 404「没有配置 provider」——后者会把人引向配置排查，
+而真正要做的是换 key。
+
+恢复有两条路：任一模型成功一次即自动解除（换完 key 后的第一次请求就会通过），
+或者 `POST /api/health/unblock {"provider_id": "xxx"}` 立刻解除。
+后者只清熔断、保留成功率与延迟统计，比 `POST /api/health/reset` 温和。
+面板的 provider 列表会显示「鉴权熔断 · 剩余时间」徽标和对应的操作入口。
+
 ## 调用示例
 
 OpenAI Chat：
@@ -286,6 +311,8 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
 - `/api/catalog/settings`、`/api/catalog/history`：定时扫描设置与安全的目录变化历史。
 - `/api/routing/settings`、`/api/routing/preview`：路由策略设置与不含凭据的决策预览。
 - `/api/health`：provider 健康状态与冷却重置。
+- `/api/health/providers`：provider 级鉴权熔断状态（含剩余时间）。
+- `/api/health/unblock`：解除某 provider 的鉴权熔断，保留其成功率/延迟统计。
 - `/api/logs`：当前进程请求日志环；`/api/logs/status` 返回安全的落盘/磁盘状态。
 - `/api/usage`：持久化 token 总账；`since_days` 返回精确日桶窗口总量。
 - `/api/config/export/redacted`：只读脱敏配置导出。
