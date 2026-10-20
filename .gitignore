@@ -27,3 +27,7 @@ docs/中转渠道清单.md
 /scripts/tmp-observe-pin-shot.cjs
 ui/screenshots/
 config/*.health.json.tmp
+# 手工备份的配置副本（含明文 key）与临时预览脚本
+config/*.bak
+config/*.bak-*
+/tests/manual-smoke/.tmp-*
