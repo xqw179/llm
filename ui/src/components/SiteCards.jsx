@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { idForType, stripTypeSuffix, summarizeHealth } from '../providerGroups.js';
+import { formatCost } from '../tokenUsage.js';
 import CopyButton from './CopyButton.jsx';
 import PopoverMenu from './PopoverMenu.jsx';
 
@@ -25,7 +26,7 @@ function TypeEntry({ p, onEdit, onAction }) {
       <span className={`type-chip type-chip--${p.type}`}>{p.type}</span>
       <code className="site-entry-id">{p.id}</code>
       <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
-      {p.cost_usd != null && <span className="site-entry-cost">${Number(p.cost_usd).toFixed(4)}</span>}
+      {p.cost_usd != null && <span className="site-entry-cost">{formatCost(p.cost_usd)}</span>}
       <div className="site-entry-actions">
         <button className="btn secondary" type="button" onClick={() => onEdit(p)}>编辑</button>
         <PopoverMenu summaryAriaLabel={`打开 ${p.id} 的更多操作`}>

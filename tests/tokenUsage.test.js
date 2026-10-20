@@ -1,7 +1,7 @@
 // Token 用量聚合纯函数的回归测试：无 DOM 依赖，node --test 直接跑。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateTokenUsage, formatTokens, formatHitRate } from '../ui/src/tokenUsage.js';
+import { aggregateTokenUsage, formatTokens, formatHitRate, formatCost } from '../ui/src/tokenUsage.js';
 
 const ok = (over = {}) => ({ final_status: 200, model: 'gpt-5.6-luna', provider_id: 'codex-local', ...over });
 
@@ -64,11 +64,32 @@ test('aggregateTokenUsage：同模型不同 provider 分开统计；排序按调
 
 test('formatTokens：千分位缩写，命中率 null 显示 -', () => {
   assert.equal(formatTokens(999), '999');
-  assert.equal(formatTokens(1000), '1.0k');
-  assert.equal(formatTokens(45111), '45k');
-  assert.equal(formatTokens(1_234_567), '1.2m');
+  // 后缀必须大写：小写 m 会被读成分钟（21m → 21 分钟 vs 2100 万 token）
+  assert.equal(formatTokens(1000), '1.0K');
+  assert.equal(formatTokens(45111), '45K');
+  assert.equal(formatTokens(1_234_567), '1.2M');
+  assert.equal(formatTokens(21_000_000), '21M');
+  assert.equal(formatTokens(2_500_000_000), '2.5B');
   assert.equal(formatTokens(NaN), '-');
   assert.equal(formatHitRate(null), '-');
   assert.equal(formatHitRate(0.2308), '23.1%');
   assert.equal(formatHitRate(0), '0.0%');
+});
+
+test('formatCost：精度随量级自适应，去掉无意义的尾零', () => {
+  // 大额按账单习惯固定两位，不再拖六位小数
+  assert.equal(formatCost(0.42), '$0.42');
+  assert.equal(formatCost(12), '$12.00');
+  assert.equal(formatCost(1234.5), '$1234.50');
+  // 小额需要保住有效位（$0.000112 不能变成 $0.00）
+  assert.equal(formatCost(0.000112), '$0.000112');
+  assert.equal(formatCost(0.0001), '$0.0001');
+  assert.equal(formatCost(0.5), '$0.5');
+  // 0 / 空值 / 非数值统一成 $0
+  assert.equal(formatCost(0), '$0');
+  assert.equal(formatCost(null), '$0');
+  assert.equal(formatCost(undefined), '$0');
+  assert.equal(formatCost(NaN), '$0');
+  // 四舍五入到 0 的极小值要显式标出，不能假装免费
+  assert.equal(formatCost(0.0000001), '$<0.000001');
 });

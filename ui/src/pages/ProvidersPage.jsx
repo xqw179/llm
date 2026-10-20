@@ -7,6 +7,7 @@ import {
 import { toast } from '../toast.jsx';
 import { confirmAction } from '../confirm.jsx';
 import { useFocusTrap } from '../useFocusTrap.js';
+import { formatCost } from '../tokenUsage.js';
 import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
 import PopoverMenu from '../components/PopoverMenu.jsx';
@@ -696,7 +697,7 @@ export default function ProvidersPage() {
                       <CopyButton text={p.base_url} title="复制 Base URL" />
                     </span>
                   </td>
-                  <td className="provider-meta-num">{p.cost_usd != null ? `$${Number(p.cost_usd).toFixed(4)}` : <span className="provider-meta-empty">-</span>}</td>
+                  <td className="provider-meta-num">{p.cost_usd != null ? formatCost(p.cost_usd) : <span className="provider-meta-empty">-</span>}</td>
                   <td className="provider-meta-num">{p.max_concurrency != null ? p.max_concurrency : <span className="provider-meta-empty">不限</span>}</td>
                   <td>
                     <span className="row">

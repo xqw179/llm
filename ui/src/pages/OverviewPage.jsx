@@ -5,6 +5,7 @@ import TrustBar from '../components/overview/TrustBar.jsx';
 import ProviderGrid from '../components/overview/ProviderGrid.jsx';
 import QuickConnect from '../components/overview/QuickConnect.jsx';
 import { fmtLogTime } from '../timeFmt.js';
+import { formatCost as formatUsd } from '../tokenUsage.js';
 import { toast } from '../toast.jsx';
 
 const EMPTY = { counts: {}, registered_models: [], upstream_models: [], healthy_models: [], provider_status: [], sidecar: null, catalog: {} };
@@ -375,7 +376,7 @@ function formatMilliseconds(value) {
 }
 
 function formatCost(value) {
-  return value == null ? '成本 —' : `成本 $${Number(value).toFixed(6)}`;
+  return value == null ? '成本 —' : `成本 ${formatUsd(value)}`;
 }
 
 function compareCandidates(a, b) {

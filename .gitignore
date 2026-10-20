@@ -25,6 +25,9 @@ logs/
 docs/中转渠道清单.md
 /scripts/tmp-bench-decode.cjs
 /scripts/tmp-observe-pin-shot.cjs
+# anna-* 是一次性上游排查脚本，硬编码了真实 ANNA key：只在本地留档，永不入库
+/scripts/anna-*.mjs
+/scripts/bench-anna.mjs
 ui/screenshots/
 config/*.health.json.tmp
 # 手工备份的配置副本（含明文 key）与临时预览脚本

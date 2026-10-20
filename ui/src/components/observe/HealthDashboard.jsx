@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../../api.js';
 import { useVisiblePolling } from '../../useVisiblePolling.js';
-import { formatTokens } from '../../tokenUsage.js';
+import { formatTokens, formatCost } from '../../tokenUsage.js';
 import { detectBrokenProviders } from '../../brokenProviders.js';
 import LatencyTimelineCard from './LatencyTimelineCard.jsx';
 
@@ -82,7 +82,7 @@ export default function HealthDashboard() {
           },
           {
             label: '今日花费',
-            value: `$${Number(today.cost_usd || 0).toFixed(4)}`,
+            value: formatCost(today.cost_usd),
             color: 'var(--text)',
             hint: '来自持久总账的 UTC 日桶',
           },

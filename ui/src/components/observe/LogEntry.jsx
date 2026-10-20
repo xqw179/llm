@@ -1,6 +1,6 @@
 import { goTest } from '../../nav.js';
 import { fmtLogTime } from '../../timeFmt.js';
-import { formatTokens } from '../../tokenUsage.js';
+import { formatTokens, formatCost } from '../../tokenUsage.js';
 import CopyButton from '../CopyButton.jsx';
 
 // 单条请求日志行：状态徽章 + 模型/路由/客户端标签 + 首帧与 failover 时间线。
@@ -41,7 +41,7 @@ export default function LogEntry({ log, expanded, onToggle }) {
             <span className="badge muted" title="下游客户端类型（按 User-Agent 识别）">{log.client_agent}</span>
           )}
           {log.stream && <span className="badge muted">stream</span>}
-          {typeof log.cost === 'number' && <span className="badge muted">${log.cost.toFixed(6)}</span>}
+          {typeof log.cost === 'number' && <span className="badge muted">{formatCost(log.cost)}</span>}
           {/* 缓存命中量是判断提示缓存有没有真的生效的唯一信号，直接摆在行首 */}
           {log.cache_read_tokens > 0 && (
             <span className="badge muted" title="命中提示缓存的输入 token">缓存命中 {log.cache_read_tokens}</span>
@@ -83,7 +83,7 @@ export default function LogEntry({ log, expanded, onToggle }) {
               ['缓存命中/写入', (log.cache_read_tokens > 0 || log.cache_write_tokens > 0)
                 ? `${formatTokens(log.cache_read_tokens || 0)} / ${formatTokens(log.cache_write_tokens || 0)}`
                 : null],
-              ['成本', typeof log.cost === 'number' ? `$${log.cost.toFixed(6)}` : null],
+              ['成本', typeof log.cost === 'number' ? formatCost(log.cost) : null],
               ['finish_reason', log.finish_reason],
               ['请求时间', log.at ? fmtLogTime(log.at) : null],
               ['seq', log.seq],

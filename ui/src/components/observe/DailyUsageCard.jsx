@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatTokens } from '../../tokenUsage.js';
+import { formatTokens, formatCost } from '../../tokenUsage.js';
 
 // 日用量卡：置顶展示今天（UTC）的用量大数字，下方是完整日桶逐日表。
 // 数据由 ObservePage 统一拉取下发（与 TokenUsageCard 共享同一份 /api/usage，
@@ -34,7 +34,7 @@ export default function DailyUsageCard({ usage }) {
           { label: '输入', value: formatTokens(today.input_tokens), color: 'var(--text)' },
           { label: '输出', value: formatTokens(today.output_tokens), color: 'var(--text)' },
           { label: '缓存命中', value: formatTokens(today.cache_read_tokens), color: 'var(--ok)' },
-          { label: '估算花费', value: `$${Number(today.cost_usd || 0).toFixed(6)}`, color: 'var(--text)' },
+          { label: '估算花费', value: formatCost(today.cost_usd), color: 'var(--text)' },
         ].map((s) => (
           <div key={s.label} className="stat-tile">
             <div className="stat-tile-value" style={{ color: s.color }}>{s.value}</div>
@@ -59,7 +59,7 @@ export default function DailyUsageCard({ usage }) {
                   <td>{formatTokens(d.input_tokens)}</td>
                   <td>{formatTokens(d.output_tokens)}</td>
                   <td>{formatTokens(d.cache_read_tokens)}</td>
-                  <td>${Number(d.cost_usd || 0).toFixed(6)}</td>
+                  <td>{formatCost(d.cost_usd)}</td>
                 </tr>
               ))}
             </tbody>
@@ -77,13 +77,32 @@ export default function DailyUsageCard({ usage }) {
   );
 }
 
+// 柱高基准取「好看的整数」而不是原始最大值，刻度才不会是 7/13/97 这种读数。
+// 1/2/5 × 10ⁿ：7 次 → 10，12 次 → 20，137 次 → 200。
+function niceMaxCount(n) {
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  const mag = 10 ** Math.floor(Math.log10(n));
+  const scaled = n / mag;
+  const nice = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
+  return nice * mag;
+}
+
+// Y 轴刻度是「调用次数」，整数比 1.0K 好读；到万级才值得缩写。
+function axisCount(n) {
+  if (!Number.isFinite(n) || n < 10_000) return String(Math.round(n));
+  return formatTokens(n);
+}
+
 // 调用趋势：总账里本来就有逐日桶，这里只做可视化，不新增接口。
 // 没有数据的日期不会出现在 days 里，所以这是"活跃日"序列——tooltip 里
 // 带日期，避免把间隔当成连续天。
 function UsageTrend({ days }) {
   const [span, setSpan] = useState(14);
   const slice = days.slice(0, span).slice().reverse();
-  const max = Math.max(...slice.map((d) => Number(d.calls) || 0), 1);
+  const rawMax = Math.max(...slice.map((d) => Number(d.calls) || 0), 1);
+  const yMax = niceMaxCount(rawMax);
+  // 三条网格：顶 / 中 / 底。中线取 yMax/2，保持与柱高同一坐标系
+  const gridAt = [1, 0.5, 0];
   return (
     <div className="usage-trend-wrap">
       <div className="row between">
@@ -101,21 +120,42 @@ function UsageTrend({ days }) {
           ))}
         </div>
       </div>
-      <div className="usage-trend" role="img" aria-label={`最近 ${slice.length} 个活跃日的调用量`}>
-        {slice.map((d) => {
-          const calls = Number(d.calls) || 0;
-          return (
-            <div
-              className="usage-trend-col"
-              key={d.date}
-              title={`${d.date} · ${calls} 次 · $${Number(d.cost_usd || 0).toFixed(4)}`}
-            >
-              <div className="usage-trend-bar" style={{ height: `${Math.max(2, (calls / max) * 100)}%` }} />
-            </div>
-          );
-        })}
+      <div className="usage-trend-chart">
+        {/* Y 轴：默认隐藏，窄屏时优先保住柱子宽度，由 CSS 决定显示 */}
+        <div className="usage-trend-yaxis" aria-hidden="true">
+          {gridAt.map((f) => (
+            <span key={f}>{axisCount(yMax * f)}</span>
+          ))}
+        </div>
+        <div className="usage-trend-area">
+          <div className="usage-trend-grid" aria-hidden="true">
+            {gridAt.map((f) => (
+              <i key={f} style={{ bottom: `${f * 100}%` }} />
+            ))}
+          </div>
+          <div className="usage-trend" role="img" aria-label={`最近 ${slice.length} 个活跃日的调用量，最高 ${rawMax} 次`}>
+            {slice.map((d) => {
+              const calls = Number(d.calls) || 0;
+              return (
+                <div
+                  className="usage-trend-col"
+                  key={d.date}
+                  title={[
+                    d.date,
+                    `${calls} 次调用`,
+                    `输入 ${formatTokens(d.input_tokens)} / 输出 ${formatTokens(d.output_tokens)}`,
+                    `缓存命中 ${formatTokens(d.cache_read_tokens)}`,
+                    formatCost(d.cost_usd),
+                  ].join(' · ')}
+                >
+                  <div className="usage-trend-bar" style={{ height: `${Math.max(2, (calls / yMax) * 100)}%` }} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
-      <div className="row between usage-trend-axis">
+      <div className="row between usage-trend-axis usage-trend-axis-indent">
         <span>{slice[0]?.date}</span>
         <span>{slice[slice.length - 1]?.date}</span>
       </div>

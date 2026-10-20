@@ -829,11 +829,29 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   font-size: 11px; padding: 1px 8px; border-radius: 999px; cursor: pointer;
 }
 .usage-trend-tab.active { color: var(--text); border-color: var(--accent); background: rgba(127,119,221,0.12); }
-.usage-trend { display: flex; align-items: flex-end; gap: 3px; height: 76px; margin-top: 6px; }
+.usage-trend-chart { display: flex; gap: 6px; margin-top: 6px; }
+/* Y 轴只标三档（顶/中/底）：柱子高度是相对 yMax 的百分比，没有刻度就只能
+   比长短、读不出量级。line-height:1 让 space-between 的端点对齐误差压到一行内。 */
+.usage-trend-yaxis {
+  display: flex; flex-direction: column; justify-content: space-between;
+  align-items: flex-end; height: 76px; width: 30px; flex: none;
+  font-size: 10px; line-height: 1; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.usage-trend-area { position: relative; flex: 1; min-width: 0; }
+.usage-trend-grid { position: absolute; inset: 0; pointer-events: none; }
+.usage-trend-grid i { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); opacity: 0.55; }
+.usage-trend { display: flex; align-items: flex-end; gap: 3px; height: 76px; }
 .usage-trend-col { flex: 1; min-width: 2px; display: flex; align-items: flex-end; height: 100%; }
 .usage-trend-bar { width: 100%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: 0.75; }
 .usage-trend-col:hover .usage-trend-bar { opacity: 1; }
 .usage-trend-axis { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.usage-trend-axis-indent { padding-left: 36px; }
+/* 窄屏优先保住柱子宽度，Y 轴让位 */
+@media (max-width: 560px) {
+  .usage-trend-yaxis { display: none; }
+  .usage-trend-axis-indent { padding-left: 0; }
+}
 
 /* 快接卡的显示/隐藏按钮 */
 .connect-reveal { font-size: 11px !important; padding: 2px 8px !important; }

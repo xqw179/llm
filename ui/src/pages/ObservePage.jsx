@@ -10,6 +10,7 @@ import ProviderSpeedCard from '../components/observe/ProviderSpeedCard.jsx';
 import LatencyTimelineCard from '../components/observe/LatencyTimelineCard.jsx';
 import LogEntry from '../components/observe/LogEntry.jsx';
 import { fmtLogTime } from '../timeFmt.js';
+import { formatCost } from '../tokenUsage.js';
 import { toast } from '../toast.jsx';
 
 // 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤。
@@ -293,8 +294,8 @@ export default function ObservePage() {
                             <div><b>累计成功 / 失败</b><span>{e.successes || 0} / {e.failures || 0}</span></div>
                             <div><b>最近成功</b><span>{e.last_success_at ? fmtLogTime(e.last_success_at) : '-'}</span></div>
                             <div><b>最近错误</b><span className="cell-wrap">{e.last_error || '-'}</span></div>
-                            {Number.isFinite(e.ewma_cost_usd) && <div><b>EWMA 成本</b><span>${Number(e.ewma_cost_usd).toFixed(6)}</span></div>}
-                            {Number.isFinite(e.total_cost_usd) && e.total_cost_usd > 0 && <div><b>累计成本</b><span>${Number(e.total_cost_usd).toFixed(6)}</span></div>}
+                            {Number.isFinite(e.ewma_cost_usd) && <div><b>EWMA 成本</b><span>{formatCost(e.ewma_cost_usd)}</span></div>}
+                            {Number.isFinite(e.total_cost_usd) && e.total_cost_usd > 0 && <div><b>累计成本</b><span>{formatCost(e.total_cost_usd)}</span></div>}
                             {e.last_failure_at && <div><b>最近失败</b><span>{fmtLogTime(e.last_failure_at)}</span></div>}
                           </div>
                         </td>

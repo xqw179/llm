@@ -60,13 +60,30 @@ export function aggregateTokenUsage(logs) {
   return { groups, totals };
 }
 
-// token 数展示格式：千位以下原样，过千用 k，过百万用 m，过十亿用 b，保留最多一位小数。
+// token 数展示格式：千位以下原样，过千用 K，过百万用 M，过十亿用 B，保留最多一位小数。
+// 后缀必须大写：小写的 `21m` 在中文界面里会被读成「21 分钟」，
+// 而它其实是两千万 token —— 这是纯粹的显示歧义，聚合口径本身没问题。
 export function formatTokens(n) {
   if (!Number.isFinite(n)) return '-';
   if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)}m`;
-  return `${(n / 1_000_000_000).toFixed(n < 10_000_000_000 ? 1 : 0)}b`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)}M`;
+  return `${(n / 1_000_000_000).toFixed(n < 10_000_000_000 ? 1 : 0)}B`;
+}
+
+// 费用展示：精度跟着量级走，而不是一律六位。
+// 固定六位会把 $0.42 写成 $0.420000（噪音），把小额 $0.000112 写满六位（必要）。
+// ≥1 固定两位（$12.50 才是账单读数）；<1 保留有效位并去尾零（$0.42 / $0.000112）。
+export function formatCost(value, currency = '$') {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n === 0) return `${currency}0`;
+  const abs = Math.abs(n);
+  if (abs >= 1) return `${currency}${n.toFixed(2)}`;
+  const digits = abs < 0.01 ? 6 : 4;
+  const rounded = n.toFixed(digits);
+  // 极小值四舍五入到 0 时不要显示 $0，那会让人以为真的免费
+  if (Number(rounded) === 0) return `${currency}<${(10 ** -digits).toFixed(digits)}`;
+  return `${currency}${rounded.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')}`;
 }
 
 // 命中率展示：null（无输入样本）显示 '-'，否则百分比保留一位小数。

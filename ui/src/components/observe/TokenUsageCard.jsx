@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../../api.js';
 import { useVisiblePolling } from '../../useVisiblePolling.js';
-import { formatTokens, formatHitRate } from '../../tokenUsage.js';
+import { formatTokens, formatHitRate, formatCost } from '../../tokenUsage.js';
 
 // 用量时间窗口切换：服务端按组级最后调用时间过滤，废除模型不再永久占格。
 function UsageWindowSwitch({ windowDays, onChange }) {
@@ -109,7 +109,7 @@ export default function TokenUsageCard({ fullUsage }) {
           { label: '缓存命中', value: formatTokens(t.cache_read_tokens), color: 'var(--ok)' },
           { label: '缓存命中率', value: formatHitRate(t.cache_hit_rate), color: 'var(--ok)' },
           { label: '调用次数', value: String(t.calls), color: 'var(--text)' },
-          { label: '估算花费', value: `$${Number(t.cost_usd || 0).toFixed(6)}`, color: 'var(--text)' },
+          { label: '估算花费', value: formatCost(t.cost_usd), color: 'var(--text)' },
         ].map((s) => (
           <div
             key={s.label}
@@ -131,7 +131,7 @@ export default function TokenUsageCard({ fullUsage }) {
             <thead><tr><th>日期</th><th>调用</th><th>输入</th><th>输出</th><th>缓存命中</th><th>花费 USD</th></tr></thead>
             <tbody>
               {usage.days.map((d) => <tr key={d.date}>
-                <td>{d.date}</td><td>{d.calls}</td><td>{formatTokens(d.input_tokens)}</td><td>{formatTokens(d.output_tokens)}</td><td>{formatTokens(d.cache_read_tokens)}</td><td>${Number(d.cost_usd || 0).toFixed(6)}</td>
+                <td>{d.date}</td><td>{d.calls}</td><td>{formatTokens(d.input_tokens)}</td><td>{formatTokens(d.output_tokens)}</td><td>{formatTokens(d.cache_read_tokens)}</td><td>{formatCost(d.cost_usd)}</td>
               </tr>)}
             </tbody>
           </table>
@@ -159,7 +159,7 @@ export default function TokenUsageCard({ fullUsage }) {
                 <span className="model-name">{m.model}</span>
               </div>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                {formatTokens(m.input_tokens + m.output_tokens)} tok · 输入 {formatTokens(m.input_tokens)} · 输出 {formatTokens(m.output_tokens)} · 缓存命中 {formatTokens(m.cache_read_tokens)} · ${m.cost_usd.toFixed(6)} · {m.calls} 次
+                {formatTokens(m.input_tokens + m.output_tokens)} tok · 输入 {formatTokens(m.input_tokens)} · 输出 {formatTokens(m.output_tokens)} · 缓存命中 {formatTokens(m.cache_read_tokens)} · {formatCost(m.cost_usd)} · {m.calls} 次
               </span>
             </div>
             {open && (
@@ -182,7 +182,7 @@ export default function TokenUsageCard({ fullUsage }) {
                         {formatTokens(g.cache_read_tokens)}
                         <span className="meta">（{formatHitRate(g.cache_hit_rate)}）</span>
                       </td>
-                      <td>${Number(g.cost_usd || 0).toFixed(6)}</td>
+                      <td>{formatCost(g.cost_usd)}</td>
                     </tr>
                   ))}
                 </tbody>
