@@ -292,6 +292,10 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-type-options { gap: 14px; }
 .provider-type-option { gap: 4px; font-size: 13px; cursor: pointer; }
 .form-hint { font-size: 12px; }
+/* 输入框下方带说明文案时用它包一层：.form-grid 是两列居中对齐，直接塞
+   input + span 会让说明文字挤到第二列中间。 */
+.form-field-stack { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.form-field-stack > .form-hint { color: var(--provider-muted, var(--muted)); line-height: 1.5; }
 .form-hint-error { color: var(--danger); }
 .form-hint-muted { color: var(--provider-muted); }
 .provider-table { table-layout: auto; }

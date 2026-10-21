@@ -66,6 +66,10 @@ export default function ProvidersPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedTypes, setSelectedTypes] = useState(['openai-chat']);
   const [editingId, setEditingId] = useState(null);
+  // 编辑已有 provider 时，key 输入框留空表示「不修改」。这里单独记一份当前
+  // key 的掩码/来源，供 placeholder 与提示文案使用 —— form.api_key 会被清空，
+  // 拿它当提示会显示成「当前为空」。
+  const [editKeyHint, setEditKeyHint] = useState(null);
   // error 只服务弹窗内的表单校验/提交失败；行级操作的成败走全局 toast
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -182,12 +186,14 @@ export default function ProvidersPage() {
     setAddTypeFor(null);
     setEditingId(p.id);
     setForm({ ...p, api_key: '' }); // api_key 留空表示不修改
+    setEditKeyHint({ mask: p.api_key, source: p.api_key_source, variable: p.api_key_variable });
     setFormOpen(true);
   }
 
   function cancelEdit() {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setEditKeyHint(null);
     setSelectedTypes(['openai-chat']);
     setFormOpen(false);
   }
@@ -907,14 +913,27 @@ export default function ProvidersPage() {
               <span className="form-hint form-hint-error">Base URL 需是无账号信息、query 和 fragment 的 http/https 地址</span>
             </div>
           )}
-          {!editingId && <div className="form-grid">
+          {/* 编辑时也允许换 key：上游的 key 会过期、会被限额，换 key 是常规操作。
+              留空 = 不修改（后端把空串当作「保持原值」），填了才替换。 */}
+          <div className="form-grid">
             <label>API Key</label>
-            <input
-              type="password"
-              value={form.api_key}
-              onChange={(e) => setForm({ ...form, api_key: e.target.value })}
-            />
-          </div>}
+            <div className="form-field-stack">
+              <input
+                type="password"
+                value={form.api_key}
+                onChange={(e) => setForm({ ...form, api_key: e.target.value })}
+                placeholder={editingId ? '留空表示不修改' : ''}
+                autoComplete="new-password"
+              />
+              {editingId && (
+                <span className="form-hint">
+                  {editKeyHint?.source === 'environment'
+                    ? `当前读自环境变量 ${editKeyHint.variable}。填新值会改为明文存在 providers.json，不再跟随环境变量。`
+                    : `当前 ${editKeyHint?.mask || '未配置'}。留空保持原 key，填写即替换。`}
+                </span>
+              )}
+            </div>
+          </div>
           <div className="form-grid">
             <label>启用</label>
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
