@@ -149,6 +149,17 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .model-pill.alert { color: var(--err); border-color: rgba(217,112,112,0.45); background: rgba(217,112,112,0.1); }
 .model-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .model-expand-btn { font-size: 11.5px !important; padding: 2px 9px !important; }
+/* 「N 个需要处理」：既是计数也是过滤器开关。有问题的模型已经被排到最前，
+   这个按钮解决的是「模型多到一屏放不下，想只确认坏的那几个」 */
+.model-problem-chip {
+  font-size: 11.5px !important; padding: 2px 9px !important; flex-shrink: 0;
+  color: var(--err) !important; border-color: rgba(217,112,112,0.45) !important;
+  background: rgba(217,112,112,0.1) !important;
+}
+.model-problem-chip.active {
+  color: #1b1815 !important; background: var(--err) !important; border-color: var(--err) !important;
+}
+.model-problem-chip.active::before { content: '✓ '; }
 .model-toolbar { display: grid; gap: 8px; }
 .model-toolbar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .model-create-btn { flex-shrink: 0; }

@@ -5,6 +5,7 @@ import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { confirmAction } from '../confirm.jsx';
 import { describeHealth } from '../healthState.js';
+import { rankModels, countProblems, isProblem } from '../modelOrder.js';
 import ScanPanel from '../components/routes/ScanPanel.jsx';
 import ScanDialog from '../components/routes/ScanDialog.jsx';
 import ModelCard from '../components/routes/ModelCard.jsx';
@@ -39,6 +40,9 @@ export default function RoutesPage() {
   const scanRun = useRef(0);
   // 模型列表与扫描结果各自独立筛选，避免把已注册模型隐藏后误以为未注册。
   const [modelFilter, setModelFilter] = useState('');
+  // 「只看需要处理的」：默认关闭。排序已经把问题模型顶到最前，这个开关是给
+  // 「模型多到一屏放不下、只想确认哪儿坏了」的场景用的。
+  const [onlyProblem, setOnlyProblem] = useState(false);
   const [addableFilter, setAddableFilter] = useState('');
   // 新增模型弹窗：打开时记录正在创建的 id 与预选站点；关闭即丢弃草稿
   const [createDraft, setCreateDraft] = useState(null);
@@ -466,13 +470,21 @@ export default function RoutesPage() {
 
   const allModels = Object.keys(routes).sort((a, b) => a.localeCompare(b));
   const modelKeyword = modelFilter.trim().toLowerCase();
-  const models = allModels.filter((model) => !modelKeyword || model.toLowerCase().includes(modelKeyword));
   const healthMap = new Map(health.map((e) => [`${e.provider_id}::${e.model}`, e]));
   // 状态判定统一走 describeHealth：只读 available 会把「连续失败但冷却已过期」
   // 画成绿色可用，和观测页的「告警 N/3」自相矛盾。
   function healthInfo(model, providerId) {
     return describeHealth(healthMap.get(`${providerId}::${model}`));
   }
+
+  // 排序与「需要处理」计数同源：先按风险分档，档内按字母。搜索是在分档之后
+  // 过滤，所以搜出来的结果仍保持风险优先。
+  const ranked = rankModels(allModels, routes, providers, healthInfo);
+  const problemCount = countProblems(ranked);
+  const models = ranked
+    .filter((row) => (!modelKeyword || row.model.toLowerCase().includes(modelKeyword))
+      && (!onlyProblem || isProblem(row.bucket)))
+    .map((row) => row.model);
 
   // 每条 provider 被多少条路由引用。扫描条拿它区分「扫不通且影响请求」和
   // 「扫不通但根本没挂路由」——后者失败了不会让任何请求出错。
@@ -559,6 +571,19 @@ export default function RoutesPage() {
               value={modelFilter}
               onChange={(e) => setModelFilter(e.target.value)}
             />
+            {(problemCount > 0 || onlyProblem) && (
+              <button
+                className={`btn model-problem-chip${onlyProblem ? ' active' : ''}`}
+                type="button"
+                aria-pressed={onlyProblem}
+                title={problemCount > 0
+                  ? '只列出「此刻一条都发不出去」和「有候选但每条都在连续失败」的模型'
+                  : '当前没有需要处理的模型，点一下取消筛选'}
+                onClick={() => setOnlyProblem((v) => !v)}
+              >
+                {problemCount > 0 ? `${problemCount} 个需要处理` : '全部正常，取消筛选'}
+              </button>
+            )}
             <button className="btn secondary model-expand-btn" type="button" onClick={expandAll} disabled={models.length === 0 || expanded.size === models.length}>全部展开</button>
             <button className="btn secondary model-expand-btn" type="button" onClick={collapseAll} disabled={expanded.size === 0}>全部收起</button>
             <span className="observe-hint">显示 {models.length} / {Object.keys(routes).length} 个模型</span>
@@ -608,6 +633,7 @@ export default function RoutesPage() {
             : loadError
               ? <span>加载路由配置失败：{loadError} <button className="btn secondary" type="button" onClick={() => reload()}>重试</button></span>
               : allModels.length === 0 ? '还没有配置任何模型路由，先在上方新增一个模型 ID'
+              : onlyProblem && !modelKeyword ? '当前没有需要处理的模型：挂载了的都能发出请求，也没有「候选全在失败」'
               : `没有匹配「${modelFilter}」的模型，请调整搜索条件`}
         </div>
       )}

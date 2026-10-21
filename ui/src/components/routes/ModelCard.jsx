@@ -57,15 +57,19 @@ export default function ModelCard({
               </span>
             ))}
             {chain.allBlocked && (
-              <span className="model-pill alert" title="所有路由都已禁用或正在冷却，请求会回退到最早恢复的一条">无可路由</span>
+              <span className="model-pill alert" title="所有路由都已禁用、正在冷却或被鉴权熔断，请求会回退到最早恢复的一条">无可路由</span>
             )}
-            {/* 全绿但一直在挂：接口不会报错，冷却也没触发，是比全冷却更隐蔽的失败态 */}
+            {/* 全绿但一直在挂：接口不会报错，冷却也没触发，是比全冷却更隐蔽的失败态。
+                只剩一个候选时说「全」是错的——那就是它本人在挂，通常还意味着没有
+                fallback 兜底，比多候选全挂更需要补挂站点。 */}
             {chain.atRisk && (
               <span
                 className="model-pill alert"
-                title={`${chain.usable} 个候选都还能发请求，但每一条都在连续失败，实际调用大概率失败。建议补挂其它站点，或先排查上游。`}
+                title={chain.usable === 1
+                  ? '仅剩的这个候选还能发请求，但它正在连续失败，调用大概率失败。建议先排查该上游，或补挂其它站点作 fallback。'
+                  : `${chain.usable} 个候选都还能发请求，但每一条都在连续失败，实际调用大概率失败。建议补挂其它站点，或先排查上游。`}
               >
-                候选全在失败
+                {chain.usable === 1 ? '唯一候选在失败' : '候选全在失败'}
               </span>
             )}
           </span>
