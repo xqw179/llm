@@ -5,6 +5,7 @@ import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { confirmAction } from '../confirm.jsx';
 import ScanPanel from '../components/routes/ScanPanel.jsx';
+import ScanDialog from '../components/routes/ScanDialog.jsx';
 import ModelCard from '../components/routes/ModelCard.jsx';
 import CreateModelDialog from '../components/routes/CreateModelDialog.jsx';
 
@@ -30,7 +31,9 @@ export default function RoutesPage() {
   // 扫描结果渲染态：pid -> {status:'loading'|'ok'|'fail', models?, error?}
   const [scanById, setScanById] = useState(() => ({ ...scanCache.byId }));
   const [scanning, setScanning] = useState(false);
-  const [expandedScanError, setExpandedScanError] = useState(null);
+  // 扫描结果的明细弹窗。结果形状是「站点表 + 建议 + 长尾」，一行摘要条放不下，
+  // 收起又看不出来，所以详情走弹窗。
+  const [scanOpen, setScanOpen] = useState(false);
   const [rescanningId, setRescanningId] = useState(null);
   const scanRun = useRef(0);
   // 模型列表与扫描结果各自独立筛选，避免把已注册模型隐藏后误以为未注册。
@@ -374,7 +377,6 @@ export default function RoutesPage() {
     }
     const run = ++scanRun.current;
     setScanning(true);
-    setExpandedScanError(null);
     scanCache.signature = providerSignature(targets);
     scanCache.at = Date.now();
     scanCache.byId = Object.fromEntries(targets.map((p) => [p.id, { status: 'loading' }]));
@@ -388,6 +390,8 @@ export default function RoutesPage() {
       scanCache.byId = byId;
       scanCache.at = result.scanned_at ? Date.parse(result.scanned_at) : Date.now();
       setScanById({ ...byId });
+      // 扫完直接把明细摊开：点「扫描」的目的就是看结果，不再多点一次
+      setScanOpen(true);
       toast.ok(`扫描完成：${result.upstream_models?.length ?? 0} 个上游模型`);
     } catch (err) {
       if (run === scanRun.current) toast.err(err.message);
@@ -411,7 +415,6 @@ export default function RoutesPage() {
       setScanById({ ...scanCache.byId });
       if (item.ok) {
         toast.ok(`${providerId} 重扫完成：${(item.models || []).length} 个模型`);
-        setExpandedScanError(null);
       } else {
         toast.err(`${providerId} 仍然失败：${item.error || '未知错误'}`);
       }
@@ -424,8 +427,9 @@ export default function RoutesPage() {
 
   // 扫描结果的分类逻辑：
   //   supportMap = 模型 -> 支持它的站点列表（只算扫描成功的站）
-  //   已注册路由的模型：有缺挂载 -> patchable（点标签补挂缺的站）；全挂齐 -> covered
+  //   已注册路由的模型：有缺挂载 -> patchable（点标签补挂缺的站）
   //   没注册过的模型 -> addable（点标签创建路由并挂上全部支持站）
+  //   完全覆盖的不用列，addable 在弹窗里再按「单站/多站」拆档
   async function attachMissing(model, missing) {
     if (!(await confirmAction({
       title: '追加 Provider',
@@ -481,13 +485,11 @@ export default function RoutesPage() {
     }
   }
   const patchable = [];
-  const covered = [];
   for (const m of Object.keys(supportMap).sort()) {
     if (!routes[m]) continue; // 没注册过的进 addable
     const attached = new Set(routes[m].map((r) => r.provider_id));
     const missing = supportMap[m].filter((pid) => !attached.has(pid));
     if (missing.length > 0) patchable.push({ model: m, missing });
-    else covered.push(m);
   }
   // 可添加的按「支持站数」降序（站越多越值得挂），同数按字母序
   const addable = Object.keys(supportMap)
@@ -508,19 +510,31 @@ export default function RoutesPage() {
         lastScannedAt={scanCache.at}
         patchable={patchable}
         addable={addable}
-        covered={covered}
         supportMap={supportMap}
-        addableFilter={addableFilter}
-        setAddableFilter={setAddableFilter}
         onStartScan={startScan}
-        onRescanProvider={rescanProvider}
-        rescanningId={rescanningId}
-        onAttachMissing={attachMissing}
-        onRegisterModel={registerModel}
-        expandedScanError={expandedScanError}
-        setExpandedScanError={setExpandedScanError}
-        hasRoutes={allModels.length > 0}
+        onOpenDetail={() => setScanOpen(true)}
       />
+
+      {scanOpen && (
+        <ScanDialog
+          onClose={() => setScanOpen(false)}
+          providers={providers}
+          scanById={scanById}
+          scanning={scanning}
+          lastScannedAt={scanCache.at}
+          patchable={patchable}
+          addable={addable}
+          supportMap={supportMap}
+          addableFilter={addableFilter}
+          setAddableFilter={setAddableFilter}
+          onStartScan={startScan}
+          onRescanProvider={rescanProvider}
+          rescanningId={rescanningId}
+          onAttachMissing={attachMissing}
+          onRegisterModel={registerModel}
+          registeredCount={allModels.length}
+        />
+      )}
 
       <div className="card compact model-toolbar">
         <div className="model-toolbar-row">

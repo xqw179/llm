@@ -51,7 +51,10 @@ export default function ConfirmDialogHost() {
 
   if (!req) return null;
   return (
-    <div className="modal-backdrop" onClick={() => finish(false)}>
+    // confirm-backdrop：确认框可能被从某个弹窗里唤起（例如扫描结果弹窗里点「添加」），
+    // 两者都用 .modal-backdrop 的 z-index:100 时，比的是 DOM 顺序，页面内容后来居上
+    // 就把确认框盖住了。确认框必须是最高层。
+    <div className="modal-backdrop confirm-backdrop" onClick={() => finish(false)}>
       <div
         ref={cardRef}
         className="modal-card confirm-card"
