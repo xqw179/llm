@@ -234,6 +234,8 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .upstream-model-edit { width: 200px; font-size: 12px; padding: 3px 8px; flex-shrink: 0; }
 .route-health-ok { color: var(--ok); }
 .route-health-cooling { color: var(--warn); }
+.route-health-degraded { color: var(--warn); }
+.route-health-blocked { color: var(--err); }
 .route-health-unknown { color: var(--muted); }
 
 .icon-btn {
@@ -402,7 +404,13 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 /* ---- 状态点：健康指示，纯 CSS 无动画 ---- */
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--ok); }
-.dot.cooling { background: var(--warn); }
+/* 冷却 = 此刻打不出去，空心哑铃点表示「暂停」，和 degraded 的实心橙点分开：
+   两个状态都是橙色但含义相反（一个发不出去，一个发得出去却一直失败），
+   只靠颜色会看成一回事。 */
+.dot.cooling { background: transparent; border: 1px solid var(--warn); }
+/* 连续失败但还没到冷却：仍能发请求，所以是实心警示色而不是红色 */
+.dot.degraded { background: var(--warn); }
+.dot.blocked { background: var(--err); }
 .dot.unknown { background: transparent; border: 1px solid var(--muted); }
 
 /* ---- 观测页：用量/健康/日志三个子页签 ---- */
@@ -518,6 +526,13 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .scan-site-verdict b { color: var(--err); font-weight: 500; }
 .scan-site-verdict em { color: var(--muted); font-style: normal; font-size: 11px; }
 .scan-site-verdict.ok { color: var(--ok); }
+/* 「影响 N 条路由 / 仅目录」：一眼分出哪些失败真的要处理 */
+.scan-site-tag {
+  flex-shrink: 0; font-size: 10.5px; line-height: 1.5;
+  padding: 0 5px; border-radius: 3px;
+  color: var(--muted); border: 1px solid var(--border);
+}
+.scan-site-tag.warn { color: var(--warn); border-color: rgba(217,160,80,0.45); background: rgba(217,160,80,0.1); }
 .scan-dialog-foot { margin-top: 6px; }
 .scan-suggest-list { display: grid; gap: 6px; }
 .scan-suggest-row {

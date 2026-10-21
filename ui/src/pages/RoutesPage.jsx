@@ -4,6 +4,7 @@ import { toast } from '../toast.jsx';
 import { goTest } from '../nav.js';
 import { useVisiblePolling } from '../useVisiblePolling.js';
 import { confirmAction } from '../confirm.jsx';
+import { describeHealth } from '../healthState.js';
 import ScanPanel from '../components/routes/ScanPanel.jsx';
 import ScanDialog from '../components/routes/ScanDialog.jsx';
 import ModelCard from '../components/routes/ModelCard.jsx';
@@ -467,12 +468,19 @@ export default function RoutesPage() {
   const modelKeyword = modelFilter.trim().toLowerCase();
   const models = allModels.filter((model) => !modelKeyword || model.toLowerCase().includes(modelKeyword));
   const healthMap = new Map(health.map((e) => [`${e.provider_id}::${e.model}`, e]));
+  // 状态判定统一走 describeHealth：只读 available 会把「连续失败但冷却已过期」
+  // 画成绿色可用，和观测页的「告警 N/3」自相矛盾。
   function healthInfo(model, providerId) {
-    const e = healthMap.get(`${providerId}::${model}`);
-    if (!e) return { className: 'unknown', label: '未测试' };
-    if (e.available) return { className: 'ok', label: '可用' };
-    const seconds = Math.max(0, Math.ceil((e.cooldown_until - Date.now()) / 1000));
-    return { className: 'cooling', label: `冷却 ${seconds}s` };
+    return describeHealth(healthMap.get(`${providerId}::${model}`));
+  }
+
+  // 每条 provider 被多少条路由引用。扫描条拿它区分「扫不通且影响请求」和
+  // 「扫不通但根本没挂路由」——后者失败了不会让任何请求出错。
+  const routeCountByProvider = {};
+  for (const list of Object.values(routes)) {
+    for (const r of list) {
+      routeCountByProvider[r.provider_id] = (routeCountByProvider[r.provider_id] || 0) + 1;
+    }
   }
 
   // 扫描结果派生分类：见上面 startScan 后的注释
@@ -511,6 +519,7 @@ export default function RoutesPage() {
         patchable={patchable}
         addable={addable}
         supportMap={supportMap}
+        routeCountByProvider={routeCountByProvider}
         onStartScan={startScan}
         onOpenDetail={() => setScanOpen(true)}
       />
@@ -525,6 +534,7 @@ export default function RoutesPage() {
           patchable={patchable}
           addable={addable}
           supportMap={supportMap}
+          routeCountByProvider={routeCountByProvider}
           addableFilter={addableFilter}
           setAddableFilter={setAddableFilter}
           onStartScan={startScan}

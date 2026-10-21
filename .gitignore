@@ -34,3 +34,6 @@ config/*.health.json.tmp
 config/*.bak
 config/*.bak-*
 /tests/manual-smoke/.tmp-*
+# 临时截图/一次性探针脚本，验收完就删，别混进提交
+/.tmp-*.png
+/tmp-*.cjs

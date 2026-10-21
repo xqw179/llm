@@ -297,6 +297,9 @@ export class HealthStore {
       state: this.state(e, now),
       failure_threshold: this.failureThreshold,
       provider_blocked: this.isProviderBlocked(e.provider_id, now),
+      // 熔断是 provider 级的，cooldown_until 此刻可能是 0，光看它前端只能说
+      // 「鉴权熔断」四个字，说不出还剩多久。补上真实恢复时间。
+      provider_blocked_until: this.providerQuarantineUntil(e.provider_id),
     }));
   }
 

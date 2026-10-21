@@ -59,6 +59,15 @@ export default function ModelCard({
             {chain.allBlocked && (
               <span className="model-pill alert" title="所有路由都已禁用或正在冷却，请求会回退到最早恢复的一条">无可路由</span>
             )}
+            {/* 全绿但一直在挂：接口不会报错，冷却也没触发，是比全冷却更隐蔽的失败态 */}
+            {chain.atRisk && (
+              <span
+                className="model-pill alert"
+                title={`${chain.usable} 个候选都还能发请求，但每一条都在连续失败，实际调用大概率失败。建议补挂其它站点，或先排查上游。`}
+              >
+                候选全在失败
+              </span>
+            )}
           </span>
         </div>
         <div className="model-actions">

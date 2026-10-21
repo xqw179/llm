@@ -111,6 +111,24 @@ export function keyShareHints(providers, scanById) {
   return hints;
 }
 
+// 「N 站扫不通」这个数字没有行动价值：没挂任何路由的站点失败，不影响一条请求。
+// 拆成「影响请求」和「仅目录」两档，前者才是要动手的。
+// routeCountByProvider: { [providerId]: 被多少条路由引用 }
+export function splitFailedByImpact(failed, routeCountByProvider = {}) {
+  const impacting = [];
+  const catalogOnly = [];
+  for (const item of failed) {
+    const routeCount = routeCountByProvider[item.provider.id] || 0;
+    (routeCount > 0 ? impacting : catalogOnly).push({ ...item, routeCount });
+  }
+  return {
+    impacting,
+    catalogOnly,
+    // 失败站点背后一共挂着多少条路由——比「几个站」更接近用户的实际损失
+    impactedRoutes: impacting.reduce((sum, item) => sum + item.routeCount, 0),
+  };
+}
+
 // 同一把 key 下的多个失败端点合成一行：3 行重复同一句「key 失效」既占高度，
 // 也让人误以为是 3 个独立问题。没有同组证据的站点各自成行。
 export function groupFailedSites(failed, shareInfo) {

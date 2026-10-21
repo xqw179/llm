@@ -85,3 +85,79 @@ test('enabled 缺省视为启用（历史配置里没有这个字段）', () => 
   assert.equal(chain.items[0].enabled, true);
   assert.equal(chain.active, 'a');
 });
+
+test('全部候选都在连续失败时 atRisk：能发请求，但大概率失败', () => {
+  const chain = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: true }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({
+      a: { className: 'degraded', label: '连续失败 22 次' },
+      b: { className: 'degraded', label: '连续失败 3 次' },
+    }),
+  );
+  // degraded 仍可路由，所以不是 allBlocked——这正是它隐蔽的地方
+  assert.equal(chain.usable, 2);
+  assert.equal(chain.degraded, 2);
+  assert.equal(chain.healthy, 0);
+  assert.equal(chain.allBlocked, false);
+  assert.equal(chain.atRisk, true);
+});
+
+test('只要有一条是干净的，就不算 atRisk', () => {
+  const chain = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: true }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({
+      a: { className: 'degraded', label: '连续失败 5 次' },
+      b: { className: 'ok', label: '可用' },
+    }),
+  );
+  assert.equal(chain.atRisk, false);
+  assert.equal(chain.healthy, 1);
+  assert.equal(chain.degraded, 1);
+});
+
+test('degraded 旁边若只有未测试的候选，也不标 atRisk（还没失败过，不是故障）', () => {
+  const chain = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: true }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({ a: { className: 'degraded', label: '连续失败 2 次' } }),
+  );
+  assert.equal(chain.usable, 2);
+  assert.equal(chain.atRisk, false);
+});
+
+test('provider 级熔断不算可用候选（router 会跳过它）', () => {
+  const blocked = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: true }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({
+      a: { className: 'blocked', label: '鉴权熔断 30m' },
+      b: { className: 'blocked', label: '鉴权熔断 30m' },
+    }),
+  );
+  assert.equal(blocked.usable, 0);
+  assert.equal(blocked.allBlocked, true);
+  assert.equal(blocked.atRisk, false);
+
+  const mixed = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: true }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({ a: { className: 'blocked', label: '鉴权熔断' }, b: { className: 'ok', label: '可用' } }),
+  );
+  assert.equal(mixed.usable, 1);
+  assert.equal(mixed.allBlocked, false);
+});
+
+test('被禁用的条目不计入 usable / degraded', () => {
+  const chain = summarizeRouteChain(
+    [{ provider_id: 'a', enabled: false }, { provider_id: 'b', enabled: true }],
+    [{ id: 'a' }, { id: 'b' }],
+    health({
+      a: { className: 'degraded', label: '连续失败 9 次' },
+      b: { className: 'degraded', label: '连续失败 1 次' },
+    }),
+  );
+  assert.equal(chain.degraded, 1);
+  assert.equal(chain.atRisk, true);
+});

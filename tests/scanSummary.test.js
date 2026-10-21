@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   humanizeScanError, summarizeSites, keyShareHints, keyShareGroups, groupFailedSites,
-  splitAddable, groupBySource, filterByKeyword,
+  splitAddable, groupBySource, filterByKeyword, splitFailedByImpact,
 } from '../ui/src/scanSummary.js';
 
 const P = (id, extra = {}) => ({ id, enabled: true, api_key_fingerprint: id, ...extra });
@@ -150,4 +150,37 @@ test('filterByKeyword：空关键词原样返回，忽略大小写', () => {
   assert.equal(filterByKeyword(list, '  ').length, 2);
   assert.deepEqual(filterByKeyword(list, 'deep').map((e) => e.model), ['DeepSeek-V4']);
   assert.equal(filterByKeyword(list, 'zzz').length, 0);
+});
+
+test('splitFailedByImpact：挂了路由的才算「影响请求」', () => {
+  const failed = [
+    { provider: P('codex-local'), label: '网络不可达', error: 'network' },
+    { provider: P('go'), label: '被 Cloudflare 挡 403', error: 'cloudflare_block' },
+    { provider: P('zerocode'), label: '鉴权失败 403', error: 'auth_failed' },
+  ];
+  // codex-local 挂 5 条路由，另两个没挂
+  const { impacting, catalogOnly, impactedRoutes } = splitFailedByImpact(failed, { 'codex-local': 5 });
+  assert.deepEqual(impacting.map((i) => i.provider.id), ['codex-local']);
+  assert.deepEqual(catalogOnly.map((i) => i.provider.id), ['go', 'zerocode']);
+  assert.equal(impactedRoutes, 5);
+  assert.equal(impacting[0].routeCount, 5);
+});
+
+test('splitFailedByImpact：没有路由信息时全部归到「仅目录」', () => {
+  const failed = [{ provider: P('a'), label: '超时', error: 'timeout' }];
+  const { impacting, catalogOnly, impactedRoutes } = splitFailedByImpact(failed);
+  assert.equal(impacting.length, 0);
+  assert.equal(catalogOnly.length, 1);
+  assert.equal(impactedRoutes, 0);
+});
+
+test('splitFailedByImpact：多条路由累加，且不修改入参', () => {
+  const failed = [
+    { provider: P('hao'), label: '鉴权失败 403', error: 'auth_failed' },
+    { provider: P('pie'), label: '鉴权失败 403', error: 'auth_failed' },
+  ];
+  const { impacting, impactedRoutes } = splitFailedByImpact(failed, { hao: 5, pie: 4 });
+  assert.equal(impactedRoutes, 9);
+  assert.equal(impacting.length, 2);
+  assert.equal(failed[0].routeCount, undefined);
 });

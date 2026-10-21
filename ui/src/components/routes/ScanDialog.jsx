@@ -3,7 +3,7 @@ import { fmtLogTime } from '../../timeFmt.js';
 import { useFocusTrap } from '../../useFocusTrap.js';
 import {
   summarizeSites, keyShareGroups, groupFailedSites, splitAddable, groupBySource,
-  filterByKeyword, shortProviderType,
+  filterByKeyword, shortProviderType, splitFailedByImpact,
 } from '../../scanSummary.js';
 
 // 扫描结果弹窗。做成弹窗不是为了「省地方」，而是因为结果的结构是
@@ -13,7 +13,7 @@ import {
 export default function ScanDialog({
   onClose,
   providers, scanById, scanning, lastScannedAt,
-  patchable, addable, supportMap,
+  patchable, addable, supportMap, routeCountByProvider,
   addableFilter, setAddableFilter,
   onStartScan, onRescanProvider, rescanningId,
   onAttachMissing, onRegisterModel,
@@ -37,9 +37,15 @@ export default function ScanDialog({
   }, [onClose]);
 
   const sites = summarizeSites(providers, scanById);
+  const failed = splitFailedByImpact(sites.failed, routeCountByProvider);
   const shareInfo = keyShareGroups(providers, scanById);
   // 同一把 key 的多个失败端点并成一行，「×3」比三行同样的提示更能说明是一个问题
   const failGroups = groupFailedSites(sites.failed, shareInfo);
+  // 挂了路由的排前面，同类里按影响的路由数降序：一段固定高度的表里，
+  // 排在折叠线以下的等于没看见，最该修的必须最先出现
+  const groupRoutes = (g) => g.ids.reduce((sum, id) => sum + (routeCountByProvider?.[id] || 0), 0);
+  const orderedFailGroups = [...failGroups]
+    .sort((a, b) => (groupRoutes(b) > 0) - (groupRoutes(a) > 0) || groupRoutes(b) - groupRoutes(a));
   // 有失败时正常站点先收起；否则（全绿）直接展开
   const [showOk, setShowOk] = useState(null);
   const okVisible = showOk ?? sites.failCount === 0;
@@ -95,10 +101,14 @@ export default function ScanDialog({
         </div>
 
         <div className="stat-tile-row">
-          <div className={`stat-tile${sites.failCount > 0 ? ' alarm' : ''}`}>
-            <div className="stat-tile-value">{sites.failCount}</div>
-            <div className="stat-tile-label">站扫不通</div>
-            <div className="stat-tile-hint">需处理</div>
+          <div className={`stat-tile${failed.impacting.length > 0 ? ' alarm' : ''}`}>
+            <div className="stat-tile-value">{failed.impacting.length}</div>
+            <div className="stat-tile-label">站影响请求</div>
+            <div className="stat-tile-hint">
+              {failed.impacting.length > 0
+                ? `共 ${failed.impactedRoutes} 条路由`
+                : failed.catalogOnly.length > 0 ? `${failed.catalogOnly.length} 站仅目录` : '无需处理'}
+            </div>
           </div>
           <div className="stat-tile">
             <div className="stat-tile-value">{sites.okCount}</div>
@@ -137,9 +147,10 @@ export default function ScanDialog({
             )}
           </div>
           <div className="scan-site-table">
-            {failGroups.map((group) => {
+            {orderedFailGroups.map((group) => {
               const many = group.ids.length > 1;
               const rescanning = group.ids.some((id) => id === rescanningId);
+              const routes = groupRoutes(group);
               return (
                 <div className="scan-site-row failed" key={group.key}>
                   <span className="scan-site-id" title={group.ids.join('\n')}>
@@ -149,6 +160,9 @@ export default function ScanDialog({
                     {group.types.map(shortProviderType).join(' / ')}
                   </span>
                   <span className="scan-site-verdict">
+                    <span className={`scan-site-tag${routes > 0 ? ' warn' : ''}`}>
+                      {routes > 0 ? `影响 ${routes} 条路由` : '仅目录'}
+                    </span>
                     <b>{group.label}</b>
                     {group.hint && <em>{group.hint}</em>}
                   </span>
