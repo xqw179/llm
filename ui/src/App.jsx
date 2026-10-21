@@ -6,6 +6,7 @@ import ObservePage from './pages/ObservePage.jsx';
 import TestConsolePage from './pages/TestConsolePage.jsx';
 import FreeRadarPage from './pages/FreeRadarPage.jsx';
 import FingerprintPage from './pages/FingerprintPage.jsx';
+import AssistantPage from './pages/AssistantPage.jsx';
 import OverviewPage from './pages/OverviewPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
@@ -25,6 +26,8 @@ const PAGES = [
   { id: 'radar', label: '免费雷达 ⚡', ext: true },
   // 扩展功能：模型指纹核对。同样低频、按次计费，一并沉到底部
   { id: 'fingerprint', label: '指纹检测', ext: true },
+  // 扩展功能：只读分析网关状态。同样低频
+  { id: 'assistant', label: '网关助手', ext: true },
 ];
 
 const MAIN_PAGES = PAGES.filter((p) => !p.ext);
@@ -228,6 +231,7 @@ export default function App() {
         {page === 'test' && <TestConsolePage />}
         {page === 'radar' && <FreeRadarPage />}
         {page === 'fingerprint' && <FingerprintPage />}
+        {page === 'assistant' && <AssistantPage />}
       </main>
       </div>
     </>

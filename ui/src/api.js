@@ -126,4 +126,11 @@ export const api = {
   runFingerprint: (payload) => request('/api/fingerprint/run', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 30000 }),
   cancelFingerprint: (id) => request(`/api/fingerprint/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   clearFingerprints: () => request('/api/fingerprint/runs', { method: 'DELETE' }),
+
+  // 网关助手：只读分析，任务入队后轮询。
+  assistant: () => request('/api/assistant', { timeoutMs: 15000 }),
+  assistantModels: () => request('/api/assistant/models', { timeoutMs: 40000 }),
+  runAssistant: (payload) => request('/api/assistant/run', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 30000 }),
+  cancelAssistant: (id) => request(`/api/assistant/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  clearAssistant: () => request('/api/assistant/tasks', { method: 'DELETE' }),
 };

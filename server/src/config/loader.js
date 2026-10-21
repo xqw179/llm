@@ -50,6 +50,9 @@ const GATEWAY_DEFAULTS = {
   // 路由或配置。检测会真实调用上游让模型写几百个整数，按次计费的上游照常
   // 扣费，所以留一个总开关；关闭后面板隐藏入口、接口返回 409。
   fingerprint_enabled: true,
+  // 网关助手：把脱敏后的网关状态交给外部 CLI agent 做只读分析。
+  // 任务跑在临时工作区，只开放 read 工具；不接触真实密钥、不写配置。
+  assistant_enabled: true,
   allowed_hosts: [],
   // 成本护栏：读总账的 UTC 日桶，日/月任一超限即「超预算」。
   // 限额 0 = 不限（默认全 0，装好之后什么都不拦）；enforce=false 只告警不拦截——
@@ -235,6 +238,9 @@ function validateGateway(gateway) {
   }
   if (typeof gateway.fingerprint_enabled !== 'boolean') {
     throw new Error('gateway.fingerprint_enabled 必须是布尔值');
+  }
+  if (typeof gateway.assistant_enabled !== 'boolean') {
+    throw new Error('gateway.assistant_enabled 必须是布尔值');
   }
   if (gateway.allowed_hosts != null) {
     if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {

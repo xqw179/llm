@@ -11,6 +11,8 @@ import { createAdminRouter } from './routes/admin.js';
 import { createCatalogRouter } from './routes/catalog.js';
 import { createFingerprintRouter, createTargetResolver } from './routes/fingerprint.js';
 import { createFingerprintRunner } from './core/fingerprint.js';
+import { createAssistantRouter } from './routes/assistant.js';
+import { createTaskRunner, sanitizeConfig, sliceLogs } from './core/assistant.js';
 import { createModelCatalog } from './core/modelCatalog.js';
 import { createModelCatalogScheduler } from './core/modelCatalogScheduler.js';
 import { adminAuth, localAuth } from './middleware/auth.js';
@@ -19,7 +21,7 @@ import { adminAuth, localAuth } from './middleware/auth.js';
 // admin 路由必须调用 app.saveConfig()（而不是直接 import saveConfig）来落盘，
 // 这样测试传入 configPath 指向临时文件时，写入也会落在同一个隔离路径，
 // 不会碰到真实的 config/providers.json。
-export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath, fingerprintRunsDir, fingerprintIndexPath, fingerprintEntry } = {}) {
+export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, catalogPath, logPath, healthPath, fingerprintRunsDir, fingerprintIndexPath, fingerprintEntry, assistantTaskDir, assistantCmd } = {}) {
   const cfg = cfgOverride || loadConfig(configPath);
   const persistentLogPath = logPath || path.join(ROOT, 'logs', 'gateway.jsonl');
   // 健康/冷却快照按配置文件派生：providers.json -> providers.health.json。
@@ -29,6 +31,8 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   const healthFilePath = healthPath || `${configPath.replace(/\.json$/i, '')}.health.json`;
   const runsDir = fingerprintRunsDir || path.join(ROOT, 'logs', 'fingerprint');
   const indexPath = fingerprintIndexPath || path.join(ROOT, 'logs', 'fingerprint-runs.json');
+  const taskDir = assistantTaskDir || path.join(ROOT, 'logs', 'assistant-tasks');
+  const taskIndexPath = path.join(taskDir, 'index.json');
   const health = new HealthStore({
     cooldownErrorMs: cfg.gateway.cooldown_error_ms,
     cooldownAuthMs: cfg.gateway.cooldown_auth_ms,
@@ -76,6 +80,19 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
     resolveTarget: createTargetResolver(app),
     // 测试注入假 CLI 用；生产走 resolveFpdEntry() 解析真实安装位置。
     ...(fingerprintEntry ? { fpdEntry: fingerprintEntry } : {}),
+  });
+  // 网关助手：把脱敏后的网关状态交给外部 CLI agent 分析（只读）。
+  // 关键约束在 core/assistant.js 里：任务跑在临时工作区，那里只有脱敏副本，
+  // CLI 接触不到真实密钥；并且只开放 read 工具，不允许写文件或跑命令。
+  app.assistant = createTaskRunner({
+    taskDir,
+    indexPath: taskIndexPath,
+    logPath: persistentLogPath,
+    ...(assistantCmd ? { resolveCmd: () => assistantCmd } : {}),
+    buildSnapshot: () => ({
+      config: sanitizeConfig(app.cfg),
+      logs: sliceLogs(persistentLogPath),
+    }),
   });
   app.configPath = configPath;
   app.saveConfig = () => saveConfig(app.cfg, configPath);
@@ -192,6 +209,7 @@ export function createApp(cfgOverride, { configPath = CONFIG_PATH, ledgerPath, c
   app.use('/api', adminAuth(cfg), createAdminRouter(app));
   app.use('/api', adminAuth(cfg), createCatalogRouter(app));
   app.use('/api', adminAuth(cfg), createFingerprintRouter(app));
+  app.use('/api', adminAuth(cfg), createAssistantRouter(app));
 
   // 静态前端（ui 构建产物），不存在时给出提示而不是 500
   const uiDist = path.join(ROOT, 'ui', 'dist');
