@@ -1,3 +1,4 @@
+# AI生成
 #!/usr/bin/env bash
 # Stop local-llm-gateway started by scripts/start-background.sh.
 # Uses the PID file written at startup; SIGTERM first, SIGKILL as fallback.
@@ -30,6 +31,36 @@ runtime_pid() {
     return 0
   fi
   grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$RUNTIME_FILE" 2>/dev/null | head -n 1 | grep -o '[0-9]*$' || true
+}
+
+runtime_mgw_pid() {
+  if [[ ! -f "$RUNTIME_FILE" ]]; then
+    printf ''
+    return 0
+  fi
+  grep -o '"mgw_pid"[[:space:]]*:[[:space:]]*[0-9]*' "$RUNTIME_FILE" 2>/dev/null | head -n 1 | grep -o '[0-9]*$' || true
+}
+
+# 清理 8788 端口上残留的 mgw_proxy.py 进程（孤儿 sidecar）。
+# 优先用 runtime 中的 mgw_pid；再扫 lsof 兜底找 mgw_proxy.py。
+cleanup_mgw_proxy() {
+  local mgw_pid=""
+  mgw_pid=$(runtime_mgw_pid)
+  if [[ -n "$mgw_pid" ]] && pid_alive "$mgw_pid"; then
+    echo "[stop] 停止 mgw_proxy sidecar (pid $mgw_pid)"
+    stop_pid "$mgw_pid" "mgw-proxy"
+  fi
+  # 兜底：扫描 8788 端口上仍残留的 mgw_proxy.py 进程
+  if command -v lsof >/dev/null 2>&1; then
+    local orphan_pid
+    orphan_pid=$(lsof -ti :8788 2>/dev/null || true)
+    if [[ -n "$orphan_pid" ]]; then
+      echo "[stop] 发现 8788 端口残留进程 (pid $orphan_pid)，正在清理"
+      kill -TERM "$orphan_pid" 2>/dev/null || true
+      sleep 1
+      kill -KILL "$orphan_pid" 2>/dev/null || true
+    fi
+  fi
 }
 
 stop_pid() {
@@ -88,6 +119,9 @@ if stop_pid "$TARGET_PID" "gateway"; then
 else
   echo "[stop] 警告: pid $TARGET_PID 未能停止；请手动检查 (kill -0 $TARGET_PID)"
 fi
+
+# 清理 mgw_proxy sidecar（8788 端口），避免孤儿进程阻塞下次启动
+cleanup_mgw_proxy
 
 rm -f "$PID_FILE"
 if [[ -f "$RUNTIME_FILE" ]]; then

@@ -37,3 +37,8 @@ config/*.bak-*
 # 临时截图/一次性探针脚本，验收完就删，别混进提交
 /.tmp-*.png
 /tmp-*.cjs
+
+# macOS 访达在目录里留下的元数据，与项目无关（会让 git status 永远不干净，
+# 进而挡掉 llm-local-update.sh 的「工作区必须干净」检查）
+.DS_Store
+**/.DS_Store

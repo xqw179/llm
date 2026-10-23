@@ -1,3 +1,4 @@
+# AI生成
 #!/usr/bin/env bash
 # macOS/Linux background launcher for local-llm-gateway.
 # Mirrors scripts/start-background.ps1: port conflict detection, PID file,
@@ -78,6 +79,26 @@ if tcp_listening "$GATEWAY_PORT"; then
 fi
 echo "[start-background] gateway port $GATEWAY_PORT is free"
 
+# 清理 8788 端口上残留的 mgw_proxy.py 孤儿进程。
+# 网关每次启动会生成新的 sidecar 身份令牌，旧进程的令牌不匹配会导致
+# 身份校验失败、网关拒绝启动。必须在启动前清掉旧 sidecar。
+MGW_PORT=8788
+if tcp_listening "$MGW_PORT"; then
+  if command -v lsof >/dev/null 2>&1; then
+    stale_mgw_pid=$(lsof -ti :"$MGW_PORT" 2>/dev/null || true)
+    if [[ -n "$stale_mgw_pid" ]]; then
+      echo "[start-background] 发现 8788 端口残留进程 (pid $stale_mgw_pid)，正在清理..."
+      kill -TERM "$stale_mgw_pid" 2>/dev/null || true
+      sleep 1
+      if gateway_pid_alive "$stale_mgw_pid"; then
+        kill -KILL "$stale_mgw_pid" 2>/dev/null || true
+        sleep 0.5
+      fi
+      echo "[start-background] 已清理 8788 端口残留进程"
+    fi
+  fi
+fi
+
 if ! command -v node >/dev/null 2>&1; then
   echo "[start-background] 找不到 node，无法启动 local-llm-gateway"
   exit 1
@@ -88,10 +109,20 @@ if [[ ! -f "$GATEWAY_ENTRY" ]]; then
 fi
 
 echo "[start-background] 启动 local-llm-gateway ..."
-# nohup + setsid detaches the gateway from this shell's session so it survives
-# the terminal closing; stdout/stderr go to logs/gateway.log (appended).
+# nohup detaches the gateway from this shell's session so it survives the
+# terminal closing; stdout/stderr go to logs/gateway.log (appended).
+#
+# setsid 只在有它的平台上用（util-linux / Linux）。macOS 没有这个命令，
+# 而本脚本是 set -euo pipefail —— 直接调用会让启动在 "setsid: command not
+# found" 处整个失败（pid 文件已写、进程却没起，重启流程会停在半路）。
+# nohup 本身已经能让进程脱离终端（忽略 SIGHUP + 重定向三个标准流），
+# 所以 macOS 上退回到纯 nohup 即可，行为等价。
 cd "$ROOT"
-setsid nohup node "$GATEWAY_ENTRY" >>"$LOG_FILE" 2>&1 < /dev/null &
+if command -v setsid >/dev/null 2>&1; then
+  setsid nohup node "$GATEWAY_ENTRY" >>"$LOG_FILE" 2>&1 < /dev/null &
+else
+  nohup node "$GATEWAY_ENTRY" >>"$LOG_FILE" 2>&1 < /dev/null &
+fi
 GATEWAY_PID=$!
 disown "$GATEWAY_PID" 2>/dev/null || true
 printf '%s\n' "$GATEWAY_PID" >"$PID_FILE"

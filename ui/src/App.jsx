@@ -7,6 +7,7 @@ import TestConsolePage from './pages/TestConsolePage.jsx';
 import FreeRadarPage from './pages/FreeRadarPage.jsx';
 import FingerprintPage from './pages/FingerprintPage.jsx';
 import AssistantPage from './pages/AssistantPage.jsx';
+import Agent2ApiPage from './pages/Agent2ApiPage.jsx';
 import OverviewPage from './pages/OverviewPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import CopyButton from './components/CopyButton.jsx';
@@ -28,6 +29,8 @@ const PAGES = [
   { id: 'fingerprint', label: '指纹检测', ext: true },
   // 扩展功能：只读分析网关状态。同样低频
   { id: 'assistant', label: '网关助手', ext: true },
+  // 扩展功能：本地 Agent2API 网关的账号/模型/用量镜像（只读）
+  { id: 'agent2api', label: 'Agent2API', ext: true },
 ];
 
 const MAIN_PAGES = PAGES.filter((p) => !p.ext);
@@ -232,6 +235,7 @@ export default function App() {
         {page === 'radar' && <FreeRadarPage />}
         {page === 'fingerprint' && <FingerprintPage />}
         {page === 'assistant' && <AssistantPage />}
+        {page === 'agent2api' && <Agent2ApiPage />}
       </main>
       </div>
     </>

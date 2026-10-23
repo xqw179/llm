@@ -88,6 +88,13 @@ export const api = {
   listRoutes: () => request('/api/routes'),
   setRoute: (model, list) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'PUT', body: JSON.stringify(list) }),
   deleteRoute: (model) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'DELETE' }),
+
+  // Agent2API（本地登录态网关）的只读状态镜像
+  agent2api: () => request('/api/agent2api', { timeoutMs: 12000 }),
+  agent2apiBase: () => request('/api/agent2api/base', { timeoutMs: 5000 }),
+  // 签到是写操作（会向上游领取积分），只在用户点按钮时调用
+  agent2apiCheckin: () => request('/api/agent2api/checkin', { method: 'POST', timeoutMs: 40000 }),
+
   // 批量迁移：导出含明文 key（自用迁移）或脱敏（分享结构）；
   // 导入按 id 合并，已存在的默认跳过
   transferExport: (ids = null, includeSecrets = false) => {

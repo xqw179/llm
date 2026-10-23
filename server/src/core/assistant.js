@@ -82,12 +82,16 @@ export const TASK_TEMPLATES = {
 
 // 解析 cmd CLI。可选依赖，缺失时功能不可用而不是崩溃。
 export function resolveCmdEntry() {
-  // 依次尝试：环境变量覆盖 > PATH 上的 cmd > npm 全局 bin 同目录。
+  // 依次尝试：环境变量覆盖 > node 同目录 > npm 全局 prefix > PATH 上的 cmd。
   // 不写死任何机器上的绝对路径——那是开发机的安装位置，换台机器就失效。
   const candidates = [
     process.env.LOCAL_LLM_GATEWAY_CMD,
     // npm 全局安装时，cmd 通常和 node 在同一个 bin 目录
     path.join(path.dirname(process.execPath), 'cmd'),
+    // 网关可能被别的应用（如 OfficeAce）拉起，那个环境里 PATH 和 HOME 都被
+    // 改写成宿主自己的沙箱目录，node 同目录也不是 npm 全局 bin。这里再从
+    // npm 的全局 prefix 推导一次，避开对 PATH 的依赖。
+    ...npmGlobalCmdCandidates(),
   ].filter(Boolean);
   for (const candidate of candidates) {
     try {
@@ -101,6 +105,25 @@ export function resolveCmdEntry() {
     if (found) return found;
   } catch { /* 没有就没有 */ }
   return null;
+}
+
+// 从 npm 的全局 prefix 推导 cmd 的位置。用 npm 自己的命令而不是读环境变量，
+// 是因为被宿主应用拉起时 HOME 可能指向沙箱，~/.npmrc 之类都读不到。
+function npmGlobalCmdCandidates() {
+  const out = [];
+  const { execFileSync } = require('node:child_process');
+  for (const npmCmd of ['npm', path.join(path.dirname(process.execPath), 'npm')]) {
+    try {
+      const prefix = execFileSync(npmCmd, ['prefix', '-g'], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+      }).trim();
+      if (prefix) {
+        out.push(path.join(prefix, 'bin', 'cmd'));
+        out.push(path.join(prefix, 'cmd'));
+      }
+    } catch { /* 这个 npm 不可用，试下一个 */ }
+  }
+  return out;
 }
 
 function clampInt(value, min, max, fallback) {

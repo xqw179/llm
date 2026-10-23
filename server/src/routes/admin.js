@@ -24,6 +24,7 @@ import {
 } from '../security/secrets.js';
 import { buildTransferExport, validateTransferImport } from './transfer.js';
 import { healthAlerts, routeRedundancy } from '../core/healthReport.js';
+import { collectSnapshot, resolveAgent2ApiBase, runCheckin } from '../core/agent2api.js';
 
 // 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
@@ -466,6 +467,26 @@ export function createAdminRouter(app) {
     persistConfigMutation(() => delete app.cfg.routes[req.params.model]);
     res.status(204).end();
   });
+
+  // ---- Agent2API（本地 WorkBuddy 等登录态网关的状态镜像）----
+  // 只读：账号增删、模型启停、凭证导入都留在 Agent2API 自己的面板里，
+  // 这里只做状态聚合（见 core/agent2api.js 的模块头）。
+  router.get('/agent2api', guard(async (req, res) => {
+    res.json(await collectSnapshot(app.cfg));
+  }));
+
+  // 面板上「它现在挂在哪」需要单独可查：base 来自 provider 配置，
+  // 改完 base_url 不重启也能看到新值。
+  router.get('/agent2api/base', (req, res) => {
+    res.json({ base: resolveAgent2ApiBase(app.cfg) });
+  });
+
+  // 手动签到：唯一一个会改动 Agent2API 侧状态的入口。
+  // 它用账号登录态向上游领取当日积分，属于写操作，所以只由用户点按钮触发，
+  // 不进任何轮询路径。「今天已签到」按幂等结果返回 200，不当作错误。
+  router.post('/agent2api/checkin', guard(async (req, res) => {
+    res.json(await runCheckin(app.cfg));
+  }));
 
   // ---- health ----
   router.get('/health', (req, res) => {
