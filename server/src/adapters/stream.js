@@ -7,8 +7,18 @@
 //   —— id/name 只出现在该 index 第一次出现时（工具调用刚开始，
 //      此时 arguments_delta 为空字符串）；之后同一 index 的增量只带
 //      arguments_delta（分段的 JSON 参数字符串，客户端侧拼接后才是完整参数）。
-// - { type: 'tool_call_stop', index }
-//   —— 该 index 对应的工具调用参数已经完整，可以收尾。
+// - { type: 'tool_call_stop', index, arguments?, id?, name? }
+//   —— 该 index 对应的工具调用参数已经完整，可以收尾。arguments 是上游给的
+//      **完整参数快照**（Responses 的 function_call_arguments.done /
+//      output_item.done 都带它），id/name 是 item 上的 call_id/工具名。
+//      有些上游（1pkapi、xqapi 的并行调用）根本不发 arguments.delta，只在
+//      收尾事件里给快照；编码侧必须把快照并进已累积的参数，缺了它就是
+//      "工具调用参数为空" 的根因。
+//      合并规则（快照与增量是同一份参数的两种表述，绝不能再拼一次）：
+//        acc === snap            -> acc      （增量已经把快照讲完了）
+//        acc === ''              -> snap     （纯快照上游，delta 一个都没发）
+//        snap.startsWith(acc)    -> snap     （增量只是快照的前缀）
+//        否则                     -> acc      （形状不认识，保留增量拼出来的）
 // - { type: 'finish', finish_reason?, usage?, usage_from?, model?, id? }
 // - { type: 'usage', usage, usage_from }
 //   —— 只携带 usage 的前置事件（Anthropic 的 message_start 在这里报告
@@ -177,9 +187,33 @@ export function parseResponsesEvent(dataStr) {
       return { type: 'noop', raw: json };
     case 'response.function_call_arguments.delta':
       return { type: 'tool_call_delta', index: json.output_index ?? 0, arguments_delta: json.delta || '', raw: json };
+    // 有的上游（1pkapi / xqapi 的并行工具调用）完全不发 arguments.delta，
+    // 只在 arguments.done 里给一份**完整**参数快照；旧的 default 分支把它当
+    // noop 丢掉，于是客户端拿到的是空参数（"file_path is missing"）。
+    // 这里把快照交给编码侧合并，不做 +=。
+    case 'response.function_call_arguments.done': {
+      const args = json.arguments ?? '';
+      if (!args) return { type: 'noop', raw: json };
+      return {
+        type: 'tool_call_stop',
+        index: json.output_index ?? 0,
+        arguments: args,
+        id: json.item_id ?? null,
+        name: json.name ?? null,
+        raw: json,
+      };
+    }
     case 'response.output_item.done':
       if (json.item?.type === 'function_call') {
-        return { type: 'tool_call_stop', index: json.output_index ?? 0, raw: json };
+        return {
+          type: 'tool_call_stop',
+          index: json.output_index ?? 0,
+          // item 上是权威快照：incremental 上游也能靠它校验/补齐累积串
+          arguments: json.item.arguments ?? null,
+          id: json.item.call_id ?? json.item.id ?? null,
+          name: json.item.name ?? null,
+          raw: json,
+        };
       }
       // reasoning item 的收尾也走 tool_call_stop:它是"通用 item done"信号,
       // 由编码侧按 item 类型决定怎么收
@@ -204,6 +238,29 @@ export function parseResponsesEvent(dataStr) {
 
 // ---- canonical delta -> 各协议 SSE data 帧字符串（不含 "data: " 前缀和空行） ----
 
+// 合并"已累积的增量"与"上游给的完整快照"。规则见文件头：快照和增量是同一份
+// 参数的两种表述，绝不能盲拼（"{"a":1}" + "{"a":1}" 会变成非法 JSON）。
+export function mergeToolArguments(acc, snapshot) {
+  const cur = acc || '';
+  const snap = typeof snapshot === 'string' ? snapshot : '';
+  if (!snap) return cur;
+  if (!cur) return snap;
+  if (cur === snap) return cur;
+  if (snap.startsWith(cur)) return snap;
+  return cur;
+}
+
+// 把一帧的参数（增量 或 快照）并进 ctx._toolArgs，返回**还需要补发给客户端**
+// 的那一段。三个编码器共用：增量上游返回增量本身，纯快照上游返回整份参数
+// （此前它一个 delta 都没发过），已经发完则返回空串（不再重复发）。
+function absorbToolArguments(ctx, index, deltaArguments, snapshot) {
+  const prev = ctx._toolArgs.get(index) || '';
+  const appended = deltaArguments ? prev + deltaArguments : prev;
+  const next = snapshot == null ? appended : mergeToolArguments(appended, snapshot);
+  ctx._toolArgs.set(index, next);
+  return next.startsWith(prev) ? next.slice(prev.length) : '';
+}
+
 export function encodeAsChatChunk(delta, ctx) {
   if (delta.type === 'done') return '[DONE]';
 
@@ -227,10 +284,16 @@ export function encodeAsChatChunk(delta, ctx) {
       toolCall.id = delta.id;
       toolCall.type = 'function';
     }
-    if (delta.name != null || delta.arguments_delta != null) {
+    // 参数一律过 absorbToolArguments：它负责把"增量"和"完整快照"合成一份，
+    // 并算出相对上一帧真正需要补发的片段。纯快照上游（不发 arguments.delta）
+    // 在这里一次性吐出整份参数，而不是像旧版那样什么都不吐。
+    const argsDelta = absorbToolArguments(ctx, delta.index, delta.arguments_delta, delta.arguments);
+    if (delta.name != null || delta.arguments_delta != null || argsDelta) {
       toolCall.function = {};
       if (delta.name != null) toolCall.function.name = delta.name;
-      if (delta.arguments_delta != null) toolCall.function.arguments = delta.arguments_delta;
+      // 首帧故意保留空串 arguments：OpenAI SDK 靠它认定"这是一个工具调用帧"。
+      if (argsDelta) toolCall.function.arguments = argsDelta;
+      else if (delta.arguments_delta != null) toolCall.function.arguments = '';
     }
     return JSON.stringify({
       id: ctx.id,
@@ -240,7 +303,29 @@ export function encodeAsChatChunk(delta, ctx) {
       choices: [{ index: 0, delta: { tool_calls: [toolCall] }, finish_reason: null }],
     });
   }
-  if (delta.type === 'tool_call_stop') return null; // OpenAI Chat 协议不需要单独的“工具块结束”事件
+  if (delta.type === 'tool_call_stop') {
+    // OpenAI Chat 协议没有独立的"工具块结束"事件，但**可能在这一帧才拿到**
+    // 参数快照（Responses 的 function_call_arguments.done / output_item.done）。
+    // 有未发出的参数就补一帧普通 tool_calls 增量，否则安静收尾。
+    // 注意只有真的带了参数才 absorb：reasoning item 的收尾也走这个事件，
+    // 无参数时把它记进 _toolArgs 会让纯思考轮次被误判成工具轮次。
+    if (delta.arguments == null) return null;
+    const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
+    if (!argsDelta) return null;
+    const toolCall = { index: delta.index, function: { arguments: argsDelta } };
+    if (delta.id) {
+      toolCall.id = delta.id;
+      toolCall.type = 'function';
+    }
+    if (delta.name != null) toolCall.function.name = delta.name;
+    return JSON.stringify({
+      id: ctx.id,
+      object: 'chat.completion.chunk',
+      created: ctx.created,
+      model: ctx.model,
+      choices: [{ index: 0, delta: { tool_calls: [toolCall] }, finish_reason: null }],
+    });
+  }
 
   const payload = {
     id: ctx.id,
@@ -251,7 +336,11 @@ export function encodeAsChatChunk(delta, ctx) {
       {
         index: 0,
         delta: delta.type === 'text' ? { content: delta.text } : {},
-        finish_reason: delta.type === 'finish' ? normalizeFinishReason(delta.finish_reason, 'chat') || 'stop' : null,
+        // 上游（尤其 Responses 的 response.completed）常常只给一个笼统的
+        // 'stop'，可这一轮明明发了工具调用。客户端靠 finish_reason 决定
+        // "继续跑工具" 还是 "结束回合"，报 stop 会让 agent 直接收工不执行
+        // 工具。resolveStreamFinishReason 负责这层修正。
+        finish_reason: delta.type === 'finish' ? resolveStreamFinishReason(delta, ctx, 'chat', 'stop') : null,
       },
     ],
   };
@@ -389,6 +478,8 @@ export function encodeAsMessagesEvent(delta, ctx) {
   if (delta.type === 'tool_call_delta') {
     ensureMessageStart();
     const isFirstSeen = !ctx._anthropicBlockMap.has(delta.index);
+    // 参数先过 absorb，纯快照上游在这里就能拿到整份参数
+    const argsDelta = absorbToolArguments(ctx, delta.index, delta.arguments_delta, delta.arguments);
     if (isFirstSeen) {
       closeTextBlock(); // 工具块开始前先收掉文本块，块不能交错
       const blockIndex = ctx._anthropicNextBlockIndex++;
@@ -404,25 +495,26 @@ export function encodeAsMessagesEvent(delta, ctx) {
       // OpenAI Chat 上游的第一个工具帧同时带 id/name 和第一段 arguments，
       // 只发 content_block_start 会把这段参数丢掉，客户端拼出来的 JSON 少开头。
       // Anthropic/Responses 上游的首帧 arguments 是空串，这里天然跳过。
-      if (delta.arguments_delta) {
+      if (argsDelta) {
         out.push({
           event: 'content_block_delta',
           data: JSON.stringify({
             type: 'content_block_delta',
             index: blockIndex,
-            delta: { type: 'input_json_delta', partial_json: delta.arguments_delta },
+            delta: { type: 'input_json_delta', partial_json: argsDelta },
           }),
         });
       }
       return out;
     }
+    if (!argsDelta) return null; // 纯快照的上游在 stop 帧才给参数，这里没有增量
     const blockIndex = ctx._anthropicBlockMap.get(delta.index);
     out.push({
       event: 'content_block_delta',
       data: JSON.stringify({
         type: 'content_block_delta',
         index: blockIndex,
-        delta: { type: 'input_json_delta', partial_json: delta.arguments_delta || '' },
+        delta: { type: 'input_json_delta', partial_json: argsDelta },
       }),
     });
     return out;
@@ -443,6 +535,20 @@ export function encodeAsMessagesEvent(delta, ctx) {
     if (ctx._anthropicClosedBlocks.has(delta.index)) return null; // 已经关过，不重复发
     ctx._anthropicClosedBlocks.add(delta.index);
     const blockIndex = ctx._anthropicBlockMap.get(delta.index);
+    // 纯快照上游整份参数都在收尾帧里：content_block_stop 之前必须补一条
+    // input_json_delta，否则客户端拿到的 tool_use.input 是空的（老 bug 的
+    // 直接表现就是 "The required parameter file_path is missing"）。
+    const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
+    if (argsDelta) {
+      out.push({
+        event: 'content_block_delta',
+        data: JSON.stringify({
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'input_json_delta', partial_json: argsDelta },
+        }),
+      });
+    }
     out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
     return out;
   }
@@ -469,7 +575,7 @@ export function encodeAsMessagesEvent(delta, ctx) {
       event: 'message_delta',
       data: JSON.stringify({
         type: 'message_delta',
-        delta: { stop_reason: normalizeFinishReason(delta.finish_reason, 'messages') || 'end_turn' },
+        delta: { stop_reason: resolveStreamFinishReason(delta, ctx, 'messages', 'end_turn') },
         usage: usageToAnthropicShape(resolveUsage(delta, ctx)),
       }),
     });
@@ -568,10 +674,21 @@ export function encodeAsResponsesEvent(delta, ctx) {
   };
 
   // 关闭还没收到显式 stop 的工具 item(收尾兜底),避免 completed 带着
-  // in_progress 的 item
-  const closeToolItem = (state) => {
+  // in_progress 的 item。stop/快照帧可能带来整份参数，先并进去再收尾，
+  // 否则 response.completed 的 output[].arguments 还是空串。
+  const closeToolItem = (state, delta) => {
     if (state.closed) return;
     state.closed = true;
+    if (delta?.arguments != null) {
+      const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
+      if (argsDelta) {
+        state.item.arguments += argsDelta;
+        out.push({
+          event: 'response.function_call_arguments.delta',
+          data: JSON.stringify({ type: 'response.function_call_arguments.delta', item_id: state.item.id, output_index: state.outputIndex, delta: argsDelta }),
+        });
+      }
+    }
     state.item.status = 'completed';
     out.push({
       event: 'response.function_call_arguments.done',
@@ -599,11 +716,14 @@ export function encodeAsResponsesEvent(delta, ctx) {
     } else if (delta.name != null) {
       state.item.name = delta.name; // 首帧 name 为空被兜底过、后续帧才补上的罕见形状
     }
-    if (delta.arguments_delta) {
-      state.item.arguments += delta.arguments_delta;
+    // 参数走统一的吸收逻辑：纯快照上游（只有 .done 带 arguments）在这里就
+    // 补出整份参数，增量上游照旧逐段转发。
+    const argsDelta = absorbToolArguments(ctx, delta.index, delta.arguments_delta, delta.arguments);
+    if (argsDelta) {
+      state.item.arguments += argsDelta;
       out.push({
         event: 'response.function_call_arguments.delta',
-        data: JSON.stringify({ type: 'response.function_call_arguments.delta', item_id: state.item.id, output_index: state.outputIndex, delta: delta.arguments_delta }),
+        data: JSON.stringify({ type: 'response.function_call_arguments.delta', item_id: state.item.id, output_index: state.outputIndex, delta: argsDelta }),
       });
     }
     return out;
@@ -679,7 +799,7 @@ export function encodeAsResponsesEvent(delta, ctx) {
       return out;
     }
     const state = ctx._responsesToolItems.get(delta.index);
-    if (state) closeToolItem(state);
+    if (state) closeToolItem(state, delta);
     return out;
   }
 
@@ -768,6 +888,10 @@ export function newStreamContext(model) {
     _responsesCreated: false,
     _responsesMessageItem: null,
     _responsesTextAccum: '',
+    // 按 canonical 工具 index 累积的参数字符串。三个协议的编码器都靠它：
+    // 既用于"已发出的前缀"判重（快照上游不能重复发整份参数），也是
+    // 收尾时判断这一轮到底有没有工具调用的依据（finish_reason 修正）。
+    _toolArgs: new Map(),
     // 上游在流中途（Anthropic 的 message_start）先报过一次的 usage，
     // 等收尾事件到达时与之合并，见 resolveUsage。
     _pendingUsage: null,
@@ -791,6 +915,20 @@ function normalizeFinishReason(reason, targetKind) {
     return reason;
   }
   return mapFinishReason(reason, targetKind) ?? reason;
+}
+
+// finish 事件的 reason 只有在"上游明确说了"时才可信。Responses 的
+// response.completed 永远只会给 'stop'（连工具轮次也是），直接透传会让客户端
+// 以为这一轮是纯文本收尾、不去执行工具。所以这里补一层：本轮已经发过工具调用
+// 而上游给的又是通用收尾词时，按目标协议改报工具收尾。length/max_tokens/
+// content_filter 这类有独立语义的原因保持原样，不能被工具调用覆盖。
+const GENERIC_FINISH = new Set([null, undefined, 'stop', 'end_turn', 'complete']);
+function resolveStreamFinishReason(delta, ctx, targetKind, fallback) {
+  const raw = delta?.finish_reason;
+  if (ctx._toolArgs?.size && GENERIC_FINISH.has(raw)) {
+    return targetKind === 'chat' ? 'tool_calls' : 'tool_use';
+  }
+  return normalizeFinishReason(raw, targetKind) || fallback;
 }
 
 // 上游在收尾事件之前/之后单独报告的 usage 暂存进 ctx。两种上游都会走这里：

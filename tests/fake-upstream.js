@@ -67,6 +67,11 @@ export function startFakeUpstream(port) {
     lastReceivedRequests.responses = req.body;
     const behavior = behaviorFor(req);
     if (await maybeFail(res, behavior, req.body?.model)) return;
+    // 忽略 stream=false 直接回 SSE：中转站常见行为。用来验证网关的
+    // aggregateStreamToCanonical 路径（客户端要 JSON，上游却推流）。
+    if (behavior === 'tool-call-parallel-snapshot' && !req.body.stream) {
+      return streamResponses(res, { ...req.body, __fakeBehavior: behavior });
+    }
     if (req.body.stream) return streamResponses(res, { ...req.body, __fakeBehavior: behavior });
     if (behavior === 'tool-call') {
       return res.json({
@@ -281,6 +286,10 @@ function streamResponses(res, body) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   if (behaviorHeader(body) === 'tool-call') return streamResponsesToolCall(res, body);
+  // 并行工具调用且**不发 arguments.delta**：只有 output_item.added 和带完整
+  // arguments 的 function_call_arguments.done / output_item.done。1pkapi 和
+  // xqapi 的真实并行调用就是这个形状，旧网关在这里把参数整份丢掉。
+  if (behaviorHeader(body) === 'tool-call-parallel-snapshot') return streamResponsesParallelSnapshot(res, body);
   // Responses 思考摘要:reasoning item 在前,message item 在后
   if (behaviorHeader(body) === 'reasoning') return streamResponsesReasoning(res, body);
   const parts = ['He', 'llo', '!'];
@@ -477,6 +486,34 @@ function streamResponsesToolCall(res, body) {
       phase++;
     } else {
       res.write(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'fake-resp-tool-stream-1', model: body.model, usage: { prompt_tokens: 18, completion_tokens: 7, total_tokens: 25 } } })}\n\n`);
+      clearInterval(timer);
+      res.end();
+    }
+  }, 5);
+}
+
+// 模拟"只发快照"的并行工具调用上游（1pkapi / xqapi 的真实形状）：
+// 两个 function_call item 各自 output_item.added → function_call_arguments.done
+// （整份参数）→ output_item.done，全程没有一条 arguments.delta。
+function streamResponsesParallelSnapshot(res, body) {
+  const calls = [
+    { index: 0, callId: 'call_par_read', name: 'Read', args: '{"file_path":"/etc/hosts"}' },
+    { index: 1, callId: 'call_par_bash', name: 'Bash', args: '{"command":"echo hi"}' },
+  ];
+  const events = [];
+  for (const c of calls) {
+    events.push({ type: 'response.output_item.added', output_index: c.index, item: { type: 'function_call', call_id: c.callId, name: c.name } });
+    events.push({ type: 'response.function_call_arguments.done', output_index: c.index, item_id: c.callId, arguments: c.args });
+    events.push({ type: 'response.output_item.done', output_index: c.index, item: { type: 'function_call', call_id: c.callId, name: c.name, arguments: c.args } });
+  }
+  events.push({ type: 'response.completed', response: { id: 'fake-resp-par-snapshot-1', model: body.model, usage: { prompt_tokens: 31, completion_tokens: 12, total_tokens: 43 } } });
+
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i < events.length) {
+      res.write(`data: ${JSON.stringify(events[i])}\n\n`);
+      i++;
+    } else {
       clearInterval(timer);
       res.end();
     }

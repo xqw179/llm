@@ -14,7 +14,7 @@ import {
 import {
   parseChatChunk, parseMessagesEvent, parseResponsesEvent,
   encodeAsChatChunk, encodeAsMessagesEvent, encodeAsResponsesEvent,
-  newStreamContext, stashUsage,
+  newStreamContext, stashUsage, mergeToolArguments,
 } from '../adapters/stream.js';
 
 const REQUEST_ENCODERS = {
@@ -811,7 +811,19 @@ async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGon
           const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
           if (delta.id) cur.id = delta.id;
           if (delta.name != null) cur.name = delta.name;
-          cur.arguments += delta.arguments_delta || '';
+          // 与流式编码器同一套合并规则：快照和增量是同一份参数的两种表述，
+          // 盲拼会把 '{"a":1}' 变成 '{"a":1}{"a":1}'（非法 JSON）。
+          cur.arguments = mergeToolArguments(cur.arguments + (delta.arguments_delta || ''), delta.arguments);
+          toolCalls.set(delta.index, cur);
+          continue;
+        }
+        if (delta.type === 'tool_call_stop') {
+          // 纯快照上游（1pkapi/xqapi 的并行调用）只在收尾帧给整份参数，
+          // 聚合路径也必须收下，否则非流式客户端拿到空参数。
+          const cur = toolCalls.get(delta.index) || { id: null, name: null, arguments: '' };
+          if (delta.id) cur.id = delta.id;
+          if (delta.name != null) cur.name = delta.name;
+          cur.arguments = mergeToolArguments(cur.arguments, delta.arguments);
           toolCalls.set(delta.index, cur);
           continue;
         }
@@ -844,10 +856,12 @@ async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGon
   const tc = [...toolCalls.values()]
     .filter((x) => x.name)
     .map((x) => ({ id: x.id, name: x.name, arguments: x.arguments || '{}' }));
-    return {
+  return {
     id, model, content,
     tool_calls: tc.length > 0 ? tc : null,
-    finish_reason: finishReason,
+    // Responses 的 response.completed 只会给 'stop'，哪怕这一轮全是工具调用。
+    // 非流式响应同样要让客户端知道"该跑工具了"，否则 agent 会当纯文本收尾。
+    finish_reason: finishReason ?? (tc.length > 0 ? 'tool_calls' : null),
     usage: ctx._finalUsage || ctx._pendingUsage || null,
     cost,
     raw: null,

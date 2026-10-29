@@ -327,8 +327,20 @@ export function createTaskRunner({
       let stdout = '';
       let stderr = '';
       let settled = false;
-      const MAX_OUT = 4 * 1024 * 1024;
-      child.stdout?.on('data', (c) => { if (stdout.length < MAX_OUT) stdout += c.toString(); });
+      // --output-format json 每轮都吐完整事件流，run_end 内嵌 nextState（整段
+      // 对话历史 + modState），单行实测可达 150KB。health 模板内联 120 行日志
+      // 时整体输出实测 8.3MB，远超原先 4MB 的硬上限。而旧实现
+      // `if (stdout.length < MAX_OUT) stdout += ...` 一旦触顶就把后续 chunk
+      // 全部丢弃——{"type":"result",...} 恰恰是最后一行，于是 finalText 永远是
+      // 空串：任务报 done，结果却什么都没有。
+      //
+      // 改成滑窗保尾：result 行必在流末尾，保尾才保得住它。上限提到 32MB，
+      // 给 8.3MB 的实测值留一个数量级余量。
+      const MAX_OUT = 32 * 1024 * 1024;
+      child.stdout?.on('data', (c) => {
+        stdout += c.toString();
+        if (stdout.length > MAX_OUT) stdout = stdout.slice(stdout.length - MAX_OUT);
+      });
       child.stderr?.on('data', (c) => { stderr += c.toString(); });
 
       const timer = setTimeout(() => {

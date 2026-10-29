@@ -75,6 +75,11 @@ test.before(async () => {
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'tool-call' },
       },
       {
+        id: 'resp-par', name: 'Responses Parallel Snapshot Fake', type: 'openai-responses',
+        base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k20', enabled: true,
+        timeout_ms: 5000, headers: { 'x-fake-behavior': 'tool-call-parallel-snapshot' },
+      },
+      {
         id: 'anth-tool', name: 'Anthropic Tool Use Fake', type: 'anthropic-messages',
         base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: 'k8', enabled: true,
         timeout_ms: 5000, headers: { 'x-fake-behavior': 'tool-call' },
@@ -176,6 +181,7 @@ test.before(async () => {
       'stream-model': [{ provider_id: 'secondary', priority: 1, enabled: true }],
       'chat-tool-model': [{ provider_id: 'chat-tool', priority: 1, enabled: true }],
       'resp-tool-model': [{ provider_id: 'resp-tool', priority: 1, enabled: true }],
+      'resp-par-model': [{ provider_id: 'resp-par', priority: 1, enabled: true }],
       'anth-tool-model': [{ provider_id: 'anth-tool', priority: 1, enabled: true }],
       'anth-cache-model': [{ provider_id: 'anth-cache', priority: 1, enabled: true }],
       'anth-trunc-model': [{ provider_id: 'anth-trunc', priority: 1, enabled: true }],
@@ -1381,6 +1387,95 @@ test('跨协议流式：chat 客户端请求 anthropic-messages provider，工�
   assert.deepEqual(JSON.parse(fullArgs), { tz: 'UTC' });
   const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
   assert.equal(finishChunk.choices[0].finish_reason, 'tool_calls');
+});
+
+test('快照型上游（无 arguments.delta）流式 responses：参数和 call_id 必须保留（真实事故回归）', async () => {
+  // 1pkapi / xqapi 的并行工具调用只发 output_item.added +
+  // function_call_arguments.done(整份 arguments) + output_item.done，全程
+  // 没有一条 arguments.delta。旧实现把 .done 当 noop 丢掉，客户端拿到的是
+  // arguments:""，报 "The required parameter file_path is missing"。
+  const res = await fetch(`${baseUrl}/v1/responses`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-par-model', input: 'read hosts and echo', stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const deltas = events.filter((e) => e.type === 'response.function_call_arguments.delta');
+  const argsByOutputIndex = new Map();
+  for (const e of deltas) argsByOutputIndex.set(e.output_index, (argsByOutputIndex.get(e.output_index) || '') + e.delta);
+  assert.deepEqual(JSON.parse(argsByOutputIndex.get(0)), { file_path: '/etc/hosts' });
+  assert.deepEqual(JSON.parse(argsByOutputIndex.get(1)), { command: 'echo hi' });
+  // .done 与 item.arguments 都要是完整参数，客户端（Responses SDK）取哪份都对
+  const doneEvents = events.filter((e) => e.type === 'response.function_call_arguments.done');
+  assert.equal(doneEvents.length, 2);
+  for (const e of doneEvents) assert.notEqual(e.arguments, '', 'done 事件不能带空参数');
+  const itemDones = events.filter((e) => e.type === 'response.output_item.done');
+  assert.deepEqual(itemDones.map((e) => JSON.parse(e.item.arguments)), [{ file_path: '/etc/hosts' }, { command: 'echo hi' }]);
+  assert.deepEqual(itemDones.map((e) => e.item.call_id), ['call_par_read', 'call_par_bash']);
+});
+
+test('快照型上游流式 chat：并行工具调用参数必须逐 index 还原且 finish_reason=tool_calls', async () => {
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-par-model', messages: [{ role: 'user', content: 'read hosts and echo' }], stream: true }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const chunks = events.filter((e) => e.choices?.[0]?.delta?.tool_calls);
+  const byIndex = new Map();
+  for (const c of chunks) {
+    const tc = c.choices[0].delta.tool_calls[0];
+    const cur = byIndex.get(tc.index) || { name: null, args: '', id: null };
+    if (tc.function?.name) cur.name = tc.function.name;
+    if (tc.id) cur.id = tc.id;
+    cur.args += tc.function?.arguments || '';
+    byIndex.set(tc.index, cur);
+  }
+  assert.deepEqual(JSON.parse(byIndex.get(0).args), { file_path: '/etc/hosts' });
+  assert.deepEqual(JSON.parse(byIndex.get(1).args), { command: 'echo hi' });
+  assert.equal(byIndex.get(0).name, 'Read');
+  assert.equal(byIndex.get(1).name, 'Bash');
+  assert.equal(byIndex.get(0).id, 'call_par_read');
+  const finishChunk = events.find((e) => e.choices?.[0]?.finish_reason);
+  assert.equal(finishChunk.choices[0].finish_reason, 'tool_calls');
+});
+
+test('快照型上游流式 messages：两个 tool_use 块都要有 input_json_delta 且 stop_reason=tool_use', async () => {
+  const res = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-par-model', messages: [{ role: 'user', content: 'read hosts and echo' }], stream: true, max_tokens: 64 }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSSEEvents(await res.text());
+  const starts = events.filter((e) => e.type === 'content_block_start' && e.content_block?.type === 'tool_use');
+  assert.equal(starts.length, 2, '应该有两个 tool_use 块');
+  const jsonByIndex = new Map();
+  for (const e of events) {
+    if (e.type !== 'content_block_delta' || e.delta?.type !== 'input_json_delta') continue;
+    jsonByIndex.set(e.index, (jsonByIndex.get(e.index) || '') + e.delta.partial_json);
+  }
+  for (const s of starts) {
+    assert.ok(jsonByIndex.has(s.index), `块 ${s.index} 必须有 input_json_delta，否则客户端拿到空 input`);
+  }
+  assert.deepEqual(JSON.parse(jsonByIndex.get(starts[0].index)), { file_path: '/etc/hosts' });
+  assert.deepEqual(JSON.parse(jsonByIndex.get(starts[1].index)), { command: 'echo hi' });
+  const msgDelta = events.find((e) => e.type === 'message_delta');
+  assert.equal(msgDelta.delta.stop_reason, 'tool_use');
+});
+
+test('快照型上游非流式聚合：tool_calls[].arguments 不能为空', async () => {
+  // 非流式路径复用同一个 parser，但自己实现了一套参数累积逻辑；这里防止
+  // 修完流式却漏掉聚合路径（客户端拿到空参数，问题依旧）。
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ model: 'resp-par-model', messages: [{ role: 'user', content: 'read hosts and echo' }] }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.choices[0].finish_reason, 'tool_calls');
+  const calls = body.choices[0].message.tool_calls;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((c) => JSON.parse(c.function.arguments)), [{ file_path: '/etc/hosts' }, { command: 'echo hi' }]);
 });
 
 test('跨协议流式：chat 客户端请求 openai-responses provider，流结束后必须补发 [DONE]（真实事故回归）', async () => {
