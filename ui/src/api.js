@@ -92,8 +92,30 @@ export const api = {
   // Agent2API（本地登录态网关）的只读状态镜像
   agent2api: () => request('/api/agent2api', { timeoutMs: 12000 }),
   agent2apiBase: () => request('/api/agent2api/base', { timeoutMs: 5000 }),
-  // 签到是写操作（会向上游领取积分），只在用户点按钮时调用
-  agent2apiCheckin: () => request('/api/agent2api/checkin', { method: 'POST', timeoutMs: 40000 }),
+  // 诊断：事件日志 / 失败请求 / 签到台账。过滤参数为空时不传，等价于「不限」
+  agent2apiDiagnostics: ({ level = '', category = '', keyword = '', limit = 80 } = {}) => {
+    const q = new URLSearchParams();
+    if (level) q.set('level', level);
+    if (category) q.set('category', category);
+    if (keyword) q.set('keyword', keyword);
+    if (limit) q.set('limit', String(limit));
+    const qs = q.toString();
+    return request(`/api/agent2api/diagnostics${qs ? `?${qs}` : ''}`, { timeoutMs: 15000 });
+  },
+  // 签到是写操作（会向上游领取积分），只在用户点按钮时调用。
+  // 传 id = 只签那个账号，不传 = 签全部可签账号（上游串行执行）
+  agent2apiCheckin: (id = null) => request('/api/agent2api/checkin', {
+    method: 'POST',
+    body: JSON.stringify(id ? { id } : {}),
+    timeoutMs: 70000,
+  }),
+
+  // 启用/停用模型：把上游已声明但未开放的模型接到 /v1 上（写操作，按需点击）。
+  agent2apiModelState: (id, enabled) => request('/api/agent2api/models/state', {
+    method: 'POST',
+    body: JSON.stringify({ id, enabled }),
+    timeoutMs: 30000,
+  }),
 
   // 批量迁移：导出含明文 key（自用迁移）或脱敏（分享结构）；
   // 导入按 id 合并，已存在的默认跳过

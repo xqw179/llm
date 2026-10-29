@@ -9,10 +9,10 @@
 //      **用户自己的机器**，不是网关所在的那台。
 // 因此由服务端代为拉取，面板只认本项目的 /api。
 //
-// ── 只读 ────────────────────────────────────────────────────
-// 这里只做 GET 透传，不提供任何写操作。Agent2API 的账号增删、模型启停、
-// 凭证导入都留在它自己的面板里 —— 那些操作涉及登录态与密钥，本项目不越权
-// 代理，避免把一个只读状态页变成能改别人账号的入口。
+// ── 只读 + 一个写入口 ───────────────────────────────────────
+// 状态与诊断只做 GET 透传。唯一的写操作是签到（`runCheckin`）—— 它领的是
+// 账号自己的每日积分，不改账号/模型/凭证。Agent2API 的账号增删、模型启停、
+// 凭证导入仍留在它自己的面板里，本项目不越权代理。
 //
 // ── 超时与失败口径 ──────────────────────────────────────────
 // 单次 4 秒足够本地回环往返；Agent2API 未启动时返回 200 + available:false
@@ -20,6 +20,62 @@
 
 const DEFAULT_BASE = 'http://127.0.0.1:3065';
 const TIMEOUT_MS = 4000;
+
+// 事件日志的级别白名单：上游对未知级别不报错、只是不参与过滤，那样界面会
+// 出现「选了错误却还是全部」的错觉。这里先挡一道，非法值按「不过滤」处理。
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
+// 一次诊断最多回多少条：80 条事件约 15KB，够看清最近一轮故障，又不至于把
+// 面板的轮询拖成几十 KB。
+const DEFAULT_LOG_LIMIT = 80;
+const MAX_LOG_LIMIT = 200;
+const ERROR_LIMIT = 10;
+const RECORD_LIMIT = 8;
+
+function clampLogLimit(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_LOG_LIMIT;
+  return Math.min(MAX_LOG_LIMIT, Math.max(1, Math.floor(n)));
+}
+
+/** 拼查询串：空值一律不传（上游把空串当「该维度不限」）。 */
+function buildQuery(params) {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value === undefined || value === null || value === '') continue;
+    q.set(key, String(value));
+  }
+  const text = q.toString();
+  return text ? `?${text}` : '';
+}
+
+/**
+ * 把 fetch 抛的错说成人话。
+ *
+ * Node 的 fetch 对连接失败一律给 `TypeError: fetch failed`，真正的原因藏在
+ * `error.cause` 里（`connect ECONNREFUSED 127.0.0.1:3065`）。原样透传
+ * 「fetch failed」等于什么都没说 —— 而这一页存在的意义就是让人看懂为什么连不上。
+ */
+function describeFetchError(error) {
+  if (!error) return 'unreachable';
+  if (error.name === 'AbortError') return 'timeout';
+  const cause = error.cause;
+  if (cause) {
+    const code = cause.code || cause.errors?.[0]?.code;
+    const text = cause.message || cause.errors?.[0]?.message;
+    // ECONNREFUSED 是最常见的一种：服务没起 / 端口不对
+    if (code === 'ECONNREFUSED') return 'connect ECONNREFUSED（目标未监听，服务可能没启动）';
+    if (code === 'ENOTFOUND') return 'ENOTFOUND（域名解析失败）';
+    if (code === 'ECONNRESET') return 'ECONNRESET（连接被重置）';
+    if (text) return text;
+  }
+  return error.message || 'unreachable';
+}
+
+/** 把一次 getJson 的失败结果说成人话：有 error 用 error，否则报 HTTP 状态码。 */
+function failReason(result) {
+  if (!result || result.ok) return null;
+  return result.error || (result.status ? `HTTP ${result.status}` : null);
+}
 
 /** 从 provider 配置里推导 Agent2API 的根地址（去掉末尾的 /v1）。 */
 export function resolveAgent2ApiBase(cfg) {
@@ -39,10 +95,46 @@ async function getJson(base, path) {
     if (!res.ok) return { ok: false, status: res.status };
     return { ok: true, status: res.status, body: await res.json() };
   } catch (error) {
-    return { ok: false, error: error?.name === 'AbortError' ? 'timeout' : (error?.message || 'unreachable') };
+    return { ok: false, error: describeFetchError(error) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// 写操作单独一个 helper：它会被面板的按钮直接触发，所以错误信息必须原样带回
+// ——上游的「缺少模型 id」这类提示只有原样透出才有诊断价值。
+async function postJson(base, path, payload) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+      signal: controller.signal,
+    });
+    let body = null;
+    try { body = await res.json(); } catch { /* 非 JSON 响应 */ }
+    return { ok: res.ok, status: res.status, body };
+  } catch (error) {
+    return { ok: false, error: describeFetchError(error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 把账号的模型级限流表压成 `{count, nextResetAt, message}`；没有限流返回 null。 */
+function summarizeRateLimits(table) {
+  if (!table || typeof table !== 'object') return null;
+  const rows = Object.values(table).filter((row) => row && typeof row === 'object');
+  if (!rows.length) return null;
+  const resets = rows.map((row) => Number(row.resetAt) || 0).filter((ms) => ms > 0);
+  const latest = rows.find((row) => String(row.message || '').trim()) || rows[0];
+  return {
+    count: rows.length,
+    nextResetAt: resets.length ? Math.min(...resets) : null,
+    message: latest?.message || null,
+  };
 }
 
 /**
@@ -51,12 +143,17 @@ async function getJson(base, path) {
  */
 export async function collectSnapshot(cfg) {
   const base = resolveAgent2ApiBase(cfg);
-  const [health, models, accounts, stats, checkin] = await Promise.all([
+  // 解构顺序必须与下面 Promise.all 的数组顺序逐位对应：manage 在前、usage 在后。
+  const [health, models, accounts, stats, checkin, manage, usage] = await Promise.all([
     getJson(base, '/health'),
     getJson(base, '/v1/models'),
     getJson(base, '/api/accounts'),
     getJson(base, '/api/stats/summary'),
     getJson(base, '/api/checkin/status'),
+    getJson(base, '/api/models/manage'),
+    // 每账号剩余积分。单独一份，失败时只让积分卡片显示「取不到」，
+    // 不拖垮整页（下面的 usage 字段会标 available:false）。
+    getJson(base, '/api/accounts/usage'),
   ]);
 
   const reachable = health.ok || models.ok || accounts.ok || stats.ok;
@@ -75,11 +172,17 @@ export async function collectSnapshot(cfg) {
     id: item?.id,
     name: item?.displayName,
     enabled: item?.enabled !== false,
+    // 注意：Agent2API 对部分 provider（workbuddy）把 available 恒置为 true，
+    // 这个字段只代表「没被启用开关关掉」，不代表 token 还活着。真正的活口
+    // 证据在签到状态/请求日志里，所以这一页把报错与日志一并摆出来。
     available: item?.available !== false,
     edition: item?.editionLabel || item?.edition || null,
     expiresAt: item?.expiresAt ?? null,
     checkinAt: item?.checkinAt ?? null,
     limiters: item?.limiters ?? null,
+    // 模型级 429 冷却：账号看着「正常」，实际上正被限流，请求全在排队/失败。
+    // 这里给个摘要，面板不用把整张 rateLimits 表铺开。
+    rateLimited: summarizeRateLimits(item?.rateLimits),
   }));
 
   // 签到状态：上游把真正的进度放在 raw 里（today_checked_in / streak_days），
@@ -114,29 +217,291 @@ export async function collectSnapshot(cfg) {
       endTime: ci.endTime || raw.end_time || null,
       dates: Array.isArray(raw.checkin_dates) ? raw.checkin_dates : [],
     } : { available: false },
+    // 积分：上游按账号返回 { bonusLeft, planLeft, credits[] }。
+    // credits 是逐笔发放的权益包（各有到期日），面板只铺开还未用尽的那些——
+    // 用尽的包动辄几十条，全列出来会把页面撑爆。
+    usage: usage.ok ? summarizeUsage(usage.body?.data) : { available: false },
+    // 模型清单：/api/models/manage 里的 models 是上游声明的全部模型（含未启用的），
+    // exposedModels 才是当前对 /v1 开放的那几个。面板据此做「新增模型」——
+    // 这里说的新增是「从已声明的模型里启用更多」，不是凭空定义一个新模型。
+    modelCatalog: manage.ok ? summarizeModels(manage.body?.data, modelList) : { available: false },
+  };
+}
+
+/**
+ * 把 /api/models/manage 压成面板要的形状。
+ * exposed 以 /v1/models 的实际返回为准——它是唯一能证明「真的能用」的证据；
+ * manage 里的 enabled 只是配置意图，两者偶尔会不一致。
+ */
+function summarizeModels(manage, exposedIds) {
+  const list = Array.isArray(manage?.models) ? manage.models : [];
+  const exposed = new Set(exposedIds || []);
+  const models = list.map((m) => ({
+    id: m?.id || '',
+    name: m?.name || m?.id || '',
+    provider: m?.provider || null,
+    providerLabel: m?.providerLabel || null,
+    enabled: m?.enabled !== false,
+    exposed: exposed.has(m?.id),
+    credits: m?.credits || null,
+    capabilities: m?.capabilities || null,
+  })).filter((m) => m.id);
+  return {
+    available: true,
+    total: models.length,
+    exposedCount: models.filter((m) => m.exposed).length,
+    models: models.sort((a, b) => Number(b.exposed) - Number(a.exposed)
+      || Number(b.enabled) - Number(a.enabled)
+      || a.id.localeCompare(b.id)),
+  };
+}
+
+/**
+ * 把 /api/accounts/usage 压成面板好渲染的形状。
+ * 只保留还有余额的权益包，按到期时间升序（快过期的排前面，提醒先用）。
+ */
+function summarizeUsage(data) {
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const accounts = [];
+  let totalLeft = 0;
+  for (const row of results) {
+    const u = row?.usage || {};
+    const bonus = Number(u.bonusLeft) || 0;
+    const plan = Number(u.planLeft) || 0;
+    const left = row?.error ? 0 : bonus + plan;
+    if (!row?.error) totalLeft += left;
+    const credits = (Array.isArray(u.credits) ? u.credits : [])
+      .filter((c) => (Number(c?.remain) || 0) > 0.001)
+      .map((c) => ({
+        name: c?.name || '',
+        remain: Number(c?.remain) || 0,
+        total: Number(c?.total) || 0,
+        expireAt: c?.expireAt ?? null,
+      }))
+      .sort((a, b) => (a.expireAt ?? 0) - (b.expireAt ?? 0));
+    accounts.push({
+      id: row?.id || null,
+      name: row?.name || null,
+      error: row?.error ? String(row.error).slice(0, 120) : null,
+      bonusLeft: bonus,
+      planLeft: plan,
+      totalLeft: left,
+      credits,
+    });
+  }
+  return {
+    available: true,
+    totalLeft,
+    unlimited: Boolean(data?.unlimited),
+    accounts,
+  };
+}
+
+/**
+ * 拉一份**诊断**快照：事件日志 + 失败请求 + 签到台账。
+ *
+ * 面板上看不到的东西全在这里 —— 账号页只有「正常/异常」两格，而真正的原因
+ * （429 冷却、凭证过期、签到被上游拒绝）只写在这几处。四份各自独立失败，
+ * 一份挂了不影响其余，`errors` 里逐项写明哪份没拉到。
+ */
+export async function collectDiagnostics(cfg, options = {}) {
+  const base = resolveAgent2ApiBase(cfg);
+  const limit = clampLogLimit(options.limit);
+  const level = LOG_LEVELS.includes(options.level) ? options.level : '';
+  const category = typeof options.category === 'string' ? options.category.trim() : '';
+  const keyword = typeof options.keyword === 'string' ? options.keyword.trim() : '';
+
+  const [logStats, logs, errors, records, schedules] = await Promise.all([
+    // 计数必须单独问 /api/logs/stats：`/api/logs` 返回的 data.levels 是
+    // **级别名列表**（给筛选下拉用的），不是各级别条数。拿它当计数用，
+    // 页头的「错误 17」就会永远显示 0。
+    getJson(base, '/api/logs/stats'),
+    getJson(base, `/api/logs${buildQuery({ limit, level, category, keyword })}`),
+    // 「失败请求」固定只取状态=error 的那批：这是面板最需要一眼看到的东西，
+    // 页面上不给筛成功 —— 成功日志在观测页里已经有了。
+    getJson(base, `/api/stats/requests${buildQuery({ status: 'error', limit: ERROR_LIMIT })}`),
+    getJson(base, `/api/checkin-records${buildQuery({ limit: RECORD_LIMIT })}`),
+    // 自动签到计划：「为什么有两个账号从没签到过」的答案常常在这里 ——
+    // 计划是关的，或者只勾了其中一家 provider。
+    getJson(base, '/api/checkin-schedules'),
+  ]);
+
+  if (!logs.ok && !errors.ok && !records.ok && !schedules.ok) {
+    return {
+      available: false,
+      base,
+      reason: failReason(logs) || failReason(errors) || failReason(records) || 'unreachable',
+    };
+  }
+
+  const logData = logs.body?.data || {};
+  return {
+    available: true,
+    base,
+    // 页头「哪里出了问题」的计数：整体量 + 各级别量，都由上游算好
+    logStats: {
+      total: logData.total ?? null,
+      matched: logData.matched ?? null,
+      max: logData.max ?? null,
+      // 级别名列表，只用来填筛选下拉
+      levels: logData.levels || null,
+      // 真正的计数来自 /api/logs/stats；拉不到时给 null，界面显示「—」
+      byLevel: logStats.ok ? (logStats.body?.data?.byLevel || null) : null,
+      byCategory: logStats.ok ? (logStats.body?.data?.byCategory || null) : null,
+    },
+    categories: logData.categories || null,
+    // 回显实际生效的筛选条件（非法值已被收敛掉），排查「我筛了怎么没变」时有用
+    filters: {
+      level,
+      category,
+      keyword,
+      limit,
+    },
+    logs: (logData.entries || []).map((item) => ({
+      id: item?.id ?? null,
+      ts: item?.ts ?? null,
+      level: item?.level || 'info',
+      category: item?.category || null,
+      message: item?.message || '',
+      data: item?.data ?? null,
+    })),
+    // 失败请求：只留面板要摆的几列，正文（prompt/completion）绝不透传
+    requestErrors: (errors.body?.data?.entries || []).map((item) => ({
+      id: item?.id || null,
+      ts: item?.ts ?? null,
+      status: item?.status ?? null,
+      model: item?.model || null,
+      providerLabel: item?.providerLabel || item?.provider || null,
+      accountName: item?.accountName || null,
+      durationMs: item?.durationMs ?? null,
+      error: item?.error || null,
+    })),
+    requestErrorTotal: errors.body?.data?.matched ?? null,
+    // 签到台账：每个账号每轮一条，含失败原文
+    checkinRecords: (records.body?.data?.records || []).map((item) => ({
+      rowId: item?.rowId ?? null,
+      accountId: item?.accountId || null,
+      ts: item?.ts ?? null,
+      date: item?.date || null,
+      accountName: item?.accountName || null,
+      provider: item?.provider || null,
+      outcome: item?.outcome || null,
+      ok: Boolean(item?.ok),
+      message: item?.message || null,
+      error: item?.error || null,
+      source: item?.source || null,
+      reason: item?.reason || null,
+    })),
+    // 自动签到计划：enabled=false 就是「除了手动点，没人替你签」
+    schedule: schedules.ok ? normalizeSchedule(schedules.body?.data) : null,
+    // 哪一份没拉到：界面据此在对应区块下写一行「读取失败」，而不是整页空白
+    errors: {
+      logs: failReason(logs),
+      requestErrors: failReason(errors),
+      checkinRecords: failReason(records),
+      schedule: failReason(schedules),
+    },
+  };
+}
+
+/** 自动签到计划压成一句话能说清的形状。 */
+function normalizeSchedule(data) {
+  if (!data || typeof data !== 'object') return null;
+  const last = data.lastResult || data.schedules?.[0]?.lastResult || null;
+  return {
+    enabled: Boolean(data.enabled),
+    time: data.time || data.schedules?.[0]?.time || null,
+    running: Boolean(data.running),
+    nextRunAt: data.nextRunAt ?? null,
+    lastFiredDate: data.lastFiredDate || null,
+    lastFiredToday: Boolean(data.lastFiredToday),
+    providers: Array.isArray(data.providers) ? data.providers : [],
+    lastResult: last ? {
+      at: last.at ?? null,
+      date: last.date || null,
+      reason: last.reason || null,
+      total: last.total ?? null,
+      succeeded: last.succeeded ?? null,
+      failedCount: last.failedCount ?? null,
+      skipped: last.skipped ?? null,
+      failed: Array.isArray(last.failed) ? last.failed : [],
+    } : null,
+  };
+}
+
+/** 把上游一条签到结果行压成面板能直接渲染的形状。 */
+function normalizeCheckinRow(row) {
+  const claim = row?.claim || null;
+  const message = claim?.msg || row?.error || null;
+  // 「今天已完成」的判据照抄上游：success / alreadyCompleted / 文案含「已签到/已领取」。
+  // 面板自己判一遍是为了在批量结果里逐行标色，不依赖整批的 succeeded 计数。
+  const alreadyCheckedIn = Boolean(
+    claim && claim.success !== true
+    && (claim.alreadyCompleted === true || /已签到|已领取/.test(String(claim.msg || ''))),
+  );
+  return {
+    id: row?.id || null,
+    name: row?.name || row?.id || null,
+    ok: claim?.success === true,
+    alreadyCheckedIn,
+    message,
+    code: claim?.code ?? null,
   };
 }
 
 /**
  * 触发一次手动签到。
  *
- * 与快照不同，这是**写操作**：它会用账号登录态向 WorkBuddy 上游发起领取请求。
+ * 与快照不同，这是**写操作**：它会用账号登录态向上游发起领取请求。
  * 因此只在用户点按钮时调用，绝不在轮询里跑。
  *
- * 上游对「今天已签到」返回 409 + code=10001。那不是一个需要冒泡成红色的错误，
- * 而是幂等语义下的正常结果，所以转成 ok:false + alreadyCheckedIn:true 交给
- * 界面用中性提示呈现。
+ * ── 走哪条上游路由 ──────────────────────────────────────────
+ * `POST /api/accounts/checkin`，不是 `POST /api/checkin`。后者只认「全局当前
+ * 账号」，既不能指定账号、也**不写**账号的 checkinAt —— 面板上点了签到、
+ * 账号列表里的「已签到」却还是旧值，正是那个原因。前者按 id 单签、不给 id
+ * 就签全部可签账号，且两种路径都会落 checkinAt（见上游 run_checkin）。
+ *
+ * `id` 为空 = 全部可签账号（串行，上游自己控速）；给了 id = 只签这一个。
  */
-export async function runCheckin(cfg) {
+/**
+ * 启用 / 停用一个模型。
+ *
+ * 这里的「新增模型」= 把上游已声明但未开放的模型接到 /v1 上，不是凭空定义
+ * 新模型——Agent2API 的模型必须映射到 provider 的真实能力，凭空造一个只会
+ * 得到一路 404。
+ *
+ * 改完回读 /v1/models 确认真的生效：manage 里的 enabled 只是配置意图，
+ * /v1 的实际返回才是「能用」的证据。
+ */
+export async function setModelEnabled(cfg, { id, enabled } = {}) {
+  const modelId = typeof id === 'string' ? id.trim() : '';
+  if (!modelId) return { ok: false, error: '缺少模型 id' };
+  if (typeof enabled !== 'boolean') return { ok: false, error: 'enabled 必须是布尔值' };
+
   const base = resolveAgent2ApiBase(cfg);
+  const out = await postJson(base, '/api/models/state', { id: modelId, enabled });
+  if (!out.ok) {
+    const message = out.body?.error?.message || out.body?.error || out.error || `HTTP ${out.status || '?'}`;
+    return { ok: false, error: String(message).slice(0, 200) };
+  }
+  const after = await getJson(base, '/v1/models');
+  const exposed = after.ok
+    ? (after.body?.data || []).map((m) => m?.id).filter(Boolean)
+    : null;
+  return { ok: true, id: modelId, enabled, exposed };
+}
+
+export async function runCheckin(cfg, { id = null } = {}) {
+  const base = resolveAgent2ApiBase(cfg);
+  const targetId = typeof id === 'string' && id.trim() ? id.trim() : null;
   const controller = new AbortController();
-  // 签到要等上游响应，比读快照慢得多；30 秒覆盖绝大多数情况。
-  const timer = setTimeout(() => controller.abort(), 30000);
+  // 签到要等上游响应；批量是串行的，比单账号慢得多，60 秒兜底。
+  const timer = setTimeout(() => controller.abort(), 60000);
   try {
-    const res = await fetch(`${base}/api/checkin`, {
+    const res = await fetch(`${base}/api/accounts/checkin`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: '{}',
+      body: JSON.stringify(targetId ? { id: targetId } : {}),
       signal: controller.signal,
     });
     let body = null;
@@ -145,24 +510,49 @@ export async function runCheckin(cfg) {
     } catch {
       body = null;
     }
-    const code = body?.data?.code ?? null;
-    const message = body?.data?.msg || body?.message || null;
+    if (!res.ok || body?.success === false) {
+      const message = body?.error || body?.message || `HTTP ${res.status}`;
+      return { ok: false, alreadyCheckedIn: false, message, results: [] };
+    }
 
-    if (res.ok && body?.success !== false) {
-      return { ok: true, alreadyCheckedIn: false, message: message || '签到成功' };
-    }
-    // 10001 = 今天已签到（实测口径，见 http.rs 的 /api/checkin）
-    if (res.status === 409 || code === 10001) {
-      return { ok: false, alreadyCheckedIn: true, message: message || '今天已签到' };
-    }
-    return { ok: false, alreadyCheckedIn: false, message: message || `HTTP ${res.status}` };
+    const data = body?.data || {};
+    const results = (data.results || []).map(normalizeCheckinRow);
+    // 整批的结论：有一条真领到就是成功；全都没领到但都「今天已签到」也算
+    // 幂等成功（上游 succeeded 把两种都算进去了，这里信它的计数）。
+    const succeeded = Number(data.succeeded || 0);
+    const total = Number(data.total || results.length);
+    const alreadyAll = results.length > 0 && results.every((item) => item.alreadyCheckedIn);
+    const anyError = results.some((item) => item.message && !item.ok && !item.alreadyCheckedIn);
+    return {
+      ok: succeeded > 0 && !anyError,
+      alreadyCheckedIn: alreadyAll,
+      total,
+      succeeded,
+      active: Number(data.active || 0),
+      skipped: Number(data.skipped || 0),
+      message: summarizeCheckin(results, { succeeded, total, alreadyAll }),
+      results,
+    };
   } catch (error) {
     return {
       ok: false,
       alreadyCheckedIn: false,
-      message: error?.name === 'AbortError' ? '请求超时' : (error?.message || 'unreachable'),
+      message: error?.name === 'AbortError' ? '请求超时' : describeFetchError(error),
+      results: [],
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 一句话说清这批签到到底发生了什么（界面的徽章文案）。 */
+function summarizeCheckin(results, { succeeded, total, alreadyAll }) {
+  if (!results.length) return '没有可签到的账号';
+  if (alreadyAll) return `今天都已签到（${results.length} 个账号）`;
+  const failed = results.filter((item) => !item.ok && !item.alreadyCheckedIn);
+  if (failed.length) {
+    const first = failed[0];
+    return `${failed.length}/${total} 个账号签到失败：${first.name || first.id} ${first.message || ''}`.trim();
+  }
+  return `签到完成：${succeeded}/${total} 个账号`;
 }

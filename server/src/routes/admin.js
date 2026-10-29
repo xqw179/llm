@@ -24,7 +24,7 @@ import {
 } from '../security/secrets.js';
 import { buildTransferExport, validateTransferImport } from './transfer.js';
 import { healthAlerts, routeRedundancy } from '../core/healthReport.js';
-import { collectSnapshot, resolveAgent2ApiBase, runCheckin } from '../core/agent2api.js';
+import { collectDiagnostics, collectSnapshot, resolveAgent2ApiBase, runCheckin, setModelEnabled } from '../core/agent2api.js';
 
 // 仅用于当前面板会话内区分凭据，绝不落盘或返回真实 key。
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
@@ -512,10 +512,22 @@ export function createAdminRouter(app) {
   });
 
   // ---- Agent2API（本地 WorkBuddy 等登录态网关的状态镜像）----
-  // 只读：账号增删、模型启停、凭证导入都留在 Agent2API 自己的面板里，
-  // 这里只做状态聚合（见 core/agent2api.js 的模块头）。
+  // 账号增删、模型启停、凭证导入都留在 Agent2API 自己的面板里；这里只做状态
+  // 聚合与诊断读取（见 core/agent2api.js 的模块头）。
   router.get('/agent2api', guard(async (req, res) => {
     res.json(await collectSnapshot(app.cfg));
+  }));
+
+  // 诊断：事件日志 + 失败请求 + 签到台账。用户很少打开 Agent2API 自己的面板，
+  // 出事时（429 冷却、凭证过期、签到被拒）原因只写在那三处，所以在这一页复刻一份。
+  // 查询参数都是可选的：level / category / keyword 过滤，limit 限量。
+  router.get('/agent2api/diagnostics', guard(async (req, res) => {
+    res.json(await collectDiagnostics(app.cfg, {
+      level: req.query.level,
+      category: req.query.category,
+      keyword: req.query.keyword,
+      limit: req.query.limit,
+    }));
   }));
 
   // 面板上「它现在挂在哪」需要单独可查：base 来自 provider 配置，
@@ -526,9 +538,23 @@ export function createAdminRouter(app) {
 
   // 手动签到：唯一一个会改动 Agent2API 侧状态的入口。
   // 它用账号登录态向上游领取当日积分，属于写操作，所以只由用户点按钮触发，
-  // 不进任何轮询路径。「今天已签到」按幂等结果返回 200，不当作错误。
+  // 不进任何轮询路径。body 里给 id = 只签那个账号，不给 = 签全部可签账号。
+  // 「今天已签到」按幂等结果返回 200，不当作错误。
   router.post('/agent2api/checkin', guard(async (req, res) => {
-    res.json(await runCheckin(app.cfg));
+    const id = isPlainObject(req.body) ? req.body.id : null;
+    res.json(await runCheckin(app.cfg, { id: typeof id === 'string' ? id : null }));
+  }));
+
+  // 启用/停用模型：把上游已声明但未开放的模型接到 /v1 上。
+  // 和签到一样属于写操作，只由按钮触发，不进轮询。
+  router.post('/agent2api/models/state', guard(async (req, res) => {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const result = await setModelEnabled(app.cfg, {
+      id: typeof body.id === 'string' ? body.id : '',
+      enabled: body.enabled === true,
+    });
+    if (!result.ok) return res.status(400).json({ error: { type: 'model_state_failed', message: result.error } });
+    res.json(result);
   }));
 
   // ---- health ----

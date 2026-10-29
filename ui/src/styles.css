@@ -588,6 +588,38 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   padding-right: 4px;
 }
 
+/* ---- Agent2API 诊断弹窗（失败请求 / 签到台账 / 事件日志 / 自动签到） ---- */
+/* 双类：.modal-card 的 520px 在后面，单类会被盖掉。高度固定 84vh 让中间区单独滚，
+   否则遮罩跟着一起滚，页签和表头会滑出视野。 */
+.modal-card.agent2api-dialog { width: 1040px; height: 84vh; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.agent2api-dialog-tabs {
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding: 0 16px; border-bottom: 1px solid var(--border);
+}
+.agent2api-dialog-tabs button {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); font-size: 13px; padding: 9px 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.agent2api-dialog-tabs button:hover { color: var(--text); }
+.agent2api-dialog-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+.agent2api-dialog-tabs .tab-count {
+  font-size: 10.5px; font-weight: 600; line-height: 1.5; padding: 0 5px;
+  border-radius: 8px; background: var(--panel-2); color: var(--muted);
+}
+.agent2api-dialog-tabs button.active .tab-count { color: var(--text); }
+.agent2api-dialog-tabs .agent2api-dialog-refresh { margin-left: auto; }
+.agent2api-dialog .scan-dialog-body { border-top: 0; padding-bottom: 12px; }
+.agent2api-dialog .scan-dialog-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-shrink: 0; margin-top: 0; padding: 10px 16px; border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+/* 自动签到失败明细：上游给的就是一句「名字（错误）」，无需表格 */
+.agent2api-fail-list { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
+.agent2api-fail-list li { word-break: break-word; }
+
 /* ---- 模型列表 chips（Providers 页「模型」按钮展开） ---- */
 .model-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .model-chip {
