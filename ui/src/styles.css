@@ -337,13 +337,19 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 /* 站点卡片：一个中转站一张卡，协议条目平铺在卡内 */
 .site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 8px; }
 .site-cards .card { margin-bottom: 0; }
-.site-card { padding: 0; overflow: hidden; }
+/* 这里原先是 `padding: 0; overflow: hidden`。overflow 会把卡内的 ⋯ 菜单
+   （删除 / 复制 key / 余额）整块裁掉，只剩摘要行看得见。圆角改由
+   摘要行与卡体各自继承，不再靠裁切，菜单才能溢出卡外。 */
+.site-card { padding: 0; }
 .site-card-open { border-color: var(--accent); }
-/* 摘要行整行是按钮：折叠态下每张卡只剩一个可点元素，展开后才出现具体操作 */
+/* 摘要行整行是按钮：折叠态下每张卡只剩一个可点元素，展开后才出现具体操作。
+   卡片不再 overflow:hidden，圆角改由首尾两块自己收口，hover 底色才不会
+   从圆角外冒出去。 */
 .site-card-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 10px 12px; background: none; border: none; cursor: pointer;
   text-align: left; color: var(--text); font: inherit;
+  border-radius: 7px 7px 0 0;
 }
 .site-card-head:hover { background: var(--panel-2); }
 .site-card-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
@@ -364,7 +370,7 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .site-health-text--warn { color: var(--warn); }
 .site-card-count { color: var(--muted); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
 .site-card-chevron { color: var(--muted); font-size: 11px; flex-shrink: 0; }
-.site-card-body { padding: 0 12px 10px; border-top: 1px solid var(--border); }
+.site-card-body { padding: 0 12px 10px; border-top: 1px solid var(--border); border-radius: 0 0 7px 7px; }
 .site-card-urlrow { display: flex; align-items: center; gap: 6px; padding: 6px 0 2px; }
 .site-card-url { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-sections { display: grid; gap: 12px; }
@@ -396,11 +402,15 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-menu { position: relative; }
 .provider-menu summary { list-style: none; }
 .provider-menu summary::-webkit-details-marker { display: none; }
+/* 菜单用 fixed 定位：top/left 由 PopoverMenu 按触发按钮矩形算好后内联写入。
+   站点卡 `overflow: hidden`、窄屏表格 `overflow-x: auto` 都会把 absolute
+   菜单裁掉，而「删除」是菜单最后一项——裁掉就等于用户找不到删除。 */
 .provider-menu-popover {
-  position: absolute; right: 0; top: calc(100% + 4px); z-index: 5;
+  position: fixed; z-index: 40;
   min-width: 120px; padding: 4px; background: var(--panel);
   border: 1px solid var(--border); border-radius: 6px;
   box-shadow: 0 6px 18px rgba(0,0,0,0.28);
+  overflow-y: auto; overscroll-behavior: contain;
 }
 .provider-menu-popover button {
   display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px;
@@ -409,7 +419,6 @@ pre { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow-x:
 .provider-menu-popover button:hover,
 .provider-menu-popover button:focus-visible { background: var(--panel-2); }
 .provider-menu-popover button:disabled { opacity: 0.5; cursor: not-allowed; }
-.provider-menu-popover.flip-up { top: auto; bottom: calc(100% + 4px); }
 .provider-menu-popover .danger-text { color: var(--err); }
 .route-actions-popover { min-width: 170px; }
 .route-actions-popover .route-limit { padding: 6px 8px; margin-bottom: 4px; white-space: nowrap; }
@@ -794,7 +803,7 @@ tr.provider-group-row:first-child th { padding-top: 0; }
 .site-card-skeleton .skeleton-row { height: 16px; }
 .site-cards-loading { display: grid; gap: 14px; }
 
-/* 全局 toast:右上角固定,ok 类自动消失,err 类常驻到手动关 */
+/* 全局 toast:右上角固定,ok/warn 类自动消失,err 类常驻到手动关 */
 .toast-stack {
   position: fixed; top: 14px; right: 14px; z-index: 200;
   display: flex; flex-direction: column; gap: 8px; max-width: 420px;
@@ -806,6 +815,10 @@ tr.provider-group-row:first-child th { padding-top: 0; }
   box-shadow: 0 4px 16px rgba(0,0,0,0.35);
 }
 .toast.ok { border-color: rgba(53,195,122,0.4); }
+/* warn：操作成功但没达到预期效果（例如换了 key 熔断仍在），比 ok 更醒目、
+   比 err 更轻，不常驻以免占住右上角。 */
+.toast.warn { border-color: rgba(230,170,80,0.55); }
+.toast.warn .toast-msg::before { content: '⚠ '; color: rgba(230,170,80,0.95); }
 .toast.err { border-color: rgba(239,90,90,0.5); }
 .toast-msg { flex: 1; word-break: break-all; }
 .toast-action {

@@ -181,3 +181,22 @@ test('buildSiteSections：混合启停的站点算启用（任一成员可用即
 test('buildSiteSections：空列表返回空数组，不产生空节', () => {
   assert.deepEqual(buildSiteSections([]), []);
 });
+
+test('排序不依赖运行环境语言：en-US 下中文仍按拼音序', () => {
+  // localeCompare 不带参数时用环境默认语言，CI/别人机器上一变顺序就不同。
+  // 这里钉住的是「换语言不影响结果」，不是某个具体顺序。
+  const sections = buildSiteSections([
+    site('m-a', [{ id: 'm', enabled: true, group: '甲组' }]),
+    site('m-b', [{ id: 'n', enabled: true, group: '乙组' }]),
+    site('z-loose', [{ id: 'z', enabled: true }]),
+  ]);
+  assert.deepEqual(sections.map((s) => s.label), ['甲组', '乙组', '未分组']);
+});
+
+test('同站点成员按 id 数字感知排序：p2 在 p10 前', () => {
+  const g = groupProviders([
+    { id: 'p10', name: 'x', type: 'openai-chat', base_url: 'https://a.example/v1' },
+    { id: 'p2', name: 'x', type: 'openai-chat', base_url: 'https://a.example/v1' },
+  ])[0];
+  assert.deepEqual(g.members.map((m) => m.id), ['p2', 'p10'], '码位排序会把 p10 排前面');
+});

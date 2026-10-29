@@ -42,6 +42,17 @@ function TypeEntry({ p, onEdit, onAction }) {
           </button>
           <button type="button" onClick={(e) => onAction('copy-key', p, e)}>复制 API Key</button>
           <button type="button" onClick={(e) => onAction('balance', p, e)}>查询余额</button>
+          {/* 站点视图此前没有解除熔断的入口：卡片摘要只能显示一个红点，
+              要解只能切到表格视图或去健康页。菜单里补上，与表格视图一致。 */}
+          {p.auth_blocked && (
+            <button
+              type="button"
+              title="只清掉鉴权失败计数与熔断，保留成功率、延迟等实测统计"
+              onClick={(e) => onAction('unblock', p, e)}
+            >
+              解除鉴权熔断
+            </button>
+          )}
           <button type="button" className="danger-text" onClick={(e) => onAction('delete', p, e)}>删除</button>
         </PopoverMenu>
       </div>

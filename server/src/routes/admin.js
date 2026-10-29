@@ -30,6 +30,19 @@ import { collectSnapshot, resolveAgent2ApiBase, runCheckin } from '../core/agent
 // 每次进程启动都会更换 secret，避免指纹成为跨重启的长期凭据标识。
 const API_KEY_FINGERPRINT_SECRET = crypto.randomBytes(32);
 
+// PUT /providers/:id 允许改写的字段白名单。providers.json 是运维要手工编辑的
+// 文件，落进去的键必须全是「配置」而不是「状态」：列表响应里附带的
+// auth_blocked / auth_failures / quarantine_until / remaining_ms 属于运行时
+// 派生值，前端注入的 __missing 属于视图标记，都不该被一次保存带进磁盘。
+const PROVIDER_PATCH_FIELDS = [
+  'name', 'type', 'base_url', 'api_key', 'enabled', 'group', 'network',
+  'timeout_ms', 'max_concurrency', 'headers', 'paths', 'cost_usd',
+];
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function createAdminRouter(app) {
   const router = express.Router();
 
@@ -84,7 +97,8 @@ export function createAdminRouter(app) {
     }
     const provider = {
       id, name: p.name || id, type: p.type, base_url: p.base_url.trim(),
-      api_key: p.api_key || '', enabled: p.enabled !== false,
+      api_key: typeof p.api_key === 'string' ? p.api_key.trim() : (p.api_key || ''),
+      enabled: p.enabled !== false,
       timeout_ms: p.timeout_ms ?? app.cfg.gateway.request_timeout_ms,
       headers: { ...(p.headers || {}) }, paths: { ...(p.paths || {}) },
       ...(p.cost_usd !== undefined && p.cost_usd !== '' ? { cost_usd: Number(p.cost_usd) } : {}),
@@ -100,21 +114,35 @@ export function createAdminRouter(app) {
     const idx = app.cfg.providers.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: { type: 'not_found' } });
     const existing = app.cfg.providers[idx];
-    const patch = { ...(req.body || {}) };
+    const body = isPlainObject(req.body) ? req.body : {};
+    const patch = {};
+    for (const field of PROVIDER_PATCH_FIELDS) {
+      if (Object.hasOwn(body, field)) patch[field] = body[field];
+    }
+    // 从终端复制 key 常带不可见的首尾空白/换行，上游会以 401 回敬，而面板
+    // 只会显示「已保存」。统一 trim；全空白等同空串（不修改现有 key）。
+    if (typeof patch.api_key === 'string') patch.api_key = patch.api_key.trim();
     // api_key 为空字符串表示“不修改”。管理 API 的调用方若把列表结果原样
     // PUT 回来，也要识别本进程生成的掩码+指纹，避免把掩码覆盖成真实 key。
     if (patch.api_key === '' || (
-      patch.api_key_fingerprint === apiKeyFingerprint(existing.api_key)
+      body.api_key_fingerprint === apiKeyFingerprint(existing.api_key)
       && (patch.api_key === maskKey(existing.api_key)
         || patch.api_key === redactSecretValue(existing.api_key)
-        || (isEnvReference(existing.api_key) && patch.api_key_variable === envReferenceName(existing.api_key)))
+        || (isEnvReference(existing.api_key) && body.api_key_variable === envReferenceName(existing.api_key)))
     )) delete patch.api_key;
+    // 换了真 key 才值得解除熔断：若只改名字或 base_url 也能解锁，等于给运维
+    // 留了个「改个名就绕过熔断」的后门。比较的是 trim 后的值，多敲一个空格
+    // 不算换 key。
+    const keyChanged = typeof patch.api_key === 'string'
+      && patch.api_key !== ''
+      && patch.api_key !== String(existing.api_key ?? '').trim();
     // 自定义 headers 经常承载第二套上游凭据。列表响应会统一把值替换为
     // HEADER_VALUE_MASK；编辑表单原样回传时恢复现有值，避免掩码落盘。
     if (patch.headers && typeof patch.headers === 'object' && !Array.isArray(patch.headers)) {
       patch.headers = restoreMaskedHeaders(patch.headers, existing.headers);
     }
     // 列表响应里的指纹是服务端派生元数据，不能接受客户端回传后落盘。
+    // （白名单已经拦掉了，这里保留显式删除作为第二道闸。）
     delete patch.api_key_fingerprint;
     delete patch.api_key_source;
     delete patch.api_key_variable;
@@ -143,9 +171,24 @@ export function createAdminRouter(app) {
       if (patch.$clearCost) { delete next.cost_usd; delete next.$clearCost; }
       if (patch.$clearGroup) { delete next.group; delete next.$clearGroup; }
       if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
+      // 兜底：$ 前缀只在本函数内当天内的控制标记用，任何残留都是缺陷。
+      for (const key of Object.keys(next)) if (key.startsWith('$')) delete next[key];
       app.cfg.providers[idx] = next;
     });
-    res.json(maskProvider(app.cfg.providers[idx]));
+    // 换了新 key 之后，旧的失败计数与检疫期已经失去意义：不清掉的话，运维
+    // 在面板上看到「已保存」却仍在 503 provider_auth_blocked，只能去健康页
+    // 手动复位——这正是本次要修的坑。
+    const authCleared = keyChanged ? app.health.clearProviderAuth(existing.id) : false;
+    // 回执里带上当前熔断状态：前端据此决定说「已解除」还是「仍生效，还剩 N
+    // 分钟」，而不是一律报「已保存」让运维自己猜。
+    const blocked = app.health.isProviderBlocked(existing.id);
+    const until = app.health.providerQuarantineUntil(existing.id);
+    res.json({
+      ...maskProvider(app.cfg.providers[idx]),
+      auth_cleared: authCleared,
+      auth_blocked: blocked,
+      remaining_ms: blocked ? Math.max(0, until - Date.now()) : 0,
+    });
   });
 
   // 复制一个 provider：同一个中转站常常同时支持多种协议（比如既能走

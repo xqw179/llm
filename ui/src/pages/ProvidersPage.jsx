@@ -11,8 +11,7 @@ import { formatCost } from '../tokenUsage.js';
 import CopyButton from '../components/CopyButton.jsx';
 import SiteCards from '../components/SiteCards.jsx';
 import PopoverMenu from '../components/PopoverMenu.jsx';
-
-const EMPTY_FORM = { id: '', name: '', base_url: '', api_key: '', enabled: true, max_concurrency: '', cost_usd: '', network: 'inherit', group: '' };
+import { EMPTY_FORM, formSnapshot, formFromProvider } from '../providerForm.js';
 
 // 熔断剩余时间：只给一个粗粒度的人话刻度，秒级精度对运维没意义
 function formatRemaining(ms) {
@@ -181,33 +180,76 @@ export default function ProvidersPage() {
 
   useEffect(() => { reload(); }, []);
 
+  // 编辑模式的「打开时基线」：用来判断用户是否真的改过东西。以前点 Esc、
+  // 点遮罩、点取消都会直接丢弃表单——刚粘完一条几百字符的 key，手一抖点了
+  // 遮罩就全没了，而且没有任何提示。
+  const [editBaseline, setEditBaseline] = useState('');
+  const cancelPendingRef = useRef(false);
+
   function startEdit(p) {
     setDuplicatingId(null);
     setAddTypeFor(null);
     setEditingId(p.id);
-    setForm({ ...p, api_key: '' }); // api_key 留空表示不修改
+    // 只取表单字段：p 里还混着 auth_blocked / remaining_ms / __missing 这类
+    // 列表派生值和视图标记，整个展开进 form 就会随 PUT 一起回传给服务端。
+    // （后端现在有白名单兜底，前端也不该主动递垃圾。）
+    const next = formFromProvider(p);
+    setForm(next);
+    setEditBaseline(formSnapshot(next));
     setEditKeyHint({ mask: p.api_key, source: p.api_key_source, variable: p.api_key_variable });
     setFormOpen(true);
   }
 
-  function cancelEdit() {
+  // 真正的关闭动作：不询问，直接清空。内部使用（提交成功后、切换到新增/
+  // 添加类型等明确意图的场景），Esc/遮罩/取消按钮走 cancelEdit。
+  function closeForm() {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setEditBaseline('');
     setEditKeyHint(null);
     setSelectedTypes(['openai-chat']);
     setFormOpen(false);
   }
 
+  async function cancelEdit() {
+    // 确认框自己也监听 Esc。若不加锁，在「放弃修改？」上按 Esc 会再排一个
+    // 一模一样的确认框，用户得连按两次才关得掉。
+    if (cancelPendingRef.current) return false;
+    if (formOpen && editingId && formSnapshot(form) !== editBaseline) {
+      cancelPendingRef.current = true;
+      let ok = false;
+      try {
+        ok = await confirmAction({
+          title: '放弃未保存的修改',
+          message: `provider "${editingId}" 的修改还没有保存，确定关闭？`,
+          confirmText: '放弃修改',
+          cancelText: '继续编辑',
+          danger: true,
+        });
+      } finally {
+        cancelPendingRef.current = false;
+      }
+      if (!ok) return false; // 继续编辑：什么都不动，弹窗保持打开
+    }
+    closeForm();
+    return true;
+  }
+  // Esc 的监听只注册一次（依赖 formOpen），闭包会抓住打开那一刻的 form，
+  // 脏检查永远拿初始值比 —— 用 ref 转发到最新一次渲染的 cancelEdit。
+  const cancelEditRef = useRef(null);
+  cancelEditRef.current = cancelEdit;
+
   function openAdd() {
-    cancelEdit();
+    closeForm();
     setError('');
     setFormOpen(true);
   }
 
-  // 弹窗打开时 Esc 关闭
+  // 弹窗打开时 Esc 关闭（脏检查在 cancelEdit 里，回退到 continue-editing 时
+  // 弹窗保持打开）
   useEffect(() => {
     if (!formOpen) return;
-    const onKey = (e) => { if (e.key === 'Escape') cancelEdit(); };
+    const onKey = (e) => { if (e.key === 'Escape') cancelEditRef.current?.(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [formOpen]);
@@ -223,7 +265,7 @@ export default function ProvidersPage() {
   // 预填派生 id、站点 base_url 与目标类型，省去用户手填重复信息
   function quickAddType(group, type) {
     const base = stripTypeSuffix(group.members[0].id);
-    cancelEdit();
+    closeForm();
     setForm({
       ...EMPTY_FORM,
       id: idForType(base, type),
@@ -241,6 +283,9 @@ export default function ProvidersPage() {
     setError('');
     try {
       const payload = { ...form };
+      // 粘贴来的 key 常带首尾空白/换行，上游会当无效凭据回 401，而面板显示
+      // 「已保存」。提交前统一 trim；纯空白等同一个空串（不修改）。
+      if (typeof payload.api_key === 'string') payload.api_key = payload.api_key.trim();
       const rawLimit = String(form.max_concurrency ?? '').trim();
       if (rawLimit) payload.max_concurrency = Number(rawLimit);
       else if (editingId) payload.max_concurrency = null;
@@ -251,10 +296,23 @@ export default function ProvidersPage() {
       else payload.cost_usd = Number(rawCost);
       if (editingId) {
         const savedId = editingId;
-        await api.updateProvider(editingId, payload);
-        cancelEdit();
+        const saved = await api.updateProvider(editingId, payload);
+        closeForm();
         await reload();
-        toast.ok(`已保存 ${savedId}`);
+        // 换 key 之后旧熔断是否跟着解除，只有后端知道（它比对的是磁盘上的旧值）。
+        // 以前一律报「已保存」，运维看到成功提示却继续 503，只能自己去健康页猜。
+        // 判断用后端回传的 auth_blocked：本来就没熔断的渠道换 key 不算「解除」，
+        // 也不该吓唬用户说「仍生效」。
+        if (saved?.auth_cleared) {
+          toast.ok(`已保存 ${savedId}，已解除鉴权熔断`);
+        } else if (saved?.auth_blocked) {
+          const left = formatRemaining(saved?.remaining_ms);
+          toast.warn(left
+            ? `已保存 ${savedId}，但鉴权熔断仍生效（剩余 ${left}）`
+            : `已保存 ${savedId}，鉴权熔断仍在生效`);
+        } else {
+          toast.ok(`已保存 ${savedId}`);
+        }
         return;
       }
       // 多选类型批量创建：按勾选顺序串行建，中途失败的类型留在勾选集里供重试，
@@ -272,7 +330,7 @@ export default function ProvidersPage() {
       }
       if (failed.length === 0) {
         const done = `已创建：${created.map((c) => c.id).join('、')}`;
-        cancelEdit();
+        closeForm();
         await reload();
         toast.ok(done); // 成功提示走全局 toast，自动消失
       } else {
@@ -297,8 +355,11 @@ export default function ProvidersPage() {
       confirmText: '删除',
     }))) return;
     try {
-      await api.deleteProvider(id);
+      await api.deleteProvider(id); // 服务端 204，无响应体
       await reload();
+      // 删除是破坏性操作，成功后必须给出确认回执：以前删完只剩列表少一行，
+      // 用户无法分辨「删掉了」和「点了没反应」。
+      toast.ok(`已删除 ${id}，相关路由候选已同步移除`);
     } catch (e) {
       toast.err(e.message);
     }
@@ -412,8 +473,12 @@ export default function ProvidersPage() {
   const filteredProviders = providers.filter((p) => {
     const matchesText = !filterText || [p.id, p.name, p.base_url, p.type, p.api_key, p.api_key_fingerprint]
       .some((value) => String(value || '').toLowerCase().includes(filterText));
+    // 「已熔断」是运维最常找的一类：key 失效后整条渠道停摆，按启用/禁用
+    // 筛根本挑不出来（它两边都不属于）。三者允许重叠：熔断的渠道配置上仍是
+    // 「启用」，把它从「仅启用」里摘掉反而会让人以为配置被改了。
     const matchesStatus = providerStatus === 'all'
-      || (providerStatus === 'enabled' ? p.enabled : !p.enabled);
+      || (providerStatus === 'blocked' ? !!p.auth_blocked
+        : providerStatus === 'enabled' ? !!p.enabled : !p.enabled);
     return matchesText && matchesStatus;
   });
 
@@ -560,7 +625,7 @@ export default function ProvidersPage() {
           <input
             aria-label="搜索 provider"
             className="provider-search"
-            placeholder="搜索 ID / 名称 / 域名 / Key"
+            placeholder="搜索 ID / 名称 / 域名 / Key 指纹"
             value={providerFilter}
             onChange={(e) => setProviderFilter(e.target.value)}
           />
@@ -568,6 +633,7 @@ export default function ProvidersPage() {
             <option value="all">全部状态</option>
             <option value="enabled">仅启用</option>
             <option value="disabled">仅禁用</option>
+            <option value="blocked">仅已熔断</option>
           </select>
           <select value={view} onChange={(e) => changeView(e.target.value)} title="列表展示方式">
             <option value="site">按站点（卡片）</option>
@@ -711,7 +777,7 @@ export default function ProvidersPage() {
                       {p.auth_blocked && (
                         <span
                           className="badge err"
-                          title={`连续 ${p.auth_failures} 次鉴权失败，该渠道下所有模型已停止调度。换 key 后成功一次即自动恢复，也可在健康页复位。`}
+                          title={`连续 ${p.auth_failures} 次鉴权失败，该渠道下所有模型已停止调度。点本行 ⋯ 菜单里的「解除鉴权熔断」可立即恢复调度，不必等冷却到期；换 key 保存后也会自动解除。`}
                         >
                           鉴权熔断{formatRemaining(p.remaining_ms) ? ` · ${formatRemaining(p.remaining_ms)}` : ''}
                         </span>
@@ -848,7 +914,12 @@ export default function ProvidersPage() {
                   type="button"
                   className="btn secondary provider-type-switch"
                   title="后端模型是「一个条目 = 一个类型」，换协议请用「添加类型」新建条目，原条目保留"
-                  onClick={() => { const cur = editingId; cancelEdit(); startAddType(providers.find((p) => p.id === cur)); }}
+                  onClick={async () => {
+                    // 明确意图的跳转：先走脏检查，用户选择继续编辑就停在这里。
+                    const cur = editingId;
+                    if (!(await cancelEdit())) return;
+                    startAddType(providers.find((p) => p.id === cur));
+                  }}
                 >
                   换协议？用「添加类型」
                 </button>

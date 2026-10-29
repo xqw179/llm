@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 
 // 轻量全局 toast：模块级 pub/sub，任何地方 import { toast } 直接发，
 // App 顶层挂一个 <ToastHost/> 负责渲染。
-//   ok  类 5 秒自动消失（成功提示不该常驻误导下一次操作）；
+//   ok   类 5 秒自动消失（成功提示不该常驻误导下一次操作）；
+//   warn 类同样自动消失，但停留更久、配色是警告色：用于「保存成功但没完全
+//        按预期生效」这类必须被看见、又不该像报错一样常驻的情形；
 //   err 类常驻直到手动关闭（失败原因用户得有机会看全）。
 // 相同 (kind, message) 的 toast 同时只保留一条：轮询页每 5 秒重试失败
 // 时不能让右上角堆满一模一样的报错。action 预留给「可撤销」类操作
@@ -25,6 +27,7 @@ export function toast(message, kind = 'ok', { action = null, duration = 5000 } =
 }
 
 toast.ok = (message, opts) => toast(message, 'ok', opts);
+toast.warn = (message, opts) => toast(message, 'warn', { duration: 9000, ...opts });
 toast.err = (message, opts) => toast(message, 'err', opts);
 
 export default function ToastHost() {

@@ -324,6 +324,13 @@ export function loadConfig(configPath = CONFIG_PATH) {
   validateGateway(cfg.gateway);
   const providerIds = new Set();
   for (const p of cfg.providers) {
+    // 双下划线开头的是面板内部标记（模板注入的 __missing、拖拽临时用的
+    // __xxx）。它们曾被 PUT 全量合并写进磁盘，之后再随列表响应扩散。这里
+    // 静默剔除而不是报错：历史配置里已经躺着这些键，网关卡在启动上比起
+    // 一个视图标记严重得多。
+    if (p && typeof p === 'object' && !Array.isArray(p)) {
+      for (const key of Object.keys(p)) if (key.startsWith('__')) delete p[key];
+    }
     const invalid = validateProviderConfig(p);
     if (invalid) throw new Error(`provider ${p?.id || '<unknown>'}: ${invalid}`);
     if (providerIds.has(p.id)) throw new Error(`provider id 重复: ${p.id}`);

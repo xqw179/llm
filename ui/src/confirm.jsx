@@ -5,7 +5,13 @@ let enqueue = null;
 
 export function confirmAction(opts = {}) {
   return new Promise((resolve) => {
-    if (!enqueue) { resolve(false); return; }
+    if (!enqueue) {
+      // 宿主没挂载时，以前是静默 resolve(false)：调用方以为用户点了「取消」，
+      // 实际是被吞掉，删除按钮看上去"没反应"。至少留下可排查的痕迹。
+      console.error('confirmAction: ConfirmDialogHost 未挂载，确认请求被丢弃', opts?.title || '');
+      resolve(false);
+      return;
+    }
     enqueue(opts, resolve);
   });
 }

@@ -1,6 +1,12 @@
 // 站点分组与 id 派生是前端改造的核心纯逻辑，ProvidersPage / RoutesPage 两页共用。
 // 后端模型仍是「一个 provider 条目 = 一个 type」；站点和凭据分组只在前端派生。
 
+// 排序显式指定中文（含数字感知）：`localeCompare` 不传参数时用运行环境的默认
+// 语言，在 en-US 的机器/CI 上中文会退化成按码位排（乙 在 甲 前面），同一个
+// 页面换个环境顺序就变。网关的用户命名基本都是中文，固定中文排序才可预期。
+const NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'variant' });
+const compareNames = (a, b) => NAME_COLLATOR.compare(String(a ?? ''), String(b ?? ''));
+
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
 
 // id 派生后缀：openai-chat 用裸 id（多数站的主力协议，保持 merge 这类命名习惯），
@@ -74,7 +80,8 @@ function sortMembers(members) {
     const index = PROVIDER_TYPES.indexOf(t);
     return index === -1 ? PROVIDER_TYPES.length : index;
   };
-  return [...members].sort((a, b) => order(a.type) - order(b.type) || a.id.localeCompare(b.id));
+  // id 用同一套比较器：数字感知让 p2 排在 p10 前面，而不是按码位 p10 < p2。
+  return [...members].sort((a, b) => order(a.type) - order(b.type) || compareNames(a.id, b.id));
 }
 
 function groupCredentials(members) {
@@ -170,7 +177,8 @@ export function summarizeHealth(members, healthById) {
   let title = '暂无调用记录';
   if (blocked) {
     tone = 'err';
-    title = '鉴权失效已熔断：换 key 或在明细里解除';
+    // 指路要指到真存在的控件：解除入口在站点卡片 / 表格行的 ⋯ 菜单里。
+    title = '鉴权失效已熔断：换 key，或在 ⋯ 菜单里解除鉴权熔断';
   } else if (cooling) {
     tone = 'warn';
     title = '正在冷却：连续失败达到阈值';
@@ -211,7 +219,7 @@ export function buildSiteSections(groups) {
       byName.get(name).push(g);
     }
     sections = [...byName.entries()]
-      .sort((a, b) => (a[0] === '未分组' ? 1 : 0) - (b[0] === '未分组' ? 1 : 0) || a[0].localeCompare(b[0]))
+      .sort((a, b) => (a[0] === '未分组' ? 1 : 0) - (b[0] === '未分组' ? 1 : 0) || compareNames(a[0], b[0]))
       .map(([name, list]) => ({
         key: `group:${name}`, label: name, note: `${list.length} 个站点`, groups: list, defaultOpen: true,
       }));
@@ -228,7 +236,7 @@ export function buildSiteSections(groups) {
     groups: [...s.groups].sort((a, b) => {
       const ea = a.members.some((m) => m.enabled) ? 0 : 1;
       const eb = b.members.some((m) => m.enabled) ? 0 : 1;
-      return ea - eb || a.name.localeCompare(b.name);
+      return ea - eb || compareNames(a.name, b.name);
     }),
   }));
 }
