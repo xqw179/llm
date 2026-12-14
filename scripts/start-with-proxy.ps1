@@ -1,9 +1,9 @@
 ﻿# 启动网关并配置全代理或分流网络模式。全代理模式让 Node provider 走 v2ray；
-# -DirectUpstreams 让 Node provider 直连，仅给 Merge Python sidecar 注入代理。
+# -DirectUpstreams 让 Node provider 直连，仅给 Python 出口 sidecar 注入代理。
 # CLIProxyAPI 自己的代理在 .zcode/cliproxy/config.yaml 里，不在此处。
 #
 # 网络模式与 sidecar 代理的取值优先级：CLI 参数 > 环境变量 >
-# config/providers.json 的 gateway.network_mode / gateway.mgw_proxy（UI 可改）> 默认值。
+# config/providers.json 的 gateway.network_mode / gateway.egress_proxy（UI 可改）> 默认值。
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-with-proxy.ps1
@@ -26,7 +26,7 @@ $originalProxyEnv = @{
     HTTPS_PROXY = $env:HTTPS_PROXY
     NO_PROXY = $env:NO_PROXY
     NODE_USE_ENV_PROXY = $env:NODE_USE_ENV_PROXY
-    LOCAL_LLM_GATEWAY_MGW_PROXY = $env:LOCAL_LLM_GATEWAY_MGW_PROXY
+    LOCAL_LLM_GATEWAY_EGRESS_PROXY = $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY
     LOCAL_LLM_GATEWAY_NETWORK_MODE = $env:LOCAL_LLM_GATEWAY_NETWORK_MODE
 }
 function Assert-ProxyNodeVersion {
@@ -82,7 +82,7 @@ function Get-ConfigNetworkDefaults {
         $cfg = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
         return @{
             Mode   = [string]$cfg.gateway.network_mode
-            Proxy  = [string]$cfg.gateway.mgw_proxy
+            Proxy  = [string]$cfg.gateway.egress_proxy
             Bypass = Get-BypassHosts -Cfg $cfg
         }
     } catch {
@@ -137,8 +137,8 @@ try {
     }
     $effectiveProxy = if ($PSBoundParameters.ContainsKey('Proxy')) {
         $Proxy
-    } elseif ($env:LOCAL_LLM_GATEWAY_MGW_PROXY) {
-        [string]$env:LOCAL_LLM_GATEWAY_MGW_PROXY
+    } elseif ($env:LOCAL_LLM_GATEWAY_EGRESS_PROXY) {
+        [string]$env:LOCAL_LLM_GATEWAY_EGRESS_PROXY
     } elseif ($configNet.Proxy) {
         $configNet.Proxy
     } else {
@@ -147,7 +147,7 @@ try {
 
     Assert-ProxyEndpoint $effectiveProxy -AllowUnavailable:$AllowUnavailableProxy
     # sidecar 的远程请求独立受控，避免依赖父进程代理是否开启。
-    $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $effectiveProxy
+    $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY = $effectiveProxy
     if ($mode -eq 'split') {
         foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
             Remove-Item "Env:$name" -ErrorAction SilentlyContinue
@@ -155,12 +155,12 @@ try {
         Remove-Item Env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue
         $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY -Extra $configNet.Bypass
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'
-        Write-Host "[start-with-proxy] 分流模式: Node providers 直连; merge sidecar 代理=$effectiveProxy; CPA 使用自身配置"
+        Write-Host "[start-with-proxy] 分流模式: Node providers 直连; Python 出口代理=$effectiveProxy; CPA 使用自身配置"
     } else {
         Assert-ProxyNodeVersion
         $env:HTTP_PROXY = $effectiveProxy
         $env:HTTPS_PROXY = $effectiveProxy
-        $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $null
+        $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY = $null
         $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY -Extra $configNet.Bypass
         $env:NODE_USE_ENV_PROXY = '1'
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'proxy-all'
@@ -175,7 +175,7 @@ try {
     }
 }
 finally {
-    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_MGW_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_EGRESS_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
         $value = $originalProxyEnv[$name]
         if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
         else { Set-Item "Env:$name" $value }

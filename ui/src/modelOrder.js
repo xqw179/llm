@@ -34,7 +34,12 @@ export function bucketOf(chain, mounted) {
 export function rankModels(models, routes, providers, healthInfo) {
   const rows = models.map((model) => {
     const list = routes[model] || [];
-    const chain = summarizeRouteChain(list, providers, (providerId) => healthInfo(model, providerId));
+    const chain = summarizeRouteChain(
+      list,
+      providers,
+      (providerId, upstreamModel) => healthInfo(model, providerId, upstreamModel),
+      model,
+    );
     return { model, chain, bucket: bucketOf(chain, list.length > 0) };
   });
   // 稳定：同档内保持字母序，用户对「健康那批」的位置记忆不会被打乱

@@ -5,7 +5,9 @@ import {
   PROVIDER_TYPES,
   DEFAULT_LOCAL_API_KEY,
   DEFAULT_ADMIN_API_KEY,
+  REASONING_EFFORTS,
   loadConfig,
+  normalizeReasoningEffort,
   validateProviderConfig,
   validHttpUrl,
 } from '../config/loader.js';
@@ -13,8 +15,9 @@ import {
   chatRequestToCanonical, responsesRequestToCanonical, messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { routeUpstream, upstreamKey } from '../core/router.js';
 import { summarizeBudget } from '../core/budget.js';
-import { fetchProviderModels, callProvider } from '../upstreams/request.js';
+import { fetchProviderModels } from '../upstreams/request.js';
 import { fetchProviderBalance } from '../upstreams/balance.js';
 import {
   describeSecret,
@@ -36,11 +39,58 @@ const API_KEY_FINGERPRINT_SECRET = crypto.randomBytes(32);
 // 派生值，前端注入的 __missing 属于视图标记，都不该被一次保存带进磁盘。
 const PROVIDER_PATCH_FIELDS = [
   'name', 'type', 'base_url', 'api_key', 'enabled', 'group', 'network',
-  'timeout_ms', 'max_concurrency', 'headers', 'paths', 'cost_usd',
+  'egress', 'timeout_ms', 'max_concurrency', 'headers', 'paths', 'cost_usd',
+  'redact_secrets',
 ];
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// routes 里的模型名可能叫 __proto__ / constructor 之类：用 Object.hasOwn 判断
+// 存在性，不能用 `app.cfg.routes[model]` 的真假推断（原型链上的属性会骗人）。
+// 默认思考强度只对「确实有这个路由」的模型开放——没有路由的模型写进去，
+// 配置里会出现一条永远不生效的记录，面板也无从展示。
+function hasRoute(cfg, model) {
+  return typeof model === 'string' && model !== '' && Object.hasOwn(cfg.routes || {}, model);
+}
+
+// model_defaults 的内存存储。用普通对象（而不是 Map）以便直接 JSON 落盘；
+// __proto__ 这类模型名靠 defineProperty 建成自有属性。
+function modelDefaultsStore(cfg) {
+  if (!isPlainObject(cfg.model_defaults)) cfg.model_defaults = {};
+  return cfg.model_defaults;
+}
+
+// 写一条默认值。模型名可以是 __proto__ / constructor：普通赋值会改原型而不是
+// 新增属性（这条配置随后就"不见了"），必须用 defineProperty 建自有属性。
+function setModelDefault(cfg, model, effort) {
+  const store = modelDefaultsStore(cfg);
+  if (effort) {
+    Object.defineProperty(store, model, {
+      value: { reasoning_effort: effort }, configurable: true, enumerable: true, writable: true,
+    });
+  } else {
+    delete store[model];
+  }
+}
+
+// 清掉所有「没有值」的条目：默认值被清除后不能留一个空对象在磁盘上，
+// 否则导出/诊断里会出现一堆没有意义的 "model": {}。
+function pruneModelDefaults(cfg) {
+  const store = modelDefaultsStore(cfg);
+  for (const model of Object.keys(store)) {
+    const effort = normalizeReasoningEffort(store[model]?.reasoning_effort);
+    if (effort) setModelDefault(cfg, model, effort);
+    else delete store[model];
+  }
+  return cfg;
+}
+
+// 接口响应形状：固定带 reasoning_effort 字段（无默认时是 null），面板不用
+// 区分「字段缺失」和「值为空」两种状态。
+function defaultsPayload(model, cfg) {
+  return { model, reasoning_effort: normalizeReasoningEffort(cfg.model_defaults?.[model]?.reasoning_effort) };
 }
 
 export function createAdminRouter(app) {
@@ -60,6 +110,7 @@ export function createAdminRouter(app) {
     const previousGateway = structuredClone(app.cfg.gateway);
     const previousProviders = structuredClone(app.cfg.providers);
     const previousRoutes = structuredClone(app.cfg.routes);
+    const previousDefaults = structuredClone(app.cfg.model_defaults || {});
     try {
       const result = mutate();
       app.saveConfig();
@@ -68,6 +119,7 @@ export function createAdminRouter(app) {
       app.cfg.gateway = previousGateway;
       app.cfg.providers = previousProviders;
       app.cfg.routes = previousRoutes;
+      app.cfg.model_defaults = previousDefaults;
       throw err;
     }
   }
@@ -105,6 +157,10 @@ export function createAdminRouter(app) {
     };
     if (p.max_concurrency != null) provider.max_concurrency = p.max_concurrency;
     if (p.network && p.network !== 'inherit') provider.network = p.network;
+    // egress 默认 node（fetch 直发），只有显式选 python 才落字段。
+    if (p.egress === 'python') provider.egress = 'python';
+    // 秘钥脱敏三态：只落显式 true/false（覆盖网关默认），不选就不落字段。
+    if (typeof p.redact_secrets === 'boolean') provider.redact_secrets = p.redact_secrets;
     if (p.group) provider.group = String(p.group).trim();
     persistConfigMutation(() => app.cfg.providers.push(provider));
     res.status(201).json(maskProvider(provider));
@@ -166,10 +222,23 @@ export function createAdminRouter(app) {
       delete patch.group;
       patch.$clearGroup = true;
     }
+    // egress 同 group：选回 node 等于清空字段，不让 "node" 这种默认值占位。
+    if (Object.hasOwn(patch, 'egress') && (patch.egress === 'node' || patch.egress === '' || patch.egress == null)) {
+      delete patch.egress;
+      patch.$clearEgress = true;
+    }
+    // redact_secrets 三态：null/'' 表示「恢复继承网关默认」，不把 null 留在
+    // 配置文件里（三态里 undefined 才是继承，落盘 null 会被校验拒绝）。
+    if (Object.hasOwn(patch, 'redact_secrets') && patch.redact_secrets == null) {
+      delete patch.redact_secrets;
+      patch.$clearRedact = true;
+    }
     persistConfigMutation(() => {
       const next = { ...existing, ...patch, id: existing.id };
       if (patch.$clearCost) { delete next.cost_usd; delete next.$clearCost; }
       if (patch.$clearGroup) { delete next.group; delete next.$clearGroup; }
+      if (patch.$clearEgress) { delete next.egress; delete next.$clearEgress; }
+      if (patch.$clearRedact) { delete next.redact_secrets; delete next.$clearRedact; }
       if (patch.max_concurrency == null && Object.hasOwn(patch, 'max_concurrency')) delete next.max_concurrency;
       // 兜底：$ 前缀只在本函数内当天内的控制标记用，任何残留都是缺陷。
       for (const key of Object.keys(next)) if (key.startsWith('$')) delete next[key];
@@ -251,71 +320,6 @@ export function createAdminRouter(app) {
       });
     }
     res.json({ provider_id: provider.id, url: out.url, count: out.models.length, models: out.models });
-  }));
-
-  // 免费模型实时探测：拉取上游全量模型列表后，逐个发一条最小对话请求，
-  // 谁能匿名/用当前凭证调通谁就是当前开放的免费模型。中转站（如 OpenCode
-  // Zen）的免费名单随时变动，靠静态名单维护必然过期，这里给面板一个
-  // “现在这一刻”的真实答案。探测请求 max_tokens 压到个位数，成本可忽略。
-  router.post('/providers/:id/probe-free', guard(async (req, res) => {
-    const provider = app.cfg.providers.find((x) => x.id === req.params.id);
-    if (!provider) return res.status(404).json({ error: { type: 'not_found', message: `未知 provider: ${req.params.id}` } });
-    if (provider.type !== 'openai-chat') {
-      return res.status(400).json({ error: { type: 'unsupported_type', message: '目前仅支持 openai-chat 类型的 provider' } });
-    }
-
-    const list = await fetchProviderModels(provider);
-    if (!list.ok) {
-      return res.status(502).json({
-        error: { type: list.errorInfo?.kind || 'upstream_error', message: list.message || '拉取模型列表失败', status: list.status },
-      });
-    }
-
-    const result = { free: [], requires_key: [], unavailable: [], errors: {} };
-    // 温和并发：对上游限流友好；单条探测超时压短，整体几十秒内出结果
-    const CONCURRENCY = 6;
-    const models = [...list.models];
-    async function probeOne(model) {
-      const probeProvider = { ...provider, timeout_ms: Math.min(provider.timeout_ms || 15000, 20000) };
-      let outcome;
-      try {
-        const r = await callProvider(probeProvider, {
-          // 16 是常见的上游下限（Atria 明确要求 max_output_tokens >= 16），
-          // 比 8 多几个 token，成本仍然可以忽略，但不会把整站模型误判成不可用。
-          model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 16,
-        });
-        if (r.ok) {
-          // 探活只需要状态码；立即取消 body，避免异常上游借成功响应灌入无界数据。
-          r.abort?.();
-          outcome = 'free';
-        } else if (r.status === 401 || r.status === 403) {
-          outcome = r.status === 401 ? 'requires_key' : 'blocked';
-        } else if (r.status === 429) {
-          outcome = 'rate_limited'; // 匿名额度存在但这一刻被限流，单独归桶不误导为收费
-        } else {
-          outcome = 'unavailable';
-        }
-      } catch {
-        outcome = 'error';
-      }
-      if (outcome === 'free') result.free.push(model);
-      else if (outcome === 'requires_key' || outcome === 'blocked') result.requires_key.push(model);
-      else if (outcome === 'unavailable') result.unavailable.push(model);
-      else if (outcome === 'rate_limited') result.free.push(model); // 有限流说明免鉴权可达，计入 free 但由 errors 备注实情
-      else result.errors[model] = 'network_error';
-    }
-    while (models.length > 0) {
-      await Promise.all(models.splice(0, CONCURRENCY).map(probeOne));
-    }
-
-    res.json({
-      provider_id: provider.id,
-      scanned: list.models.length,
-      free: result.free.sort(),
-      requires_key: result.requires_key.sort(),
-      unavailable: result.unavailable.sort(),
-      errors: result.errors,
-    });
   }));
 
   // 完整 API key 只在用户明确点击“复制 key”时按需返回，不能随列表接口下发；
@@ -415,9 +419,14 @@ export function createAdminRouter(app) {
         if (after.length === before.length) continue; // 没引用被删的 provider，不动
         // 变成空数组就整条删掉，而不是留一个 []。空数组会让这个模型继续出现
         // 在 /v1/models 里，客户端拉到之后每次调用都必然 404（没候选）。
-        if (after.length === 0) delete app.cfg.routes[model];
-        else app.cfg.routes[model] = after;
+        if (after.length === 0) {
+          delete app.cfg.routes[model];
+          // 路由整条消失时，对应默认思考强度一并清理：留一条指向已不存在
+          // 模型的分组配置，只会在下次新建同名模型时静默复活。
+          delete modelDefaultsStore(app.cfg)[model];
+        } else app.cfg.routes[model] = after;
       }
+      pruneModelDefaults(app.cfg);
     });
     // 渠道没了，它的健康/冷却与模型目录记录也没有意义：留着会让健康页出现
     // 「查不到 provider 的幽灵条目」，模型目录里也还能看到它的模型。
@@ -467,6 +476,17 @@ export function createAdminRouter(app) {
       if (r.cooldown_disabled != null && typeof r.cooldown_disabled !== 'boolean') {
         return res.status(400).json({ error: { type: 'invalid_body', message: 'cooldown_disabled 必须是布尔值' } });
       }
+      if (r.default_max_tokens != null && (!Number.isInteger(r.default_max_tokens) || r.default_max_tokens <= 0)) {
+        return res.status(400).json({ error: { type: 'invalid_body', message: 'default_max_tokens 必须是正整数' } });
+      }
+    }
+    const routeKeys = new Set();
+    for (const r of list) {
+      const key = JSON.stringify([r.provider_id, (r.upstream_model || '').trim() || model]);
+      if (routeKeys.has(key)) {
+        return res.status(400).json({ error: { type: 'duplicate_route', message: '相同 provider + upstream_model 的路由不能重复' } });
+      }
+      routeKeys.add(key);
     }
     const normalized = list.map((r, i) => {
       const entry = {
@@ -474,9 +494,10 @@ export function createAdminRouter(app) {
         priority: r.priority ?? i + 1,
         enabled: r.enabled !== false,
       };
-      // 缺省/空串即"上游用网关同一个模型 ID"，不写字段，旧配置零迁移
+      if (r.default_max_tokens != null) entry.default_max_tokens = r.default_max_tokens;
+      // 缺省/空串/与网关 ID 相同均表示「上游用网关同一个模型 ID」，不写字段，旧配置零迁移
       const upstream = r.upstream_model?.trim();
-      if (upstream) entry.upstream_model = upstream;
+      if (upstream && upstream !== model) entry.upstream_model = upstream;
       if (r.max_concurrency != null) entry.max_concurrency = r.max_concurrency;
       // 同优先级路由之间的权重抽样（priority 策略）。缺省 1；0/负数视为 1，
       // 避免配错权重把候选永久排除。
@@ -501,21 +522,88 @@ export function createAdminRouter(app) {
     // 豁免标记同步到 health：已存在失败计数的条目要立刻反映「现在豁免了」，
     // 否则旧冷却状态还会让 isAvailable 返回 false，与配置矛盾
     for (const entry of normalized) {
-      app.health.markCooldownDisabled(entry.provider_id, model, entry.cooldown_disabled === true);
+      app.health.markCooldownDisabled(entry.provider_id, model, entry.cooldown_disabled === true, upstreamKey(model, entry));
     }
     res.json(app.cfg.routes[model]);
   });
 
   router.delete('/routes/:model', (req, res) => {
-    persistConfigMutation(() => delete app.cfg.routes[req.params.model]);
+    persistConfigMutation(() => {
+      delete app.cfg.routes[req.params.model];
+      // 路由没了，它的默认思考强度也不该留着：否则下次新建同名模型会
+      // 继承一个用户早已忘记的旧默认值，行为像「凭空开始思考」。
+      delete modelDefaultsStore(app.cfg)[req.params.model];
+      pruneModelDefaults(app.cfg);
+    });
     res.status(204).end();
+  });
+
+  // ---- 路由级默认思考强度（虚拟模型分组 -> OpenAI reasoning effort） ----
+  //
+  // 单独一个接口而不是塞进 PUT /routes/:model：后者是候选数组的整体替换，
+  // 它的请求体形状（数组）和语义（provider 优先级列表）都不该被一个标量
+  // 配置污染。前端按 model 读一档、写一档，清空即「不设默认」。
+  //
+  // 语义边界（与 normalize.js 的编码器一致）：
+  //   * 只对 openai-chat / openai-responses 上游生效；Anthropic 上游永不注入。
+  //   * 请求显式给了 reasoning_effort（或 Responses 的 reasoning.effort）时以请求为准。
+  //   * 可接受 none / minimal / low / medium / high；null / '' / 'default' 表示清除。
+  router.get('/routes/:model/defaults', (req, res) => {
+    const model = req.params.model;
+    if (!hasRoute(app.cfg, model)) {
+      return res.status(404).json({ error: { type: 'not_found', message: `模型 "${model}" 没有路由` } });
+    }
+    res.json(defaultsPayload(model, app.cfg));
+  });
+
+  router.put('/routes/:model/defaults', (req, res) => {
+    const model = req.params.model;
+    if (typeof model !== 'string' || !model.trim()) {
+      return res.status(400).json({ error: { type: 'invalid_model', message: '模型名不能为空' } });
+    }
+    if (!hasRoute(app.cfg, model)) {
+      return res.status(404).json({ error: { type: 'not_found', message: `模型 "${model}" 没有路由` } });
+    }
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: '需要 {reasoning_effort} 对象' } });
+    }
+    if (!Object.hasOwn(req.body, 'reasoning_effort')) {
+      return res.status(400).json({ error: { type: 'invalid_body', message: '需要 reasoning_effort 字段（传 null 表示清除默认值）' } });
+    }
+    const raw = req.body.reasoning_effort;
+    // 三态解析：null / '' / 'default' / 'auto' 是「清除」；其余必须是已知档位。
+    // 非法值必须拒绝而不是静默存 null——面板打错字后请求照发，用户会以为
+    // 设置生效了，实际什么都没发生。
+    let reasoningEffort = null;
+    const clearing = raw == null || (typeof raw === 'string'
+      && ['', 'default', 'auto'].includes(raw.trim().toLowerCase()));
+    if (!clearing) {
+      reasoningEffort = normalizeReasoningEffort(raw);
+      if (!reasoningEffort) {
+        return res.status(400).json({
+          error: {
+            type: 'invalid_reasoning_effort',
+            message: `reasoning_effort 必须是 ${REASONING_EFFORTS.join(' / ')} 之一，或 null（清除默认值），当前: ${raw}`,
+          },
+        });
+      }
+    }
+    persistConfigMutation(() => {
+      setModelDefault(app.cfg, model, reasoningEffort);
+      pruneModelDefaults(app.cfg);
+    });
+    res.json(defaultsPayload(model, app.cfg));
   });
 
   // ---- Agent2API（本地 WorkBuddy 等登录态网关的状态镜像）----
   // 账号增删、模型启停、凭证导入都留在 Agent2API 自己的面板里；这里只做状态
   // 聚合与诊断读取（见 core/agent2api.js 的模块头）。
+  // 聚合与诊断读取（见 core/agent2api.js 的模块头）。
+  // ?refresh=1 跳过 60 秒的协议探测缓存，刚升级完上游/加完 provider 时立刻重探。
+  // 聚合：账号/模型/积分 + 上游协议端点 + 网关接线（哪些 provider 接进来了）。
   router.get('/agent2api', guard(async (req, res) => {
-    res.json(await collectSnapshot(app.cfg));
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.json(await collectSnapshot(app.cfg, { refreshProbes: refresh }));
   }));
 
   // 诊断：事件日志 + 失败请求 + 签到台账。用户很少打开 Agent2API 自己的面板，
@@ -569,7 +657,7 @@ export function createAdminRouter(app) {
   });
 
   router.post('/health/reset', (req, res) => {
-    app.health.reset(req.body?.provider_id, req.body?.model);
+    app.health.reset(req.body?.provider_id, req.body?.model, req.body?.upstream_model || null);
     res.json(app.health.snapshot());
   });
 
@@ -638,7 +726,7 @@ export function createAdminRouter(app) {
 
   // ---- 一键测试：从面板对某模型按三种客户端协议各发一次非流式探测 ----
   router.post('/test', guard(async (req, res) => {
-    const { model, provider_id, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
+    const { model, provider_id, upstream_model, kind = 'chat', prompt = 'Reply with exactly OK', max_tokens = 32 } = req.body || {};
     if (typeof model !== 'string' || !model.trim()) {
       return res.status(400).json({ error: { type: 'invalid_body', message: 'model 必须是非空字符串' } });
     }
@@ -651,9 +739,12 @@ export function createAdminRouter(app) {
     if (!Number.isFinite(max_tokens) || max_tokens <= 0) {
       return res.status(400).json({ error: { type: 'invalid_body', message: 'max_tokens 必须是正数' } });
     }
+    // upstream_model：同一站点在该模型下挂了多个上游模型时，指定测其中一条
+    const wantUpstream = typeof upstream_model === 'string' && upstream_model ? upstream_model : null;
     if (provider_id) {
       const route = Object.hasOwn(app.cfg.routes, model) ? app.cfg.routes[model] : null;
-      if (!Array.isArray(route) || !route.some((entry) => entry?.provider_id === provider_id)) {
+      if (!Array.isArray(route) || !route.some((entry) => entry?.provider_id === provider_id
+        && (wantUpstream == null || routeUpstream(model, entry) === wantUpstream))) {
         return res.status(400).json({ error: { type: 'invalid_provider', message: `provider "${provider_id}" 不属于模型 "${model}" 的路由` } });
       }
       if (!app.cfg.providers.some((provider) => provider.id === provider_id)) {
@@ -669,7 +760,7 @@ export function createAdminRouter(app) {
     } else {
       canonical = chatRequestToCanonical({ model, messages: [{ role: 'user', content: prompt }], max_tokens, stream: false });
     }
-    await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res, providerId: provider_id });
+    await handleCanonicalRequest({ app, clientKind: kind, canonical, req, res, providerId: provider_id, pinUpstream: wantUpstream });
   }));
 
   router.get('/config/gateway', (req, res) => {
@@ -681,7 +772,9 @@ export function createAdminRouter(app) {
       'routing_exploration_interval', 'health_ewma_alpha', 'catalog_auto_scan_enabled',
       'catalog_scan_interval_minutes',
       'persistent_logs', 'max_log_file_bytes', 'log_retention',
-      'network_mode', 'mgw_proxy', 'fingerprint_enabled', 'assistant_enabled',
+      'network_mode', 'egress_proxy', 'fingerprint_enabled', 'assistant_enabled',
+      // 出站秘钥脱敏总闸：provider 未单独表态时以它为准
+      'redact_secrets',
       // 嵌套对象，设置页按 budget.daily_usd 这类点号路径读取
       'budget',
     ].map((field) => [field, app.cfg.gateway[field]]));
@@ -695,7 +788,7 @@ export function createAdminRouter(app) {
     res.json({
       ...rest,
       network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
-      mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
+      egress_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_EGRESS_PROXY,
       local_api_key: localKeyValue,
       local_api_key_is_default: !local_api_key || local_api_key === DEFAULT_LOCAL_API_KEY,
       local_api_key_is_env: isEnvReference(local_api_key),
@@ -777,9 +870,9 @@ export function createAdminRouter(app) {
   router.get('/network/settings', (req, res) => {
     res.json({
       network_mode: app.cfg.gateway.network_mode || 'proxy-all',
-      mgw_proxy: app.cfg.gateway.mgw_proxy || '',
+      egress_proxy: app.cfg.gateway.egress_proxy || '',
       network_mode_env: process.env.LOCAL_LLM_GATEWAY_NETWORK_MODE || null,
-      mgw_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_MGW_PROXY,
+      egress_proxy_env_set: !!process.env.LOCAL_LLM_GATEWAY_EGRESS_PROXY,
       // 当前磁盘配置推导出的直连主机：手工白名单 + provider.network=direct，
       // 减去 provider.network=proxy。它描述"下次重启后"的 NO_PROXY，而不是
       // 本进程正在用的环境变量——两者可能不同，所以单独给个字段说明。
@@ -791,21 +884,21 @@ export function createAdminRouter(app) {
 
   router.put('/network/settings', (req, res) => {
     const networkMode = req.body?.network_mode;
-    const mgwProxy = req.body?.mgw_proxy;
+    const egressProxy = req.body?.egress_proxy;
     if (!['proxy-all', 'split'].includes(networkMode)) {
       return res.status(400).json({ error: { type: 'invalid_network_settings', message: 'network_mode 必须是 proxy-all 或 split' } });
     }
-    if (typeof mgwProxy !== 'string' || (mgwProxy && !validHttpUrl(mgwProxy))) {
-      return res.status(400).json({ error: { type: 'invalid_network_settings', message: 'mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串' } });
+    if (typeof egressProxy !== 'string' || (egressProxy && !validHttpUrl(egressProxy))) {
+      return res.status(400).json({ error: { type: 'invalid_network_settings', message: 'egress_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串' } });
     }
     persistConfigMutation(() => {
       app.cfg.gateway.network_mode = networkMode;
-      app.cfg.gateway.mgw_proxy = mgwProxy.trim();
+      app.cfg.gateway.egress_proxy = egressProxy.trim();
     });
     res.json({
       network_mode: app.cfg.gateway.network_mode,
-      mgw_proxy: app.cfg.gateway.mgw_proxy,
-      note: '已写入配置。sidecar 在下次拉起时读取；Node 主进程代理是启动期配置，需重启网关完整生效',
+      egress_proxy: app.cfg.gateway.egress_proxy,
+      note: '已写入配置。Python 出口在下次拉起时读取；Node 主进程代理是启动期配置，需重启网关完整生效',
     });
   });
 
@@ -891,17 +984,29 @@ export function createAdminRouter(app) {
         } else {
           app.cfg.providers = [...app.cfg.providers, ...result.providers.map((p) => ({ ...p }))];
         }
-        // 路由按模型合并：导入的条目追加到现有路由末尾，优先级接着现有长度编号
+        // 路由按模型合并：导入的条目追加到现有路由末尾，按 provider + upstream 去重。
         for (const [model, entries] of Object.entries(result.routes)) {
           const current = app.cfg.routes[model] || [];
-          const existingPids = new Set(current.map((r) => r.provider_id));
+          const existingKeys = new Set(current.map((entry) => JSON.stringify([
+            entry.provider_id, routeUpstream(model, entry),
+          ])));
           const merged = [...current];
+          let nextPriority = current.reduce((max, entry) => Math.max(max, Number(entry.priority) || 0), 0) + 1;
           for (const entry of entries) {
-            if (existingPids.has(entry.provider_id)) continue;
-            merged.push({ ...entry, priority: merged.length + 1 });
+            const key = JSON.stringify([entry.provider_id, routeUpstream(model, entry)]);
+            if (existingKeys.has(key)) continue;
+            existingKeys.add(key);
+            merged.push({ ...entry, priority: nextPriority++ });
           }
           if (merged.length > 0) app.cfg.routes[model] = merged;
         }
+        // 导入默认思考强度只覆盖本次实际导入的模型；未导入的默认值不受影响。
+        for (const [model, defaults] of Object.entries(result.model_defaults || {})) {
+          Object.defineProperty(modelDefaultsStore(app.cfg), model, {
+            value: { ...defaults }, configurable: true, enumerable: true, writable: true,
+          });
+        }
+        pruneModelDefaults(app.cfg);
       });
       app.logs.add({
         type: 'config_imported',
@@ -960,10 +1065,14 @@ function maskProvider(p) {
     timeout_ms: p.timeout_ms,
     max_concurrency: p.max_concurrency,
     network: p.network || 'inherit',
+    egress: p.egress || 'node',
     group: p.group || null,
     headers: maskProviderHeaders(p.headers),
     paths: { ...(p.paths || {}) },
     cost_usd: p.cost_usd ?? null,
+    // 三态要原样透出：前端需要区分「继承网关默认」和「显式关闭」，
+    // 否则面板上一个未表态的 provider 会被显示成"关"，改一下就落盘成 false。
+    redact_secrets: typeof p.redact_secrets === 'boolean' ? p.redact_secrets : null,
   };
 }
 
@@ -991,6 +1100,8 @@ const GATEWAY_EDITABLE = {
   budget: 'budget',
   fingerprint_enabled: 'boolean',
   assistant_enabled: 'boolean',
+  // 出站秘钥脱敏总闸：provider 未显式表态时继承这个值。
+  redact_secrets: 'boolean',
 };
 
 function validateGatewayPatch(patch) {
@@ -1110,12 +1221,15 @@ function buildDiagnostics(app) {
     },
     network: {
       mode: cfg.gateway.network_mode || 'proxy-all',
-      mgw_proxy: cfg.gateway.mgw_proxy || '',
+      egress_proxy: cfg.gateway.egress_proxy || '',
       proxy_bypass: [...(cfg.gateway.proxy_bypass || [])],
       derived_bypass: bypassHosts(cfg),
     },
     // 与首页横幅同源：诊断包必须能回答"面板上那条告警是怎么来的"
     health_alerts: healthAlerts(snapshot, routes),
+    // 默认思考强度：诊断包要能解释「为什么这个模型的请求带上了
+    // reasoning_effort」——它是网关自己加的，不在这份包里就查不出来源。
+    model_defaults: { ...(cfg.model_defaults || {}) },
     redundancy: routeRedundancy(cfg),
     health: snapshot,
     catalog: {
@@ -1168,6 +1282,9 @@ function redactedConfig(cfg) {
         'provider_id', 'upstream_model', 'priority', 'enabled', 'max_concurrency',
       ].filter((field) => entry[field] !== undefined).map((field) => [field, entry[field]]))),
     ])),
+    // 默认思考强度不含任何凭据，照原样保留：它是复现「同一个模型在这台机器
+    // 上思考强度不同」的唯一线索，脱掉就查不出差异来源。
+    model_defaults: { ...(cfg.model_defaults || {}) },
   };
 }
 

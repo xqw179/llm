@@ -41,7 +41,9 @@ const GATEWAY_DEFAULTS = {
   // 不影响 OpenAI/Responses 路径。可在路由级用 default_max_tokens 覆盖。
   default_max_tokens: 8192,
   network_mode: 'proxy-all',
-  mgw_proxy: '',
+  // Python 出口（vendor/python_egress.py）专用代理。为空时跟随 HTTP(S)_PROXY；
+  // 只在 provider 标了 egress: "python" 且网关拉起 sidecar 时才被读取。
+  egress_proxy: '',
   // 直连白名单：全代理模式下这些主机绕过 HTTP(S)_PROXY。内容按主机名比较，
   // 与 provider.network === 'direct' 推导出的主机合并后写入 NO_PROXY。
   // 这里只负责保存和展示，实际生效点在 scripts/start-with-proxy.ps1。
@@ -58,9 +60,64 @@ const GATEWAY_DEFAULTS = {
   // 限额 0 = 不限（默认全 0，装好之后什么都不拦）；enforce=false 只告警不拦截——
   // 成本是估算值（没配 cost_usd 的通道记 0），拿估算值硬拦必须由用户显式开启。
   budget: { daily_usd: 0, monthly_usd: 0, enforce: false },
+  // 出站秘钥脱敏的总闸。默认关（保持既有行为），provider 级
+  // redact_secrets 可以单独覆盖。开启后请求体里的 API key / 私钥块 /
+  // 连接串密码会在发往上游前替换成 [REDACTED:类型]，命中只记类型和次数。
+  redact_secrets: false,
 };
 
 export const PROVIDER_TYPES = ['openai-chat', 'openai-responses', 'anthropic-messages'];
+
+// 虚拟模型分组的默认思考强度。只作用于 OpenAI Chat / Responses 上游：
+//   Chat      -> reasoning_effort: 'high'
+//   Responses -> reasoning: { effort: 'high' }
+// Anthropic 上游永不注入（它没有 effort 概念，只能猜 thinking.budget_tokens）。
+// none / minimal 是 OpenAI 自家枚举里的值，一并接受：客户端自己显式传
+// reasoning_effort: 'none' 时网关必须原样放行，默认值不能把它盖掉。
+// UI 只需暴露 low / medium / high 三档 + 一个「清除」，其余属于兼容面。
+export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'];
+
+// 把配置/接口里收到的值归一成枚举值；null/空串/'default'/'auto' 都表示
+// 「不设默认」，返回 null。无法识别的值同样返回 null，由调用方决定是拒绝
+// （管理接口）还是忽略（加载宽容）。
+export function normalizeReasoningEffort(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  if (!text || text === 'default' || text === 'auto') return null;
+  return REASONING_EFFORTS.includes(text) ? text : null;
+}
+
+// 构造期校验：结构必须是一个 model -> { reasoning_effort } 的映射。
+// 与 routes 分开存是有意的——routes[model] 是候选数组，结构不能动，
+// 而默认思考强度是这个虚拟模型自身的一条标量配置。
+export function normalizeModelDefaults(raw) {
+  if (raw == null) return {};
+  if (!isRecord(raw)) throw new Error('model_defaults 必须是对象');
+  const out = {};
+  for (const [model, entry] of Object.entries(raw)) {
+    if (typeof model !== 'string' || !model.trim()) throw new Error('model_defaults 的模型名不能为空');
+    if (!isRecord(entry)) throw new Error(`model_defaults.${model} 必须是对象`);
+    if (entry.reasoning_effort == null) continue;
+    const effort = normalizeReasoningEffort(entry.reasoning_effort);
+    if (!effort) {
+      throw new Error(`model_defaults.${model}.reasoning_effort 必须是 ${REASONING_EFFORTS.join(' / ')} 之一，或 null（不设默认）`);
+    }
+    // 模型名可以叫 __proto__：普通赋值会改对象原型而不是新增自有属性，
+    // 这一条配置会静默消失（甚至污染原型）。defineProperty 让它成为普通属性。
+    Object.defineProperty(out, model, {
+      value: { reasoning_effort: effort }, configurable: true, enumerable: true, writable: true,
+    });
+  }
+  return out;
+}
+
+// 请求编码时取某个模型的默认思考强度。没有配置、或配置为空时返回 null，
+// 编码器据此决定「不注入」而不是发一个空字段。
+export function reasoningEffortFor(cfg, model) {
+  const store = cfg?.model_defaults;
+  if (!isRecord(store) || typeof model !== 'string' || !Object.hasOwn(store, model)) return null;
+  return normalizeReasoningEffort(store[model]?.reasoning_effort);
+}
 
 // 示例配置里的出厂默认 key:它本身是公开的(进了仓库和文档),继续用着等于
 // 没有鉴权。启动警告与面板告警都以此为准——比"只警告空 key"严格一档,
@@ -119,6 +176,20 @@ export function validateProviderConfig(provider, { partial = false } = {}) {
     if (!['inherit', 'direct', 'proxy'].includes(provider.network)) {
       return 'network 必须是 inherit / direct / proxy 之一';
     }
+  }
+  // 出站实现：默认用 Node 的 fetch 直发；python 表示交给本机 Python 出口
+  // （vendor/python_egress.py）代发。适合 Node 直连被拦、但 Python 能通的上游。
+  // 只影响这一跳怎么发出去，路由、健康度和用量统计都不变。
+  if (Object.hasOwn(provider, 'egress') && provider.egress != null) {
+    if (!['node', 'python'].includes(provider.egress)) {
+      return 'egress 必须是 node 或 python';
+    }
+  }
+  // 出站秘钥脱敏：provider 级显式开关，未表态（undefined）时继承
+  // gateway.redact_secrets。非法值必须拒绝，否则 "true"/1 这类会静默失效。
+  if (Object.hasOwn(provider, 'redact_secrets') && provider.redact_secrets != null
+      && typeof provider.redact_secrets !== 'boolean') {
+    return 'redact_secrets 必须是布尔值';
   }
   if (Object.hasOwn(provider, 'timeout_ms')) {
     if (!Number.isFinite(provider.timeout_ms) || provider.timeout_ms <= 0) return 'timeout_ms 必须是正数';
@@ -223,9 +294,9 @@ function validateGateway(gateway) {
   if (!['proxy-all', 'split'].includes(gateway.network_mode)) {
     throw new Error('gateway.network_mode 必须是 proxy-all 或 split');
   }
-  if (typeof gateway.mgw_proxy !== 'string') throw new Error('gateway.mgw_proxy 必须是字符串');
-  if (gateway.mgw_proxy && !validHttpUrl(gateway.mgw_proxy)) {
-    throw new Error('gateway.mgw_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串');
+  if (typeof gateway.egress_proxy !== 'string') throw new Error('gateway.egress_proxy 必须是字符串');
+  if (gateway.egress_proxy && !validHttpUrl(gateway.egress_proxy)) {
+    throw new Error('gateway.egress_proxy 必须是合法且不含 userinfo、query 或 fragment 的 http/https URL，或空字符串');
   }
   // NO_PROXY 是逗号分隔的主机名列表；写进 URL 或带端口/路径都不会被匹配到，
   // 与其让它在启动脚本里静默失效，不如在加载期直接拒绝。
@@ -241,6 +312,9 @@ function validateGateway(gateway) {
   }
   if (typeof gateway.assistant_enabled !== 'boolean') {
     throw new Error('gateway.assistant_enabled 必须是布尔值');
+  }
+  if (typeof gateway.redact_secrets !== 'boolean') {
+    throw new Error('gateway.redact_secrets 必须是布尔值');
   }
   if (gateway.allowed_hosts != null) {
     if (!Array.isArray(gateway.allowed_hosts) || gateway.allowed_hosts.some((h) => typeof h !== 'string')) {
@@ -316,10 +390,21 @@ export function loadConfig(configPath = CONFIG_PATH) {
   // CowAgent sidecar 已移除：旧配置里的开关直接丢弃，启动时不再拉起任何
   // Python 编排进程。保留未知键只会让面板和导出里出现一个没人读的配置项。
   delete gatewayOverrides.cowagent_enabled;
+  // 旧版把 Python 出口写死成 "Merge Gateway 反代"，配置键也叫 mgw_proxy。
+  // 泛化后改名为 egress_proxy；旧配置里已有的值照常沿用，不让升级丢掉代理设置。
+  if (!Object.hasOwn(gatewayOverrides, 'egress_proxy') && Object.hasOwn(gatewayOverrides, 'mgw_proxy')) {
+    gatewayOverrides.egress_proxy = gatewayOverrides.mgw_proxy;
+  }
+  delete gatewayOverrides.mgw_proxy;
   const cfg = {
     gateway: { ...GATEWAY_DEFAULTS, ...gatewayOverrides },
     providers: Array.isArray(raw.providers) ? raw.providers : [],
     routes: raw.routes && typeof raw.routes === 'object' ? raw.routes : {},
+    // 虚拟模型分组 -> { reasoning_effort }。与 routes 平级单独存，不改变
+    // routes[model] 的数组结构（那是候选列表，语义完全不同）。
+    // 只保留真正有值的条目：空对象会被序列化回磁盘，让导出/面板出现
+    // 一堆没有意义的 "model": {}。
+    model_defaults: normalizeModelDefaults(raw.model_defaults),
   };
   validateGateway(cfg.gateway);
   const providerIds = new Set();
@@ -374,6 +459,9 @@ export function mergeConfigInPlace(cfg, fresh) {
   };
   cfg.providers = fresh.providers;
   cfg.routes = fresh.routes;
+  // model_defaults 与 routes 一起替换：热重载后默认思考强度必须和新路由
+  // 同一时刻生效，不能一条新一条旧。
+  cfg.model_defaults = fresh.model_defaults || {};
   return true;
 }
 

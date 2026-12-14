@@ -1,7 +1,7 @@
 import express from 'express';
 import { catalogView, scanProviders, sidecarStatus } from '../core/modelCatalog.js';
 import { previewRoute } from '../core/router.js';
-import { healthAlerts, routeRedundancy } from '../core/healthReport.js';
+import { healthAlerts, healthEntryMatchesRoute, routeRedundancy } from '../core/healthReport.js';
 
 // Read-only inventory and aggregate status for the dashboard. The route does
 // not return provider objects, URLs, headers, or any credential material.
@@ -13,16 +13,31 @@ export function createCatalogRouter(app) {
     const providers = app.cfg.providers || [];
     const providerById = new Map(providers.map((p) => [p.id, p]));
     const health = app.health.snapshot();
+    // 现役路由条目：enabled 且 provider 存在并启用。健康判定与孤儿过滤都用它，
+    // 避免「另一个上游的旧记录」或「已删除条目」混进可信度。
+    const activeRoutes = (model) => (Array.isArray(routes[model]) ? routes[model] : [])
+      .filter((r) => r && r.enabled !== false && providerById.has(r.provider_id)
+        && providerById.get(r.provider_id).enabled !== false);
+    const liveHealth = health.filter((entry) => healthEntryMatchesRoute(entry, activeRoutes(entry.model)));
     const healthy = new Set();
-    for (const entry of health) {
+    // 按上游身份记一份已验证条目，供路由页标出「这一条上游被验证过」。
+    // 模型级 healthy 只回答"该模型至少有一条上游可用"，回答不了"是哪一条"。
+    const healthyRoutes = new Map();
+    for (const entry of liveHealth) {
       // “健康”必须有过真实成功记录且当前不在冷却；仅仅从未测试、或失败冷却
       // 已到期但尚未重新成功，都不能冒充已验证健康。
+      // 必须精确到 upstream_model：同一站点下另一个上游模型的成功记录不能
+      // 替这一条背书，否则同 provider 双上游时两个条目会一起被标成 verified。
       if (!entry.available || !entry.last_success_at
         || (entry.last_failure_at && entry.last_failure_at > entry.last_success_at)) continue;
-      const route = routes[entry.model];
-      if (Array.isArray(route) && route.some((r) => r.provider_id === entry.provider_id && r.enabled !== false && providerById.has(r.provider_id) && providerById.get(r.provider_id).enabled !== false)) {
-        healthy.add(entry.model);
-      }
+      healthy.add(entry.model);
+      const list = healthyRoutes.get(entry.model) || [];
+      list.push({
+        provider_id: entry.provider_id,
+        upstream_model: entry.upstream_model || entry.model,
+        last_success_at: entry.last_success_at,
+      });
+      healthyRoutes.set(entry.model, list);
     }
     const routeCount = new Map();
     for (const list of Object.values(routes)) for (const r of (Array.isArray(list) ? list : [])) {
@@ -32,7 +47,9 @@ export function createCatalogRouter(app) {
     const upstream = new Set(catalog.models);
     const allModels = [...new Set([...registeredModels, ...catalog.models, ...healthy])].sort();
     const modelTrust = allModels.map((model) => {
-      const modelHealth = health.filter((entry) => entry.model === model);
+      // 只看仍挂在路由上的健康条目：改掉 / 删掉的上游留下的失败记录是孤儿，
+      // 不该长期把模型标成 recent_failure。
+      const modelHealth = liveHealth.filter((entry) => entry.model === model);
       const recentFailure = modelHealth.some((entry) => entry.last_failure_at
         && (!entry.last_success_at || entry.last_failure_at > entry.last_success_at));
       const trustLevel = healthy.has(model) ? 'verified'
@@ -54,6 +71,15 @@ export function createCatalogRouter(app) {
       registered_models: registeredModels,
       upstream_models: catalog.models,
       healthy_models: [...healthy].sort(),
+      // 模型级 healthy 只说明"至少一条上游可用"；这里给出被验证的具体上游，
+      // 同站点多上游时面板才能指出是哪一条真的通了。
+      healthy_routes: [...healthyRoutes.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([model, items]) => ({
+          model,
+          targets: items.sort((a, b) => a.provider_id.localeCompare(b.provider_id)
+            || a.upstream_model.localeCompare(b.upstream_model)),
+        })),
       model_trust: modelTrust,
       // 两个"体检"结论：一直失败的组合、没有兜底的模型。首页用它们做横幅，
       // 诊断包用同一份数据，避免两处口径分叉。

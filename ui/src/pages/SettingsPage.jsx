@@ -52,6 +52,10 @@ const FIELDS = [
     { key: 'budget.enforce', label: '超限拦截', unit: '', bool: true,
       hint: '关闭时只告警不拦截（默认）。成本是估算值——没配 cost_usd 的通道记 0，所以默认不硬拦' },
   ] },
+  { section: '出站秘钥脱敏', items: [
+    { key: 'redact_secrets', label: '默认开启脱敏', unit: '', bool: true,
+      hint: '发往上游前把 API key / 私钥块 / 连接串密码替换成 [REDACTED:类型]，命中的类型与次数记进请求日志（不记原文）。这里是总闸，单个 provider 可在编辑弹窗里显式开启或关闭；默认关闭，不改变既有行为' },
+  ] },
   { section: '网关助手', items: [
     { key: 'assistant_enabled', label: '启用网关助手', unit: '', bool: true,
       hint: '开启后可让外部 CLI agent 只读分析脱敏后的网关状态（看日志、查配置问题）。任务跑在临时工作区，不开放写入与命令执行；需要 npm i -g command-code' },
@@ -213,7 +217,7 @@ export default function SettingsPage() {
       {FIELDS.map((section) => (
         <div key={section.section} className="card compact">
           <div className="settings-section-title">{section.section}</div>
-          <div className="form-grid" style={{ gridTemplateColumns: '150px 170px 1fr' }}>
+          <div className="form-grid">
             {section.items.map((meta) => (
               <FieldRow
                 key={meta.key}

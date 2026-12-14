@@ -23,7 +23,7 @@ const allTracked = gitLsFiles();
 const codeFiles = allTracked.filter(isCodeFile);
 
 // 附带关键非代码文件也展示用途（不抽取符号）
-const EXTRA_FILES = ['config.example.yaml', 'playwright.config.js', 'vendor/mgw_proxy.py', 'package.json', 'README.md'];
+const EXTRA_FILES = ['config.example.yaml', 'playwright.config.js', 'vendor/python_egress.py', 'package.json', 'README.md'];
 const displayFiles = [...codeFiles];
 for (const f of EXTRA_FILES) if (allTracked.includes(f) && !displayFiles.includes(f)) displayFiles.push(f);
 displayFiles.sort();

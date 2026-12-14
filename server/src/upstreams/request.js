@@ -1,6 +1,7 @@
 import { upstreamRequestPath } from '../core/router.js';
 import { classifyUpstream, classifyClientError } from '../core/classify.js';
 import { resolveProviderSecrets } from '../security/secrets.js';
+import { egressRequest } from '../core/python-egress.js';
 
 // Error/model-list responses are control-plane data, not model output. Keep a
 // bounded copy so a provider cannot make the gateway retain an arbitrarily
@@ -115,6 +116,11 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
       error: err,
     };
   }
+  // egress=python 的 provider 由 sidecar 代发这一跳：URL 变成本机出口，原始
+  // origin 与 token 作为请求头传给 sidecar。没标 egress 的 provider 原样返回。
+  const egress = egressRequest(provider, url, headers);
+  const fetchUrl = egress.url;
+  const fetchHeaders = egress.headers;
   const timeoutMs = positiveTimeout(provider.timeout_ms, 120000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -132,9 +138,9 @@ export async function callProvider(provider, upstreamBody, { signal } = {}) {
 
   let res;
   try {
-    res = await fetch(url, {
+    res = await fetch(fetchUrl, {
       method: 'POST',
-      headers,
+      headers: fetchHeaders,
       body: JSON.stringify(upstreamBody),
       signal: controller.signal,
     });
@@ -217,7 +223,8 @@ export async function countTokensUpstream(provider, body) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const headers = buildAuthHeaders(provider); // 自带 Content-Type: application/json
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    const egress = egressRequest(provider, url, headers);
+    const res = await fetch(egress.url, { method: 'POST', headers: egress.headers, body: JSON.stringify(body), signal: controller.signal });
     const bodyText = await readResponseTextBounded(res, {
       timeoutMs: 15000,
       maxBytes: MAX_ERROR_BODY_BYTES,
@@ -247,7 +254,8 @@ export async function fetchProviderModels(provider) {
   try {
     const headers = buildAuthHeaders(provider);
     delete headers['Content-Type']; // GET 无 body，避免个别严格网关挑剔
-    res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    const egress = egressRequest(provider, url, headers);
+    res = await fetch(egress.url, { method: 'GET', headers: egress.headers, signal: controller.signal });
   } catch (err) {
     clearTimeout(timer);
     if (err?.code === 'SECRET_ENV_MISSING') {

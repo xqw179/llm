@@ -3,6 +3,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { ROOT } from '../config/loader.js';
 import { fetchProviderModels } from '../upstreams/request.js';
+import { EGRESS_PORT } from './python-egress.js';
 
 // Catalog data is deliberately separate from providers.json.  It contains only
 // safe inventory metadata: provider/model ids, status, time, and a fixed error
@@ -256,22 +257,28 @@ export function catalogView(entries) {
   return { entries: entries.slice(), by_provider: byProvider, models, last_scanned_at: entries.reduce((latest, e) => !latest || e.scanned_at > latest ? e.scanned_at : latest, null) };
 }
 
+// Python 出口状态：只要有一个启用的 provider 标了 egress="python" 就需要它。
+// 这里只回答"端口通不通"；身份由网关启动流程用每进程 token 校验。
 export async function sidecarStatus(providers) {
-  const required = providers.some((p) => {
-    if (p?.enabled === false) return false;
-    try { const u = new URL(p.base_url); return ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && u.port === '8788'; } catch { return false; }
-  });
-  if (!required) return { required: false, status: 'not_required', reason: '没有启用的 provider 使用本地 Merge sidecar' };
-  // The sidecar sentinel is intentionally protected by a per-process token,
+  const requiredIds = providers
+    .filter((p) => p?.enabled !== false && p?.egress === 'python')
+    .map((p) => p.id);
+  if (requiredIds.length === 0) {
+    return { required: false, status: 'not_required', reason: '没有启用的 provider 使用 Python 出口' };
+  }
+  // The egress sentinel is intentionally protected by a per-process token,
   // so the dashboard must not call it (that would either fail or require
   // exposing the token). A short TCP connect answers the useful UI question;
   // index.js remains the authority that verifies the listener's identity.
   const listening = await new Promise((resolve) => {
-    const socket = net.createConnection({ host: '127.0.0.1', port: 8788 });
+    const socket = net.createConnection({ host: '127.0.0.1', port: EGRESS_PORT });
     const timer = setTimeout(() => { socket.destroy(); resolve(false); }, 800);
     socket.once('connect', () => { clearTimeout(timer); socket.destroy(); resolve(true); });
     socket.once('error', () => { clearTimeout(timer); socket.destroy(); resolve(false); });
   });
-  if (listening) return { required: true, status: 'online', reason: '端口在线；sidecar 身份已由网关启动流程校验' };
-  return { required: true, status: 'offline', reason: '需要 Merge sidecar，但 8788 当前不可用（身份由网关启动流程校验）' };
+  const who = requiredIds.join(', ');
+  if (listening) {
+    return { required: true, status: 'online', providers: requiredIds, reason: `端口在线；sidecar 身份已由网关启动流程校验（使用方：${who}）` };
+  }
+  return { required: true, status: 'offline', providers: requiredIds, reason: `provider ${who} 需要 Python 出口，但 ${EGRESS_PORT} 当前不可用（身份由网关启动流程校验）` };
 }

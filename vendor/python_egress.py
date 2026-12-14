@@ -1,11 +1,19 @@
-"""Merge Gateway 本地反代（纯 Python 标准库，无第三方依赖）
+"""通用 Python 出站出口（纯 Python 标准库，无第三方依赖）
 
-绕过 Cloudflare 对 Node/curl TLS 指纹的拦截：Python 的 HTTP 栈不被
-Cloudflare bot 防护拦截，可稳定转发。
+用途：给网关里个别上游换一条出站路径。Node 的 fetch 与 Python 的 http.client
+在 TLS 指纹、代理实现和流式读取行为上都不同；当某个上游的 Node 直连被拦、
+或被本地代理掐断时，可以把该 provider 标成 `egress: "python"`，由网关把请求
+交给这个 sidecar 代发，其余路由、健康度和用量统计完全不变。
 
-用法：
-    python mgw_proxy.py [port]        默认端口 8788
-    ZCode baseURL 填: http://127.0.0.1:8788/v1
+安全模型：
+  - 只监听回环地址；
+  - 每个请求都必须带网关进程随机生成的 token（X-Local-LLM-Gateway-Egress-Token），
+    否则 403。token 只在网关子进程环境里，不写日志、不落盘；
+  - 上游地址由请求头 X-Local-LLM-Gateway-Egress-Upstream 指定，只接受
+    http/https 的远程主机；回环/本机地址一律拒绝，避免被当成内网端口转发器。
+
+用法（通常由网关自动拉起，不需要手工运行）：
+    python python_egress.py [port]        默认端口 8788
 
 支持流式响应（SSE）：当上游返回 200 且 text/event-stream 时逐块透传。
 错误响应（4xx/5xx）整体读取后原样透传，不做流式处理。
@@ -13,6 +21,7 @@ Cloudflare bot 防护拦截，可稳定转发。
 import http.client
 import http.server
 import hmac
+import ipaddress
 import os
 import socketserver
 import ssl
@@ -20,16 +29,18 @@ import sys
 import urllib.parse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8788
-UPSTREAM = os.environ.get("LOCAL_LLM_GATEWAY_MGW_UPSTREAM",
-                          "https://api-gateway.merge.dev")
-MGW_AUTH_ENV = "LOCAL_LLM_GATEWAY_MGW_TOKEN"
-MGW_AUTH_HEADER = "X-Local-LLM-Gateway-MGW-Token"
-MGW_AUTH_TOKEN = os.environ.get(MGW_AUTH_ENV, "")
-MGW_PROXY_ENV = "LOCAL_LLM_GATEWAY_MGW_PROXY"
+AUTH_ENV = "LOCAL_LLM_GATEWAY_EGRESS_TOKEN"
+AUTH_HEADER = "X-Local-LLM-Gateway-Egress-Token"
+TARGET_HEADER = "X-Local-LLM-Gateway-Egress-Upstream"
+EGRESS_PROXY_ENV = "LOCAL_LLM_GATEWAY_EGRESS_PROXY"
+AUTH_TOKEN = os.environ.get(AUTH_ENV, "")
+PING_PATH = "/__python_egress_ping"
+PING_BODY = b"python-egress-ok"
 
-# 剥离 ZCode 注入的会被 Cloudflare 拦截的指纹头
+# 这两个头只在网关与 sidecar 之间有意义，绝不能转给上游。
 STRIP = {"user-agent", "http-referer", "x-title", "x-zcode", "host",
-         "content-length", "accept-encoding", "connection"}
+         "content-length", "accept-encoding", "connection",
+         AUTH_HEADER.lower(), TARGET_HEADER.lower()}
 
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
               "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -39,12 +50,49 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 def _split_upstream(url):
     parsed = urllib.parse.urlsplit(url)
     scheme = parsed.scheme or "https"
-    host = parsed.hostname or "api-gateway.merge.dev"
+    host = parsed.hostname or ""
     port = parsed.port or (443 if scheme == "https" else 80)
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
     return scheme, host, port, path
+
+
+def _is_loopback(host):
+    host = (host or "").strip("[]").lower()
+    if not host:
+        return True
+    if host in ("localhost", "localhost.localdomain"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+# 回环目标默认拒绝：出口只该把请求发往真实上游，不该变成内网端口转发器。
+# 端到端测试要用本机假上游，只能靠这个显式开关放行；生产不要设置。
+ALLOW_LOOPBACK = os.environ.get("LOCAL_LLM_GATEWAY_EGRESS_ALLOW_LOOPBACK") == "1"
+
+
+def _target_from_headers(headers):
+    """从请求头解析目标 origin。返回 (origin, error)。"""
+    raw = (headers.get(TARGET_HEADER) or "").strip()
+    if not raw:
+        return None, "missing " + TARGET_HEADER
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None, "invalid target"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None, "target must be http(s) URL"
+    if parsed.username or parsed.password:
+        return None, "target must not contain credentials"
+    if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        return None, "target must be an origin (scheme://host[:port])"
+    if _is_loopback(parsed.hostname) and not ALLOW_LOOPBACK:
+        return None, "loopback targets are not proxied"
+    return raw.rstrip("/"), None
 
 
 def _bypass_proxy(host):
@@ -75,12 +123,11 @@ def _bypass_proxy(host):
 def _upstream_proxy(host=None):
     """解析要用的本地代理地址，没有则返回空串。
 
-    优先级与旧版 urllib 的行为对齐：先看网关显式注入的
-    LOCAL_LLM_GATEWAY_MGW_PROXY（split 模式走这条），再回落 HTTP(S)_PROXY
-    （proxy-all 模式启动脚本会把前者清空、只设后者）。少了这个回落，
-    proxy-all 模式下会退化成直连，被 Cloudflare 403 拦掉。
+    优先级：先看网关显式注入的 LOCAL_LLM_GATEWAY_EGRESS_PROXY（split 模式走
+    这条），再回落 HTTP(S)_PROXY（proxy-all 模式启动脚本会把前者清空、只设
+    后者）。少了这个回落，proxy-all 模式下会退化成直连。
     """
-    for name in (MGW_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
+    for name in (EGRESS_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
                  "HTTP_PROXY", "http_proxy"):
         value = os.environ.get(name, "").strip()
         if value:
@@ -88,7 +135,7 @@ def _upstream_proxy(host=None):
     return ""
 
 
-def _open_upstream(method, path, headers, body):
+def _open_upstream(method, origin, path, headers, body):
     """向上游发起请求，返回 (response, error)。
 
     用 http.client 而非 urllib.request：实测 urllib 经本地代理读 SSE 流时
@@ -100,7 +147,7 @@ def _open_upstream(method, path, headers, body):
     500，网关侧无法区分"上游 5xx"和"连不上"，错误分类会退化成 network。
     这里返回 (None, err) 让调用方回一个带 JSON 的 502，至少可读、可归类。
     """
-    scheme, host, port, _ = _split_upstream(UPSTREAM)
+    scheme, host, port, _ = _split_upstream(origin)
     proxy = _upstream_proxy(host)
     default_port = 443 if scheme == "https" else 80
     authority = host if port == default_port else f"{host}:{port}"
@@ -120,11 +167,10 @@ def _open_upstream(method, path, headers, body):
                 conn.set_tunnel(host, port)
             else:
                 # 明文上游经 HTTP 代理：用绝对 URI 直接请求代理，不能 set_tunnel
-                # ——隧道里再套 TLS 会把 http 上游打成握手失败。这条分支以前缺失，
-                # 后果是所有 http:// 上游在配了代理时稳定 502。
+                # ——隧道里再套 TLS 会把 http 上游打成握手失败。
                 conn = http.client.HTTPConnection(
                     parsed.hostname, parsed.port or 80, timeout=300)
-                target = "http://" + authority + path
+                target = origin + path
         elif scheme == "https":
             conn = http.client.HTTPSConnection(host, port, timeout=300)
         else:
@@ -154,10 +200,35 @@ def _open_upstream(method, path, headers, body):
     return None, last_err
 
 
-class ProxyHandler(http.server.BaseHTTPRequestHandler):
+class EgressHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def _authenticated(self):
+        supplied = self.headers.get(AUTH_HEADER, "")
+        return bool(AUTH_TOKEN) and hmac.compare_digest(supplied, AUTH_TOKEN)
+
+    def _json_error(self, status, message, errtype):
+        payload = ('{"error": {"message": "%s", "type": "%s"}}'
+                   % (message, errtype)).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
     def _proxy(self):
+        if not self._authenticated():
+            # 没有 token 的本地进程不能借用这条出口，否则它就是一个开放代理。
+            self._json_error(403, "missing or invalid egress token",
+                             "egress_unauthorized")
+            return
+
+        origin, target_err = _target_from_headers(self.headers)
+        if origin is None:
+            self._json_error(400, target_err, "egress_bad_target")
+            return
+
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
 
@@ -169,22 +240,16 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         fwd_headers["User-Agent"] = BROWSER_UA
         fwd_headers["Accept"] = "application/json, text/event-stream"
 
-        _, _, _, upstream_path = _split_upstream(UPSTREAM + self.path)
-        conn, open_err = _open_upstream(self.command, upstream_path,
+        conn, open_err = _open_upstream(self.command, origin, self.path,
                                         fwd_headers, body)
         if conn is None:
             # 连不上游（代理挂了 / TLS 被重置）。给一个带 JSON body 的 502：
             # 网关的 classifyUpstream 会按 5xx 记为可重试的 upstream_5xx，
             # 比一个空 500 更可读，也不会被误判成 4xx 而拒绝故障转移。
-            payload = ('{"error": {"message": "merge upstream unreachable: %s", '
-                       '"type": "mgw_upstream_unreachable"}}'
-                       % type(open_err).__name__).encode()
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(payload)
+            self._json_error(
+                502,
+                "egress upstream unreachable: %s" % type(open_err).__name__,
+                "egress_upstream_unreachable")
             print(f"{self.command} {self.path} -> 502 (unreachable: "
                   f"{type(open_err).__name__})", flush=True)
             return
@@ -253,23 +318,20 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def _ping(self):
         # 只有由当前网关进程传入 token 的 sidecar 才能通过身份哨兵。
         # 固定响应体本身不构成认证，且 token 不写日志。
-        supplied = self.headers.get(MGW_AUTH_HEADER, "")
-        authenticated = bool(MGW_AUTH_TOKEN) and hmac.compare_digest(supplied, MGW_AUTH_TOKEN)
-        if not authenticated:
+        if not self._authenticated():
             self.send_response(403)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = b"mgw-proxy-ok"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(PING_BODY)))
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(body)
+            self.wfile.write(PING_BODY)
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/__mgw_ping":
+        if self.path.split("?", 1)[0] == PING_PATH:
             self._ping()
         else:
             self._proxy()
@@ -283,9 +345,9 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), ProxyHandler)
-    print(f"Merge Gateway 反代已启动: http://127.0.0.1:{PORT}/v1 -> {UPSTREAM}")
-    print(f"ZCode baseURL 填: http://127.0.0.1:{PORT}/v1")
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), EgressHandler)
+    print(f"Python egress 已启动: http://127.0.0.1:{PORT}")
+    print("上游由请求头 %s 指定；仅供网关使用" % TARGET_HEADER)
     print("Ctrl+C 停止")
     try:
         srv.serve_forever()

@@ -14,12 +14,31 @@
 // 账号自己的每日积分，不改账号/模型/凭证。Agent2API 的账号增删、模型启停、
 // 凭证导入仍留在它自己的面板里，本项目不越权代理。
 //
+// ── 鉴权：复用 provider 的 api_key ──────────────────────────
+// Agent2API 的 `/api/*` 走面板鉴权：没带凭证时一律 401
+// `{"error":{"type":"panel_login_required"}}`。它同时接受网关 key
+// （`Authorization: Bearer <provider.api_key>`）—— 也就是本文件所用
+// provider 配置里那把 key，所以这里直接复用 `resolveProviderSecrets`，
+// 与转发链路（upstreams/request.js）用同一份凭据解析，不额外引入配置项。
+//
+// 历史坑：早期版本没带任何鉴权头，只在浏览器里登录过 Agent2API 面板的那段时间
+// 能用——面板会话一过期，整页数据就全空，而且表现为「账号 0 个」而不是报错。
+// 所以 401 必须显式说人话，不能退化成空数组。
+//
 // ── 超时与失败口径 ──────────────────────────────────────────
 // 单次 4 秒足够本地回环往返；Agent2API 未启动时返回 200 + available:false
 // 而不是 5xx —— 面板据此渲染「未连接」态，而不是把整页打成错误页。
 
+import { resolveProviderSecrets } from '../security/secrets.js';
+
 const DEFAULT_BASE = 'http://127.0.0.1:3065';
 const TIMEOUT_MS = 4000;
+
+// 上游协议探测的缓存时长。探测靠「发一个空 body 换 4xx」实现，零 token 成本，
+// 但这一页 10 秒轮询一次，不缓存就是每分钟 18 次空请求打在本机伴生服务上。
+// 60 秒足够让「升级 Agent2API 后多出 Anthropic 端点」在一分钟内被看到。
+const PROBE_TTL_MS = 60000;
+const probeCache = new Map();
 
 // 事件日志的级别白名单：上游对未知级别不报错、只是不参与过滤，那样界面会
 // 出现「选了错误却还是全部」的错觉。这里先挡一道，非法值按「不过滤」处理。
@@ -84,15 +103,186 @@ export function resolveAgent2ApiBase(cfg) {
   return String(raw).replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
-async function getJson(base, path) {
+// ── 上游支持哪些协议 ───────────────────────────────────────────
+// Agent2API 同时提供 OpenAI Chat / Responses 和 Anthropic Messages 三套端点，
+// 但版本之间的差异是全有或全无：3.x 才开始有 /v1/messages。网关侧要不要配
+// 一个 agent2api-anthropic provider，取决于这个探测结果 —— 配了但没有端点，
+// 等于给路由塞一条注定 404 的备胎。
+//
+// 探测方式：发**空 body**。合法的部署会以 400（缺字段）拒绝，而没挂这条路由
+// 的部署以 404 拒绝。两者的区别就是「端点存在」。空 body 不会产生任何模型
+// 调用，零 token 成本 —— 这一点很重要，因为这一页是 10 秒轮询的。
+const PROTOCOL_PROBES = [
+  { key: 'openai-chat', path: '/v1/chat/completions', label: 'OpenAI Chat' },
+  { key: 'openai-responses', path: '/v1/responses', label: 'OpenAI Responses' },
+  { key: 'anthropic-messages', path: '/v1/messages', label: 'Anthropic Messages' },
+  { key: 'anthropic-count-tokens', path: '/v1/messages/count_tokens', label: 'Anthropic 计数' },
+];
+
+/**
+ * 探测一次上游协议能力。
+ *
+ * 判定口径只看**状态码类别**，不看正文：400/401/422 都表示「路由存在，只是
+ * 请求不合法」；404 表示「路由不存在」。401 也算存在——没配 key 的部署照样
+ * 有这条路由，把 401 报成不支持会让人误以为要升级。
+ */
+async function probeProtocols(base, cfg, { refresh = false } = {}) {
+  const cached = probeCache.get(base);
+  if (!refresh && cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.value;
+
+  const rows = await Promise.all(PROTOCOL_PROBES.map(async (probe) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`${base}${probe.path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(cfg) },
+        body: '{}',
+        signal: controller.signal,
+      });
+      // 消费掉 body：不读会把 socket 留在半开状态，几十次探测后连接池会堆积。
+      try { await res.text(); } catch { /* 忽略读取失败，结论只看状态码 */ }
+      const supported = res.status !== 404 && res.status !== 405;
+      return {
+        key: probe.key,
+        label: probe.label,
+        path: probe.path,
+        supported,
+        status: res.status,
+        // 401 单独标出来：端点存在，但探测用的 key 不被它接受。
+        // 这与「不支持」是两件事，面板要分开说，否则会误导人去升级版本。
+        authRejected: res.status === 401 || res.status === 403,
+      };
+    } catch (error) {
+      return {
+        key: probe.key,
+        label: probe.label,
+        path: probe.path,
+        supported: false,
+        status: null,
+        error: describeFetchError(error),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+
+  const value = {
+    checkedAt: new Date().toISOString(),
+    protocols: rows,
+    // 一句话结论：面板顶部直接显示，不用自己数哪几行是绿的。
+    summary: rows.filter((r) => r.supported).map((r) => r.key),
+  };
+  probeCache.set(base, { at: Date.now(), value });
+  return value;
+}
+
+/**
+ * 网关自己是怎么接 agent2api 的。
+ *
+ * 这是「配置意图」而非探测：哪些 provider 指向上游、各是什么协议、被哪几个
+ * 模型的路由用到、优先级多少。上游支持 Anthropic 而网关没配对应 provider
+ * 时，`hints` 会直接给出可执行的补配建议 —— 这个页面存在的意义就是让人看懂
+ * 「为什么某个协议没走通」，而不是再去翻 providers.json。
+ *
+ * 同站点可能挂多个 provider（agent2api 用 openai-chat，agent2api-anthropic
+ * 用 anthropic-messages），所以按 **origin** 认亲，不按 id 前缀。
+ */
+function summarizeGatewayWiring(cfg, base) {
+  let origin;
+  try {
+    origin = new URL(base).origin;
+  } catch {
+    origin = null;
+  }
+  const providers = (cfg?.providers || []).filter((p) => {
+    if (!p || !p.base_url) return false;
+    try {
+      return new URL(String(p.base_url)).origin === origin;
+    } catch {
+      return false;
+    }
+  });
+
+  const routes = cfg?.routes || {};
+  const models = [];
+  for (const provider of providers) {
+    for (const [model, list] of Object.entries(routes)) {
+      for (const entry of Array.isArray(list) ? list : []) {
+        if (entry?.provider_id !== provider.id) continue;
+        models.push({
+          model,
+          providerId: provider.id,
+          type: provider.type,
+          priority: entry.priority ?? null,
+          enabled: entry.enabled !== false && provider.enabled !== false,
+          upstreamModel: entry.upstream_model || model,
+        });
+      }
+    }
+  }
+  models.sort((a, b) => a.model.localeCompare(b.model) || (a.priority ?? 999) - (b.priority ?? 999));
+
+  const wiredTypes = new Set(providers.filter((p) => p.enabled !== false).map((p) => p.type));
+  const hints = [];
+  if (!wiredTypes.has('anthropic-messages')) {
+    hints.push('上游支持 Anthropic Messages，但网关没有指向它的 anthropic-messages provider —— 补一条（例如 id: agent2api-anthropic）即可让 Claude Code 类客户端直连这条通道。');
+  }
+  if (!wiredTypes.has('openai-responses')) {
+    hints.push('缺 openai-responses provider：走 /v1/responses 的客户端（Codex 类）目前只能落到别的站点。');
+  }
+
+  return {
+    available: true,
+    origin,
+    providers: providers.map((p) => ({
+      id: p.id,
+      name: p.name || p.id,
+      type: p.type,
+      enabled: p.enabled !== false,
+      baseUrl: p.base_url,
+    })),
+    wiredTypes: [...wiredTypes],
+    models,
+    hints,
+  };
+}
+
+/**
+ * 取 Agent2API 的鉴权头。
+ *
+ * 用 provider 自己的 api_key（`sk-local` 这类网关 key）——Agent2API 的
+ * `/api/*` 与 `/v1/*` 共用同一把 key。key 为空时不发鉴权头：匿名部署
+ * （未启用 API Key 认证）下多发一个空 Bearer 反而会被判成无效凭证。
+ */
+function authHeaders(cfg) {
+  const provider = (cfg?.providers || []).find((item) => item?.id === 'agent2api');
+  if (!provider) return {};
+  const resolved = resolveProviderSecrets(provider);
+  const headers = { ...resolved.headers };
+  if (resolved.api_key) headers.Authorization = `Bearer ${resolved.api_key}`;
+  return headers;
+}
+
+/** 401/403 要说清楚原因：它意味着凭据缺失或过期，不是「Agent2API 没数据」。 */
+function describeAuthFailure(status) {
+  return status === 401 || status === 403
+    ? `Agent2API 鉴权失败（HTTP ${status}）：检查 config/providers.json 里 agent2api 的 api_key 是否与 Agent2API 面板一致`
+    : null;
+}
+
+async function getJson(base, path, cfg) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const res = await fetch(`${base}${path}`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...authHeaders(cfg) },
       signal: controller.signal,
     });
-    if (!res.ok) return { ok: false, status: res.status };
+    if (!res.ok) {
+      const authError = describeAuthFailure(res.status);
+      return { ok: false, status: res.status, ...(authError ? { error: authError } : {}) };
+    }
     return { ok: true, status: res.status, body: await res.json() };
   } catch (error) {
     return { ok: false, error: describeFetchError(error) };
@@ -103,19 +293,20 @@ async function getJson(base, path) {
 
 // 写操作单独一个 helper：它会被面板的按钮直接触发，所以错误信息必须原样带回
 // ——上游的「缺少模型 id」这类提示只有原样透出才有诊断价值。
-async function postJson(base, path, payload) {
+async function postJson(base, path, payload, cfg) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const res = await fetch(`${base}${path}`, {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...authHeaders(cfg) },
       body: JSON.stringify(payload ?? {}),
       signal: controller.signal,
     });
     let body = null;
     try { body = await res.json(); } catch { /* 非 JSON 响应 */ }
-    return { ok: res.ok, status: res.status, body };
+    const authError = res.ok ? null : describeAuthFailure(res.status);
+    return { ok: res.ok, status: res.status, body, ...(authError ? { error: authError } : {}) };
   } catch (error) {
     return { ok: false, error: describeFetchError(error) };
   } finally {
@@ -141,19 +332,22 @@ function summarizeRateLimits(table) {
  * 汇总面板需要的一份快照。
  * 各子请求并发，任一失败只让对应字段为 null，不影响其它字段。
  */
-export async function collectSnapshot(cfg) {
+export async function collectSnapshot(cfg, options = {}) {
   const base = resolveAgent2ApiBase(cfg);
   // 解构顺序必须与下面 Promise.all 的数组顺序逐位对应：manage 在前、usage 在后。
-  const [health, models, accounts, stats, checkin, manage, usage] = await Promise.all([
-    getJson(base, '/health'),
-    getJson(base, '/v1/models'),
-    getJson(base, '/api/accounts'),
-    getJson(base, '/api/stats/summary'),
-    getJson(base, '/api/checkin/status'),
-    getJson(base, '/api/models/manage'),
+  const [health, models, accounts, stats, checkin, manage, usage, protocols] = await Promise.all([
+    getJson(base, '/health', cfg),
+    getJson(base, '/v1/models', cfg),
+    getJson(base, '/api/accounts', cfg),
+    getJson(base, '/api/stats/summary', cfg),
+    getJson(base, '/api/checkin/status', cfg),
+    getJson(base, '/api/models/manage', cfg),
     // 每账号剩余积分。单独一份，失败时只让积分卡片显示「取不到」，
     // 不拖垮整页（下面的 usage 字段会标 available:false）。
-    getJson(base, '/api/accounts/usage'),
+    getJson(base, '/api/accounts/usage', cfg),
+    // 上游支持哪些协议。纯状态码探测、零 token 成本、带 60s 缓存，
+    // 所以跟着快照一起刷，不需要「点一下才探测」。
+    probeProtocols(base, cfg, { refresh: options.refreshProbes === true }),
   ]);
 
   const reachable = health.ok || models.ok || accounts.ok || stats.ok;
@@ -225,6 +419,11 @@ export async function collectSnapshot(cfg) {
     // exposedModels 才是当前对 /v1 开放的那几个。面板据此做「新增模型」——
     // 这里说的新增是「从已声明的模型里启用更多」，不是凭空定义一个新模型。
     modelCatalog: manage.ok ? summarizeModels(manage.body?.data, modelList) : { available: false },
+    // 上游支持的协议（状态码探测）。面板据此判断「能不能用 Anthropic 端点」。
+    upstream: { available: true, ...protocols },
+    // 网关自己接了几个 provider、各走什么协议、被哪些模型用到。
+    // 与 upstream 对照着看，就能发现「上游支持但网关没配」这种缺口。
+    wiring: summarizeGatewayWiring(cfg, base),
   };
 }
 
@@ -315,15 +514,15 @@ export async function collectDiagnostics(cfg, options = {}) {
     // 计数必须单独问 /api/logs/stats：`/api/logs` 返回的 data.levels 是
     // **级别名列表**（给筛选下拉用的），不是各级别条数。拿它当计数用，
     // 页头的「错误 17」就会永远显示 0。
-    getJson(base, '/api/logs/stats'),
-    getJson(base, `/api/logs${buildQuery({ limit, level, category, keyword })}`),
+    getJson(base, '/api/logs/stats', cfg),
+    getJson(base, `/api/logs${buildQuery({ limit, level, category, keyword })}`, cfg),
     // 「失败请求」固定只取状态=error 的那批：这是面板最需要一眼看到的东西，
     // 页面上不给筛成功 —— 成功日志在观测页里已经有了。
-    getJson(base, `/api/stats/requests${buildQuery({ status: 'error', limit: ERROR_LIMIT })}`),
-    getJson(base, `/api/checkin-records${buildQuery({ limit: RECORD_LIMIT })}`),
+    getJson(base, `/api/stats/requests${buildQuery({ status: 'error', limit: ERROR_LIMIT })}`, cfg),
+    getJson(base, `/api/checkin-records${buildQuery({ limit: RECORD_LIMIT })}`, cfg),
     // 自动签到计划：「为什么有两个账号从没签到过」的答案常常在这里 ——
     // 计划是关的，或者只勾了其中一家 provider。
-    getJson(base, '/api/checkin-schedules'),
+    getJson(base, '/api/checkin-schedules', cfg),
   ]);
 
   if (!logs.ok && !errors.ok && !records.ok && !schedules.ok) {
@@ -479,12 +678,12 @@ export async function setModelEnabled(cfg, { id, enabled } = {}) {
   if (typeof enabled !== 'boolean') return { ok: false, error: 'enabled 必须是布尔值' };
 
   const base = resolveAgent2ApiBase(cfg);
-  const out = await postJson(base, '/api/models/state', { id: modelId, enabled });
+  const out = await postJson(base, '/api/models/state', { id: modelId, enabled }, cfg);
   if (!out.ok) {
     const message = out.body?.error?.message || out.body?.error || out.error || `HTTP ${out.status || '?'}`;
     return { ok: false, error: String(message).slice(0, 200) };
   }
-  const after = await getJson(base, '/v1/models');
+  const after = await getJson(base, '/v1/models', cfg);
   const exposed = after.ok
     ? (after.body?.data || []).map((m) => m?.id).filter(Boolean)
     : null;
@@ -500,7 +699,7 @@ export async function runCheckin(cfg, { id = null } = {}) {
   try {
     const res = await fetch(`${base}/api/accounts/checkin`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(cfg) },
       body: JSON.stringify(targetId ? { id: targetId } : {}),
       signal: controller.signal,
     });

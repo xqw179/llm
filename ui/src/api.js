@@ -81,13 +81,19 @@ export const api = {
   deleteProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   duplicateProvider: (id, payload) => request(`/api/providers/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify(payload) }),
   providerModels: (id) => request(`/api/providers/${encodeURIComponent(id)}/models`, { method: 'POST' }),
-  probeFree: (id) => request(`/api/providers/${encodeURIComponent(id)}/probe-free`, { method: 'POST', timeoutMs: 300000 }),
   providerBalance: (id) => request(`/api/providers/${encodeURIComponent(id)}/balance`),
   providerKey: (id) => request(`/api/providers/${encodeURIComponent(id)}/key`, { cache: 'no-store' }),
 
   listRoutes: () => request('/api/routes'),
   setRoute: (model, list) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'PUT', body: JSON.stringify(list) }),
   deleteRoute: (model) => request(`/api/routes/${encodeURIComponent(model)}`, { method: 'DELETE' }),
+  // 单个模型的默认思考强度（reasoning_effort）。服务端旧版本没有这两个接口时
+  // 前端按 404 处理，隐藏该控件而不是让整个路由页报错。
+  routeDefaults: (model) => request(`/api/routes/${encodeURIComponent(model)}/defaults`),
+  setRouteDefaults: (model, defaults) => request(`/api/routes/${encodeURIComponent(model)}/defaults`, {
+    method: 'PUT',
+    body: JSON.stringify(defaults),
+  }),
 
   // Agent2API（本地登录态网关）的只读状态镜像
   agent2api: () => request('/api/agent2api', { timeoutMs: 12000 }),
@@ -130,7 +136,11 @@ export const api = {
     request('/api/transfer/import', { method: 'POST', body: JSON.stringify({ payload, overwrite, preview }) }),
 
   health: () => request('/api/health'),
-  resetHealth: (provider_id, model) => request('/api/health/reset', { method: 'POST', body: JSON.stringify({ provider_id, model }) }),
+  // upstream_model：同一站点在同一个模型下挂了多条时，只重置指定那一条
+  resetHealth: (provider_id, model, upstream_model = null) => request('/api/health/reset', {
+    method: 'POST',
+    body: JSON.stringify({ provider_id, model, ...(upstream_model ? { upstream_model } : {}) }),
+  }),
   // 只解 provider 级鉴权熔断，保留成功率/延迟等实测统计
   unblockProvider: (provider_id) => request('/api/health/unblock', { method: 'POST', body: JSON.stringify({ provider_id }) }),
   providerHealth: () => request('/api/health/providers'),

@@ -3,7 +3,8 @@
 
 export const EMPTY_FORM = {
   id: '', name: '', base_url: '', api_key: '', enabled: true,
-  max_concurrency: '', cost_usd: '', network: 'inherit', group: '',
+  max_concurrency: '', cost_usd: '', network: 'inherit', egress: 'node', group: '',
+  redact_secrets: 'inherit',
 };
 
 // 字段顺序固定、空值统一成 ''：`0` 与 ''、`undefined` 与 '' 在表单里等价，
@@ -13,7 +14,8 @@ export function formSnapshot(f) {
   return JSON.stringify([
     f.id ?? '', f.name ?? '', f.base_url ?? '', f.api_key ?? '', f.enabled !== false,
     String(f.max_concurrency ?? ''), String(f.cost_usd ?? ''),
-    f.network || 'inherit', f.group || '',
+    f.network || 'inherit', f.egress || 'node', f.group || '',
+    f.redact_secrets || 'inherit',
     Array.isArray(f.types) ? f.types.join(',') : '',
   ]);
 }
@@ -30,7 +32,12 @@ export function formFromProvider(p) {
     max_concurrency: p.max_concurrency ?? '',
     cost_usd: p.cost_usd ?? '',
     network: p.network || 'inherit',
+    egress: p.egress || 'node',
     group: p.group || '',
+    // 三态统一成字符串：'inherit' 表示「跟随网关默认」，提交时对应 null。
+    // 若把 null 直接当『关』，面板会把没表态的 provider 显示成关闭，改一下
+    // 其它字段就会顺手把 false 写进磁盘。
+    redact_secrets: p.redact_secrets === true ? 'on' : p.redact_secrets === false ? 'off' : 'inherit',
     type: p.type,
   };
 }

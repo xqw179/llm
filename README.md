@@ -29,7 +29,7 @@ Anthropic Messages 三种客户端协议归一到同一套模型路由，并支�
 
 - Node.js 22 的 `22.21.0` 或更高补丁版本，或 Node.js `24.5.0` 及以上。
 - npm。
-- 只有使用项目内置 Merge 本地反代时才需要 Python 3；其他 provider 不依赖 Python。
+- 只有把 provider 标成 `egress: "python"`（走内置 Python 出口）时才需要 Python 3；其他 provider 不依赖 Python。
 - 模型指纹检测需要可选依赖 `lmfpd`（随 `npm install` 一起装，约 40MB）；缺失时只有该功能不可用。
 
 ## 快速开始
@@ -287,6 +287,69 @@ Cloudflare 403，而本机直连正常——把那个 provider 设为 `direct` �
 
 `GET /api/budget` 返回当前口径；观测页「用量」页签顶部有对应的进度卡。
 
+### 出站秘钥脱敏
+
+会话里贴一段配置、排查一次 401，很容易把明文 key 一起送进 prompt，于是它被原样
+发到了上游或中转站。`redact_secrets` 在**请求出网前**把这些片段换成占位符：
+
+| 规则 | 例子 | 替换结果 |
+| --- | --- | --- |
+| `openai_key` / `anthropic_key` | `sk-proj-…`、`sk-ant-…` | `[REDACTED:openai_key]` |
+| `stripe_key` | `sk_live_…`、`rk_test_…` | `[REDACTED:stripe_key]` |
+| `cloud_access_key` | `AKIA…`、`ASIA…`、`ABIA…` | `[REDACTED:cloud_access_key]` |
+| `private_key` | `-----BEGIN RSA PRIVATE KEY-----…` | 整块换成 `[REDACTED:private_key]` |
+| `connection_password` | `postgres://app:pw@db:5432/x` | 只换密码段，用户名与主机保留 |
+| `bearer_token` / `jwt` | `Bearer …`、三段式 JWT | 只留 scheme / 整体替换 |
+| `github_token` / `gitlab_token` / `npm_token` / `pypi_token` | `ghp_…`、`glpat-…`、`npm_…`、`pypi-…` | 按厂商归类 |
+| `slack_token` / `slack_webhook` | `xoxb-…`、`hooks.slack.com/services/…` | 整条替换 |
+| `google_api_key` | `AIza…` | `[REDACTED:google_api_key]` |
+| `credential_pair` | `password=…`、`"api_key": "…"` | 保留引号，JSON 仍可解析 |
+
+`credential_pair` 是三段判据叠加的结果，缺一不可：
+
+1. **语法**——值后面紧跟 `(`／`[`／`.`，或本身是 `config.db.password` 这类
+   成员访问路径，说明是代码里的变量引用，不是明文秘密。
+2. **熵**（香农熵 < 2.8 放过）——`example`=2.52、`changeme`=2.75 这类占位词
+   自然被挡下，不需要维护特例名单。
+3. **词表**——熵不足以保证：`placeholder`=3.10、`insertyourkey`=3.24 看着"随机"
+   但仍是占位符，得靠词表兜住。
+
+熵判据与部分规则形态参考了 [gitleaks](https://github.com/gitleaks/gitleaks)
+（MIT License, Copyright (c) 2019 Zachary Rice）的 `config/gitleaks.toml`。那边有
+222 条按厂商维护的规则；这里没有全盘照搬——它跑在 git 历史里，误报只是多一条
+告警，而本站跑在对话热路径上，误报会直接改写模型看到的上下文。所以只吸收了对
+本场景成立的形态，并用固定语料守住召回与精确两侧（见
+`tests/redact-secrets.test.js`：22 类真实凭据全部识别、20 类正常内容零误伤）。
+
+三态开关，默认**关闭**（不改变既有行为）：
+
+| 位置 | 取值 | 含义 |
+| --- | --- | --- |
+| `provider.redact_secrets` | `true` / `false` | 该上游单独开启或关闭 |
+| 同上 | 缺省 | 继承 `gateway.redact_secrets` |
+| `gateway.redact_secrets` | `true` / `false` | 总闸，默认 `false` |
+
+三个入口都走同一套规则：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`，
+以及会把整份 messages 发出去的 `/v1/messages/count_tokens`——少拦一个入口，客户端
+换个端点就能绕过。
+
+两点取舍要清楚：
+
+- **是替换不是拦截。** 请求照常成功，但模型看到的是占位符，无法据此复现原值，
+  也看不到原长度。需要模型读到真值时，把那个 provider 的开关临时关掉。
+- **只覆盖秘钥类。** 身份证、手机号、银行卡号不在检测面内：这些模式的误报（订单号、
+  trace id、时间戳）代价是上下文被静默改写，而收益只是本机早已知道的噪声。
+
+命中会在请求日志里留下 `redacted` / `redacted_hits` / `redacted_kinds` 三个字段，
+**只记类型与次数，从不记原文**——日志本身也是会被人翻看的地方。
+
+**已知漏检**（正则黑名单的固有限制，不是拍脑袋定的边界）：
+
+- `admin.root.password` 这类"长得完全像成员访问"的点分密码——最后一段是
+  `password` 就被判成属性访问了。
+- 自定义上游的自定义凭据格式、没有前缀且形似普通单词的内部 token。
+- 中文语境里不带 `=`／`:`／引号包裹的密码。
+
 ## 调用示例
 
 OpenAI Chat：
@@ -374,13 +437,31 @@ Anthropic SDK/客户端应把 base URL 指向 `http://127.0.0.1:17888`，并把
   置信度。开关是 `gateway.fingerprint_enabled`，默认开——它会真实调用上游并
   按上游计费规则扣费。
 
-## Merge 本地反代
+## Python 出站出口
 
-当某个已启用 provider 的 `base_url` 指向 `http://127.0.0.1:8788` 时，网关会
-启动 `vendor/mgw_proxy.py`。未使用这个地址时不会启动 Python sidecar。
+某些上游用 Node 的 `fetch` 走不通（TLS 指纹被站点防护拦、经代理读 SSE 中途被
+掐断、代理实现差异），但 Python 的 `http.client` 能走。给这类 provider 加上：
 
-如果 8788 已被占用，只有能通过 `/__mgw_ping` 身份校验的本项目 sidecar 才会被
-复用；身份未知的进程会导致启动失败，防止真实 provider key 被转发给错误进程。
+```json
+{ "id": "some-upstream", "base_url": "https://api.example.com/v1", "egress": "python" }
+```
+
+网关会启动 `vendor/python_egress.py`（默认 127.0.0.1:8788），把这条 provider 的
+每一次上游请求交给它代发。`base_url` 保持真实上游地址不变，**只替换出站那一跳**：
+路由、健康度、冷却、用量统计、故障转移全部照旧。
+
+- 只有存在启用且 `egress: "python"` 的 provider 时才会拉起 sidecar；不设这个
+  字段就完全不依赖 Python。
+- sidecar 不绑定上游：目标 origin 由每个请求的头指定，所以一套进程能服务多个
+  provider。回环目标默认拒绝（避免变成内网端口转发器）。
+- 身份靠每进程随机 token：8788 上的监听者必须答得上 token 才算本项目出口，
+  身份未知的进程会导致网关启动失败，防止真实 provider key 被转发给错误进程。
+- 出口自己走哪个代理由 `gateway.egress_proxy`（或 `LOCAL_LLM_GATEWAY_EGRESS_PROXY`
+  环境变量）决定，留空则跟随 `HTTP(S)_PROXY`。
+
+> 历史：这套机制最早是为 Merge Gateway（`api-gateway.merge.dev`）写的专用反代。
+> 2026-11 上游转为 Cloudflare 强拦截 + 402，Python 栈也已过不去，merge provider
+> 已从配置中移除；反代本身泛化成上面的通用出口保留下来。
 
 ## 测试与验证
 
@@ -403,6 +484,6 @@ ui/src/              React 管理面板
 config/              示例配置；真实 providers.json 被忽略
 tests/               Node 集成与回归测试
 scripts/             启停、健康检查和代理入口（Windows .ps1 + macOS/Linux .sh）
-vendor/mgw_proxy.py  可选的 Merge Python 反代
+vendor/python_egress.py  可选 Python 出站出口
 docs/                项目索引、接口草稿与集成说明
 ```

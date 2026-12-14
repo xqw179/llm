@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { pickCandidates, configuredRouteCount } from './router.js';
+import { pickCandidates, configuredRouteCount, routeUpstream, upstreamSuffix } from './router.js';
+import { reasoningEffortFor } from '../config/loader.js';
 import { callProvider } from '../upstreams/request.js';
 import { iterateSSE, sseFrame, sseDone } from './sse.js';
 import { classifyAgent } from './usageLedger.js';
@@ -9,8 +10,9 @@ import {
   canonicalToChatRequest, canonicalToResponsesRequest, canonicalToMessagesRequest,
   chatResponseToCanonical, responsesResponseToCanonical, messagesResponseToCanonical,
   canonicalToChatResponse, canonicalToResponsesResponse, canonicalToMessagesResponse,
-  usageToOpenAIShape,
+  usageToOpenAIShape, ensureToolName,
 } from '../adapters/normalize.js';
+import { redactOutbound } from '../security/redact.js';
 import {
   parseChatChunk, parseMessagesEvent, parseResponsesEvent,
   encodeAsChatChunk, encodeAsMessagesEvent, encodeAsResponsesEvent,
@@ -43,7 +45,9 @@ const CLIENT_ENCODERS = {
 
 // clientKind: 'chat' | 'responses' | 'messages' —— 决定客户端期望的返回协议
 // providerId 仅供管理面板的定向测试使用；正常请求不传，仍按路由优先级故障转移。
-export async function handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId }) {
+// pinUpstream 配合 providerId 指定该站点下的哪个上游模型：同一站点挂了多个模型时，
+// 只靠 providerId 分不清条目。
+export async function handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId, pinUpstream = null }) {
   const { cfg, health, logs, ledger } = app;
   const model = canonical.model;
   // 下游客户端类型：从 User-Agent 猜（codex / zcode / browser / curl …），
@@ -83,7 +87,8 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       return;
     }
     const route = Object.hasOwn(cfg.routes, model)
-      ? (cfg.routes[model] || []).find((r) => r.provider_id === providerId)
+      ? (cfg.routes[model] || []).find((r) => r.provider_id === providerId
+        && (pinUpstream == null || routeUpstream(model, r) === pinUpstream))
       : null;
     candidates = [{ provider, route, upstreamModel: route?.upstream_model || model }];
   } else {
@@ -117,6 +122,26 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
   const traceId = crypto.randomUUID();
   const attempts = [];
   let selectedCandidate = null;
+  // 出站脱敏的累计命中。只记「类型 + 次数」，绝不记命中的原文 —— 这份数据
+  // 会进内存日志环、JSONL 和 /api/logs，把原文记进来等于换个地方重新泄漏。
+  const redactHits = [];
+  // 日志里统一用它。没有命中时返回空对象，交给展开语法自然消失，避免
+  // 每条正常请求都多两个 null 字段。
+  const redactLogFields = () => {
+    if (redactHits.length === 0) return {};
+    const kinds = {};
+    let hits = 0;
+    for (const entry of redactHits) {
+      hits += entry.hits;
+      for (const [kind, count] of Object.entries(entry.kinds || {})) kinds[kind] = (kinds[kind] || 0) + count;
+    }
+    return {
+      redacted: true,
+      redacted_hits: hits,
+      redacted_kinds: kinds,
+      redacted_providers: [...new Set(redactHits.map((e) => e.provider_id))],
+    };
+  };
   const routingLogFields = () => {
     const reason = selectedCandidate?.selection_reason
       || candidates[0]?.selection_reason
@@ -144,6 +169,8 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
   try {
     for (let i = 0; i < candidates.length; i++) {
       const { provider, route, upstreamModel } = candidates[i];
+      // 健康度按「站点 × 上游模型」记：同站点的另一个条目不跟着一起冷却
+      const hUp = upstreamSuffix(model, upstreamModel);
       const isLast = i === candidates.length - 1;
       const attemptStart = Date.now();
 
@@ -154,20 +181,22 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       // 阈值不含 0：允许未达阈值时继续尝试下一候选；达到配置阈值说明上游在持续烧，切断。
       if (i > 0 && !providerId) {
         const prev = candidates[i - 1];
-        const prevStats = health.stats?.(prev.provider.id, model);
+        const prevStats = health.stats?.(prev.provider.id, model, upstreamSuffix(model, prev.upstreamModel));
         const consecutiveFailures = Number(prevStats?.consecutive_failures ?? 0);
         const threshold = health.failureThreshold;
-        if (consecutiveFailures >= threshold) {
-          break; // 断转移，进入最后的 all_candidates_exhausted 响应
+        const sameProviderDifferentUpstream = prev.provider.id === provider.id && prev.upstreamModel !== upstreamModel;
+        if (!sameProviderDifferentUpstream && consecutiveFailures >= threshold) {
+          break; // 保持跨 provider 的阈值截断；同 provider 的不同上游仍可作为独立 fallback
         }
       }
 
       // Optional non-blocking limits. Lazily attach the limiter so existing app
       // construction remains compatible and uncapped routes incur no queue.
+      // routeKey 带上上游模型：同一站点的两个条目各有自己的路由级并发上限。
       const limiter = app.concurrencyLimiter || (app.concurrencyLimiter = new ConcurrencyLimiter());
       const lease = limiter.acquire({
         providerId: provider.id,
-        routeKey: `${model}::${provider.id}`,
+          routeKey: `${model}::${provider.id}${hUp ? `::${hUp}` : ''}`,
         ...concurrencyLimits(provider, route),
       });
       if (!lease) {
@@ -179,7 +208,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       // 记录真正取得并发租约、实际准备请求的候选。放在 router 排序阶段会把
       // 因并发上限被跳过的第一名误记为已选中，长期扭曲 adaptive 公平性分数。
       if (cfg.gateway?.routing_strategy === 'adaptive') {
-        health.recordSelection?.(provider.id, model, attemptStart);
+        health.recordSelection?.(provider.id, model, attemptStart, hUp);
       }
       let released = false;
       const release = () => {
@@ -206,9 +235,19 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         // 用来覆盖网关/路由默认的 max_tokens 兜底。其它协议 encoder 忽略它。
         const encodeOpts = {
           defaultMaxTokens: route?.default_max_tokens ?? cfg.gateway?.default_max_tokens ?? 8192,
+          reasoningEffort: reasoningEffortFor(cfg, model),
         };
         const upstreamBody = encode(upstreamModel === model ? canonical : { ...canonical, model: upstreamModel }, encodeOpts);
-        result = await callProvider(provider, upstreamBody, { signal: clientGone.signal });
+        // 出站秘钥脱敏：这是**唯一**能拦住"明文 key 被发去中转站"的位置。
+        // 放在 encode 之后而不是 canonical 上，是因为编码会把 system / messages /
+        // tools 重新拼成目标协议的形状，只有最终要发出去的 body 才是真正会
+        // 出网的字节。每个候选内部各脱一次：开了脱敏的候选拿到占位符，没开的
+        // 候选仍然拿到原文（redactOutbound 返回的是新对象，不污染 canonical）。
+        const guarded = redactOutbound(upstreamBody, { provider, gateway: cfg.gateway });
+        if (guarded.stats?.hits) {
+          redactHits.push({ provider_id: provider.id, ...guarded.stats });
+        }
+        result = await callProvider(provider, guarded.body, { signal: clientGone.signal });
       } catch (err) {
         if (clientGone.signal.aborted) { release(); return; } // 是客户端主动断开，不是上游故障
         result = { ok: false, network: true, errorInfo: { kind: 'unexpected', retriable: true }, error: err };
@@ -221,7 +260,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         // 记了会把一个健康的 provider 推进指数冷却，把同模型的正常流量挤去
         // 故障转移。错误本身仍照常返回给客户端。
         if (!result.errorInfo?.clientCaused) {
-          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown', { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
+          health.recordFailure(provider.id, model, result.errorInfo?.kind || 'unknown', { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true, hUp);
         }
         attempts.push({
           provider_id: provider.id,
@@ -279,14 +318,14 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           const kind = typeof aggregateError?.code === 'string'
             ? aggregateError.code
             : 'stream_aggregate_failed';
-          health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
+          health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true, hUp);
           attempts.push({ provider_id: provider.id, status: result.status, kind });
           release();
           continue;
         }
         health.recordSuccess(provider.id, model, {
           duration_ms: Date.now() - attemptStart, cost: c.cost,
-        });
+        }, hUp);
         c.model = model; // 回显网关 ID，与非流式路径一致
         ledger?.record(model, provider.id, clientAgent, c.usage, { cost: c.cost });
         logs.add({ ...routingLogFields(),
@@ -294,6 +333,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           upstream_model: upstreamModel,
           attempts, final_status: 200, duration_ms: Date.now() - startedAt,
           stream_mismatch: 'upstream_stream_client_json',
+          ...redactLogFields(),
           cost: c.cost,
           ...usageLogFields(c.usage),
           ...finishReasonLogFields(c.finish_reason),
@@ -311,6 +351,8 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           upstreamRes: result.res, req, res, traceId, attempts, startedAt,
           clientGone, upstreamAbort: result.abort, idleMs: bodyIdleMs, clientAgent,
           onRelease: release, cooldownDisabled: route?.cooldown_disabled === true,
+          // 流式路径有自己的三处 logs.add，脱敏命中通过参数带过去。
+          redactLogFields: redactLogFields(),
         });
         return;
       }
@@ -334,13 +376,13 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
       if (!json) {
         const kind = jsonError?.code === 'BODY_TOO_LARGE' ? 'body_too_large'
           : bodyIdleTimedOut ? 'body_idle_timeout' : 'invalid_json';
-        health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true);
+        health.recordFailure(provider.id, model, kind, { duration_ms: Date.now() - attemptStart }, route?.cooldown_disabled === true, hUp);
         attempts.push({ provider_id: provider.id, status: result.status, kind });
         release();
         continue;
       }
       const cost = typeof json?.usage?.cost === 'number' ? json.usage.cost : null;
-      health.recordSuccess(provider.id, model, { duration_ms: Date.now() - attemptStart, cost });
+      health.recordSuccess(provider.id, model, { duration_ms: Date.now() - attemptStart, cost }, hUp);
       const c = RESPONSE_DECODERS[provider.type](json);
       // 上游响应里的 model 是它自己的真名（配了 upstream_model 时和客户端请求的
       // ID 不同），客户端只认识网关统一 ID，回显网关 ID 保持流式/非流式一致。
@@ -357,6 +399,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
           attempts, final_status: 200, duration_ms: Date.now() - startedAt, cost,
           stream: true, stream_mismatch: 'upstream_json_client_stream',
           text_length: (c.content || '').length,
+          ...redactLogFields(),
           ...usageLogFields(c.usage),
           ...finishReasonLogFields(c.finish_reason),
         });
@@ -375,6 +418,7 @@ export async function handleCanonicalRequest({ app, clientKind, canonical, req, 
         final_status: 200,
         duration_ms: Date.now() - startedAt,
         cost,
+        ...redactLogFields(),
         ...usageLogFields(c.usage),
         ...finishReasonLogFields(c.finish_reason),
         text_length: (c.content || '').length,
@@ -466,7 +510,7 @@ const IDLE_TIMEOUT_MS = 120000;
 async function forwardStream({
   app, clientKind, providerType, providerId, model, upstreamModel, upstreamRes, req, res,
   traceId, attempts, startedAt, clientGone, upstreamAbort, idleMs, clientAgent, onRelease, routingReason,
-  cooldownDisabled = false,
+  cooldownDisabled = false, redactLogFields = {},
 }) {
   const { health, logs, ledger } = app;
   idleMs = Number(idleMs) || IDLE_TIMEOUT_MS;
@@ -586,12 +630,13 @@ async function forwardStream({
       // 头已经发出去了，没法改状态码，但至少给客户端一个合法的收尾，
       // 否则 OpenAI SDK 会报 "Stream ended without finish_reason" 或干等超时
       finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'error' });
-      health.recordFailure(providerId, model, upstreamError, { duration_ms: Date.now() - startedAt }, cooldownDisabled);
+      health.recordFailure(providerId, model, upstreamError, { duration_ms: Date.now() - startedAt }, cooldownDisabled, upstreamSuffix(model, upstreamModel));
       logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
         trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
         attempts, final_status: 599, duration_ms: Date.now() - startedAt,
         first_chunk_ms: firstChunkMs,
         stream: true, error: upstreamError, text_length: textLength, cost,
+        ...redactLogFields,
         ...usageLogFields(ctx._finalUsage),
       });
       return;
@@ -604,7 +649,7 @@ async function forwardStream({
     // 表现为"Stream ended without finish_reason"——即使网关已经正确写出
     // 了带 finish_reason 的最后一个 chunk。
     finalizeStream(res, clientKind, ctx, encode, { finishSent, doneSent, reason: 'ok' });
-    health.recordSuccess(providerId, model, { duration_ms: Date.now() - startedAt, cost });
+    health.recordSuccess(providerId, model, { duration_ms: Date.now() - startedAt, cost }, upstreamSuffix(model, upstreamModel));
     ledger?.record(model, providerId, clientAgent, ctx._finalUsage, { cost });
     logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
@@ -612,6 +657,7 @@ async function forwardStream({
       attempts, final_status: 200, duration_ms: Date.now() - startedAt,
       first_chunk_ms: firstChunkMs,
       stream: true, text_length: textLength, cost,
+      ...redactLogFields,
       ...usageLogFields(ctx._finalUsage),
       ...finishReasonLogFields(finishReason),
     });
@@ -631,11 +677,12 @@ async function forwardStream({
     // idle 超时通过 abort 触发,异常会落进这个 catch:用 upstreamError 区分
     // "空闲超时"和一般的中断,面板上才分得清"上游卡死"和"连接被掐断"。
     const kind = upstreamError || 'stream_interrupted';
-    health.recordFailure(providerId, model, kind, { duration_ms: Date.now() - startedAt }, cooldownDisabled);
+    health.recordFailure(providerId, model, kind, { duration_ms: Date.now() - startedAt }, cooldownDisabled, upstreamSuffix(model, upstreamModel));
     logs.add({ routing_reason: routingReason || 'priority 模式：按配置 priority 顺序', selection_reason: routingReason || 'priority 模式：按配置 priority 顺序',
       trace_id: traceId, client_kind: clientKind, client_agent: clientAgent, model, provider_id: providerId,
       attempts, final_status: 599, duration_ms: Date.now() - startedAt,
       stream: true, error: kind, text_length: textLength, cost,
+      ...redactLogFields,
       ...usageLogFields(ctx._finalUsage),
     });
   } finally {
@@ -853,9 +900,14 @@ async function aggregateStreamToCanonical({ providerType, upstreamRes, clientGon
     throw err;
   }
 
+  // 兜底只在这一层做：解析层已把"上游不给名字"统一成缺失（不再塞占位名），
+  // 所以这里必须先用 ensureToolName 补名，再按"有没有 id/参数"判断是不是工具
+  // 调用。若照旧用 filter((x) => x.name) 过滤，畸形上游（全程不给 name）的工具
+  // 调用会被静默丢弃，客户端收到"finish_reason=tool_calls 却没有任何 tool_call"
+  // 的回合，静默空转。
   const tc = [...toolCalls.values()]
-    .filter((x) => x.name)
-    .map((x) => ({ id: x.id, name: x.name, arguments: x.arguments || '{}' }));
+    .filter((x) => x.name || x.id || x.arguments)
+    .map((x) => ({ id: x.id, name: ensureToolName(x.name), arguments: x.arguments || '{}' }));
   return {
     id, model, content,
     tool_calls: tc.length > 0 ? tc : null,

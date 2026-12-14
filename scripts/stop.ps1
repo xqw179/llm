@@ -1,4 +1,4 @@
-﻿# 安全停止 local-llm-gateway：只停止可确认属于本项目的 gateway / merge 反代 / 受管 CLIProxyAPI。
+﻿# 安全停止 local-llm-gateway：只停止可确认属于本项目的 gateway / Python 出口 / 受管 CLIProxyAPI。
 # 不要在当前唯一依赖本网关的 Agent 会话里单独运行本脚本；请改用 restart-background.ps1，
 # 它会在独立后台 Worker 中完成停启，避免停掉模型出口后无法继续执行启动步骤。
 #
@@ -213,15 +213,15 @@ function Find-GatewayStopProcess {
     return $Listener
 }
 
-function Test-MgwProcess {
+function Test-EgressProcess {
     param([object]$Process)
     if (-not $Process -or $Process.Name -notmatch '^pythonw?(?:\.exe)?$') { return $false }
-    if ($script:gatewayRuntime -and $script:gatewayRuntime.mgw_pid -and
-        [int]$script:gatewayRuntime.mgw_pid -eq [int]$Process.ProcessId) { return $true }
+    if ($script:gatewayRuntime -and $script:gatewayRuntime.egress_pid -and
+        [int]$script:gatewayRuntime.egress_pid -eq [int]$Process.ProcessId) { return $true }
     $commandLine = ([string]$Process.CommandLine) -replace '/', '\\'
-    $mgwEntry = [IO.Path]::GetFullPath((Join-Path $root 'vendor\mgw_proxy.py')) -replace '/', '\\'
-    # 只能停止本项目 vendor 脚本；另一个目录里同名 mgw_proxy.py 不属于本项目。
-    return $commandLine -match [regex]::Escape($mgwEntry)
+    $egressEntry = [IO.Path]::GetFullPath((Join-Path $root 'vendor\python_egress.py')) -replace '/', '\\'
+    # 只能停止本项目 vendor 脚本；另一个目录里同名 python_egress.py 不属于本项目。
+    return $commandLine -match [regex]::Escape($egressEntry)
 }
 
 function Stop-ProcessTree {
@@ -277,7 +277,7 @@ function Assert-SafeToStop {
         }
     }
     foreach ($process in Get-ListenerProcesses 8788) {
-        if (-not (Test-MgwProcess $process)) {
+        if (-not (Test-EgressProcess $process)) {
             throw "端口 8788 被无法确认的进程占用 (pid $($process.ProcessId), $($process.Name))；为避免误杀，未停止任何服务"
         }
     }
@@ -295,7 +295,7 @@ try {
     Assert-SafeToStop $gatewayPort
     $waitForManagedCliProxy = Test-ManagedCliProxyPidPresent
     if ($CheckOnly) {
-        Write-Host "[stop] check-only: gateway port $gatewayPort and merge/sidecar ownership checks passed"
+        Write-Host "[stop] check-only: gateway port $gatewayPort and python-egress ownership checks passed"
         exit 0
     }
 
@@ -306,7 +306,7 @@ try {
     Wait-PortFree $gatewayPort
 
     foreach ($process in Get-ListenerProcesses 8788) {
-        Stop-ProcessTree $process.ProcessId 'merge 反代 (port 8788)'
+        Stop-ProcessTree $process.ProcessId 'Python 出口 (port 8788)'
     }
     Wait-PortFree 8788
 

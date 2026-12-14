@@ -366,6 +366,31 @@ test('key / entry：相同 provider+model 复用同一条目', () => {
   ].sort());
 });
 
+test('key / entry：不同 upstream_model 有独立健康记录，空值仍兼容旧形状', () => {
+  const h = new HealthStore({ failureThreshold: 1, cooldownErrorMs: 100, now: () => 1000 });
+  h.recordFailure('p', 'group', 'network', {}, false, 'model-a');
+  h.recordSuccess('p', 'group', { duration_ms: 20 }, 'model-b');
+
+  assert.equal(h.key('p', 'group', 'model-a'), 'p::group::model-a');
+  assert.equal(h.key('p', 'group', 'group'), 'p::group');
+  assert.equal(h.stats('p', 'group', 'model-a').failures, 1);
+  assert.equal(h.stats('p', 'group', 'model-b').successes, 1);
+  assert.equal(h.isAvailable('p', 'group', 1000, 'model-a'), false);
+  assert.equal(h.isAvailable('p', 'group', 1000, 'model-b'), true);
+  assert.equal(Object.hasOwn(h.stats('p', 'group'), 'upstream_model'), false);
+});
+
+test('reset：指定 upstream 只删除该条目，模型 ID upstream 使用旧 key', () => {
+  const h = new HealthStore({ now: () => 1000 });
+  h.recordFailure('p', 'group', 'network', {}, false, 'model-a');
+  h.recordSuccess('p', 'group', {}, 'model-b');
+  h.recordFailure('p', 'group', 'network', {}, false, 'group');
+  h.reset('p', 'group', 'model-a');
+  assert.equal(h.stats('p', 'group', 'model-a').failures, 0);
+  assert.equal(h.stats('p', 'group', 'model-b').successes, 1);
+  assert.equal(h.stats('p', 'group').failures, 1);
+});
+
 test('cooldownUntil：未记录条目返回 0', () => {
   const h = new HealthStore({ now: () => 1000 });
   assert.equal(h.cooldownUntil('ghost', 'm'), 0);

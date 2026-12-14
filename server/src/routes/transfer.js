@@ -7,7 +7,7 @@
 //   避免导入旧快照悄悄覆盖新 key；显式 overwrite=true 才覆盖
 // - 导入的 provider 必须通过完整校验，和新建走同一套规则
 
-import { validateProviderConfig } from '../config/loader.js';
+import { validateProviderConfig, normalizeModelDefaults } from '../config/loader.js';
 
 const EXPORT_FORMAT = 'llm-local-transfer-v1';
 
@@ -29,12 +29,22 @@ export function buildTransferExport(cfg, { providerIds = null, includeSecrets = 
     if (kept.length > 0) routes[model] = kept;
   }
 
+  const modelDefaults = {};
+  for (const [model, defaults] of Object.entries(cfg.model_defaults || {})) {
+    if (Object.hasOwn(routes, model)) {
+      Object.defineProperty(modelDefaults, model, {
+        value: { ...defaults }, configurable: true, enumerable: true, writable: true,
+      });
+    }
+  }
+
   return {
     format: EXPORT_FORMAT,
     exported_at: new Date().toISOString(),
     include_secrets: includeSecrets,
     providers,
     routes,
+    model_defaults: modelDefaults,
   };
 }
 
@@ -53,6 +63,9 @@ function exportProvider(p, includeSecrets) {
     ['timeout_ms', p.timeout_ms],
     ['max_concurrency', p.max_concurrency],
     ['cost_usd', p.cost_usd],
+    // 三态：只有显式 true/false 才写；没表态的 provider 导出后再导入时
+    // 仍然继承目标网关的 gateway.redact_secrets。
+    ['redact_secrets', p.redact_secrets],
   ]) {
     if (value !== undefined && value !== null && value !== '') out[field] = value;
   }
@@ -98,10 +111,29 @@ export function validateTransferImport(payload, { existingIds = [], knownTypes =
   if (payload.routes && typeof payload.routes === 'object') {
     for (const [model, entries] of Object.entries(payload.routes)) {
       if (!Array.isArray(entries)) { errors.push(`模型 ${model} 的路由必须是数组`); continue; }
-      const kept = entries.filter((r) => r && typeof r === 'object' && allowed.has(r.provider_id));
+      const seen = new Set();
+      const kept = entries.filter((r) => {
+        if (!r || typeof r !== 'object' || !allowed.has(r.provider_id)) return false;
+        const upstream = typeof r.upstream_model === 'string' && r.upstream_model.trim()
+          ? r.upstream_model.trim() : model;
+        const key = JSON.stringify([r.provider_id, upstream]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
       if (kept.length > 0) routes[model] = kept;
       else if (entries.length > 0) errors.push(`模型 ${model} 的路由全部引用了未知 provider，已跳过`);
     }
   }
-  return { ok: errors.length === 0, providers: [...incoming.values()], routes, errors, skipped };
+  let modelDefaults = {};
+  try {
+    modelDefaults = normalizeModelDefaults(payload.model_defaults);
+  } catch (err) {
+    errors.push(`model_defaults 校验失败：${err.message}`);
+    modelDefaults = {};
+  }
+  for (const model of Object.keys(modelDefaults)) {
+    if (!Object.hasOwn(routes, model)) delete modelDefaults[model];
+  }
+  return { ok: errors.length === 0, providers: [...incoming.values()], routes, model_defaults: modelDefaults, errors, skipped };
 }

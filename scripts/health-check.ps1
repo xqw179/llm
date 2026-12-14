@@ -1,5 +1,5 @@
 ﻿# local-llm-gateway 启动后健康检查：探测网关 /api/ping、按配置检查 Merge 本机反代端口、CLIProxyAPI 端口。
-# 仅当配置存在启用的 loopback:8788 provider 时检查 Merge 本机反代端口；远端 merge.dev
+# 仅当配置存在启用且 egress="python" 的 provider 时检查 Python 出口端口
 # 直连模式不检查固定的本机 8788。由 start.ps1 / start-background.ps1 在启动网关前以隐藏窗口拉起（跑完自退），
 # 也可手动单独运行。结果追加写入 logs/health.log。
 #
@@ -22,7 +22,7 @@ $logFile = Join-Path $logDir 'health.log'
 $cfgPath = Join-Path $root 'config\providers.json'
 
 $cliproxyPort = 8317   # 与 cliproxy.ps1 保持一致
-$mergeMgwRequired = $false
+$egressRequired = $false
 
 # 只从 config/providers.json 读取网关端口，以及是否存在启用的 loopback:8788
 # provider；不输出配置内容（尤其是 header、key、token 或完整 URL）。读不到回退 17888。
@@ -42,7 +42,7 @@ if (Test-Path $cfgPath) {
                 $providerHost = $providerUri.Host.Trim('[', ']')
                 $isLoopback = $providerHost -in @('127.0.0.1', 'localhost', '::1')
                 if ($providerUri.Port -eq 8788 -and $isLoopback) {
-                    $mergeMgwRequired = $true
+                    $egressRequired = $true
                     break
                 }
             } catch {
@@ -115,18 +115,18 @@ function Get-HealthSnapshot {
     }
     $results += @{ Name = 'gateway'; Target = "127.0.0.1:$gatewayPort /api/ping"; Ok = $gwOk; Detail = $gwDetail }
 
-    # 2) 仅在存在启用的 loopback:8788 provider 时检查 merge 反代端口；
-    #    远端 merge.dev 由网关直接请求，不应因此探测固定的本机端口。
-    if ($mergeMgwRequired) {
-        # /__mgw_ping 需要 Node 持有的随机 token，外部脚本不读取或猜测该 token；
+    # 2) 仅在存在启用且 egress="python" 的 provider 时检查 Python 出口端口；
+    #    未标 egress=python 的 provider 由网关直接请求，不应因此探测固定的本机端口。
+    if ($egressRequired) {
+        # /__python_egress_ping 需要 Node 持有的随机 token，外部脚本不读取或猜测该 token；
         # 网关启动时负责校验身份，这里只报告 TCP 端口是否连通。
-        $mgwOk = Test-PortListening -Port 8788
-        $mgwDetail = if ($mgwOk) {
+        $egressOk = Test-PortListening -Port 8788
+        $egressDetail = if ($egressOk) {
             'port listening; identity checked by gateway startup'
         } else {
             'no listener; identity checked by gateway startup'
         }
-        $results += @{ Name = 'merge-mgw'; Target = '127.0.0.1:8788 tcp'; Ok = $mgwOk; Detail = $mgwDetail }
+        $results += @{ Name = 'python-egress'; Target = '127.0.0.1:8788 tcp'; Ok = $egressOk; Detail = $egressDetail }
     }
 
     # 3) CLIProxyAPI：端口在监听即视为健康（其 HTTP 端点需要鉴权，路由不对外承诺，不猜）

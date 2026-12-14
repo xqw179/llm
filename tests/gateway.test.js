@@ -1229,11 +1229,7 @@ test('空 api_key 的 provider：发给上游的请求不应带 Authorization �
   await fetch(`${baseUrl}/api/routes/anon-model`, { method: 'DELETE', headers: authHeaders() });
 });
 
-// ---- 免费档实时探测（如 OpenCode Zen 免登录模型的动态名单）----
-// fake upstream 的 /v1/models 固定返回 model-zeta/model-alpha/model-mid，
-// 且 chat completions 对匿名请求一律 200，所以三个模型都应落入 free 桶。
-
-test('probe-free：空 key 匿名上游可拉模型列表并逐个探活', async () => {
+test('常规模型扫描保留，已移除的匿名探测接口返回 404', async () => {
   await fetch(`${baseUrl}/api/providers`, {
     method: 'POST', headers: authHeaders(),
     body: JSON.stringify({ id: 'probe-src', type: 'openai-chat', base_url: `http://127.0.0.1:${FAKE_PORT}`, api_key: '', enabled: true }),
@@ -1245,13 +1241,7 @@ test('probe-free：空 key 匿名上游可拉模型列表并逐个探活', async
   assert.equal(lastReceivedRequests.models.authorization, null);
 
   const res = await fetch(`${baseUrl}/api/providers/probe-src/probe-free`, { method: 'POST', headers: authHeaders() });
-  assert.equal(res.status, 200);
-  const data = await res.json();
-  assert.equal(data.provider_id, 'probe-src');
-  assert.equal(data.scanned, 3);
-  assert.deepEqual(data.free, ['model-alpha', 'model-mid', 'model-zeta']);
-  assert.deepEqual(data.requires_key, []);
-  assert.deepEqual(data.unavailable, []);
+  assert.equal(res.status, 404);
 
   await fetch(`${baseUrl}/api/providers/probe-src`, { method: 'DELETE', headers: authHeaders() });
 });

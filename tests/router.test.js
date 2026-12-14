@@ -192,6 +192,45 @@ test('route 非 route 非数组、null、空对象都返回空数组', () => {
   assert.deepEqual(pickCandidates({ gateway: {}, providers: [], routes: null }, h, 'm'), []);
 });
 
+test('route 条目去重：只去掉同 provider + 同 upstream_model 的完全重复条目', () => {
+  const c = {
+    gateway: {},
+    providers: [{ id: 'a', enabled: true, type: 'openai-chat' }],
+    routes: { m: [
+      { provider_id: 'a', priority: 1, upstream_model: 'model-a' },
+      { provider_id: 'a', priority: 2, upstream_model: 'model-b' },
+      { provider_id: 'a', priority: 3, upstream_model: 'model-a' },
+    ] },
+  };
+  const h = new HealthStore({ now: () => 1000 });
+  const candidates = pickCandidates(c, h, 'm');
+  assert.equal(candidates.length, 2);
+  assert.deepEqual(candidates.map((x) => x.upstreamModel), ['model-a', 'model-b']);
+  const preview = previewRoute(c, h, 'm', 1000).candidates;
+  assert.equal(preview.length, 2);
+  assert.equal(preview.filter((x) => x.selected).length, 1);
+  assert.deepEqual(preview.map((x) => x.rank), [1, 2]);
+});
+
+test('previewRoute：同 provider 不同 upstream 的 available / stats / selected 独立', () => {
+  const c = {
+    gateway: { routing_strategy: 'priority' },
+    providers: [{ id: 'p', enabled: true, type: 'openai-chat' }],
+    routes: { m: [
+      { provider_id: 'p', priority: 1, upstream_model: 'model-a' },
+      { provider_id: 'p', priority: 2, upstream_model: 'model-b' },
+    ] },
+  };
+  const h = new HealthStore({ failureThreshold: 1, cooldownErrorMs: 10000, now: () => 1000 });
+  h.recordFailure('p', 'm', 'network', {}, false, 'model-a');
+  h.recordSuccess('p', 'm', { duration_ms: 20 }, 'model-b');
+  const rows = previewRoute(c, h, 'm', 1000).candidates;
+  assert.deepEqual(rows.map((x) => x.available), [false, true]);
+  assert.deepEqual(rows.map((x) => x.failures), [1, 0]);
+  assert.deepEqual(rows.map((x) => x.successes), [0, 1]);
+  assert.deepEqual(rows.map((x) => x.selected), [false, true]);
+});
+
 test('route 条目为 null/undefined 时被过滤', () => {
   const c = {
     gateway: {},

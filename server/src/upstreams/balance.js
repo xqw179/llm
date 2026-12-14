@@ -9,8 +9,10 @@
 //     pie 支持；just/go 返回 hard_limit=1亿（无限量占位，无法反映真实剩余）。
 //   - xqapi /v1/credits：直接给 balance/total_balance（credits 单位）。
 //   - merge、1pkapi、nvidia：所有候选端点 404，不支持余额查询。
+//     （merge provider 已于 2026-11 移除，口径保留供后续接同类站点参考。）
 
 import { resolveProviderSecrets } from '../security/secrets.js';
+import { egressRequest } from '../core/python-egress.js';
 
 const TIMEOUT_MS = 15000;
 
@@ -31,7 +33,8 @@ async function fetchJson(url, provider, { method = 'GET' } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(url, { method, headers, signal: controller.signal });
+    const egress = egressRequest(provider, url, headers);
+    const res = await fetch(egress.url, { method, headers: egress.headers, signal: controller.signal });
     const text = await res.text().catch(() => '');
     return { status: res.status, text, ok: res.ok };
   } catch (err) {
@@ -114,10 +117,6 @@ export async function fetchProviderBalance(provider) {
   const v1Base = base.endsWith('/v1') ? base : base + '/v1';
   const rootBase = base.endsWith('/v1') ? base.slice(0, -3) : base;
 
-  // merge 走本地反代（base_url 已是 http://127.0.0.1:8788/v1），实测所有余额端点 404
-  if (provider.id === 'merge' || /merge\.dev|127\.0\.0\.1:8788/.test(provider.base_url)) {
-    return { ok: false, not_supported: true, message: 'Merge Gateway 不开放余额查询接口' };
-  }
   // 1pkapi、nvidia 实测全 404
   if (/1pkapi\.com/.test(provider.base_url)) {
     return { ok: false, not_supported: true, message: '1pkapi 不提供余额查询接口' };

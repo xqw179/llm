@@ -1,5 +1,5 @@
-# AI生成
 #!/usr/bin/env bash
+# AI生成
 # Stop local-llm-gateway started by scripts/start-background.sh.
 # Uses the PID file written at startup; SIGTERM first, SIGKILL as fallback.
 set -euo pipefail
@@ -33,24 +33,24 @@ runtime_pid() {
   grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$RUNTIME_FILE" 2>/dev/null | head -n 1 | grep -o '[0-9]*$' || true
 }
 
-runtime_mgw_pid() {
+runtime_egress_pid() {
   if [[ ! -f "$RUNTIME_FILE" ]]; then
     printf ''
     return 0
   fi
-  grep -o '"mgw_pid"[[:space:]]*:[[:space:]]*[0-9]*' "$RUNTIME_FILE" 2>/dev/null | head -n 1 | grep -o '[0-9]*$' || true
+  grep -o '"egress_pid"[[:space:]]*:[[:space:]]*[0-9]*' "$RUNTIME_FILE" 2>/dev/null | head -n 1 | grep -o '[0-9]*$' || true
 }
 
-# 清理 8788 端口上残留的 mgw_proxy.py 进程（孤儿 sidecar）。
-# 优先用 runtime 中的 mgw_pid；再扫 lsof 兜底找 mgw_proxy.py。
-cleanup_mgw_proxy() {
-  local mgw_pid=""
-  mgw_pid=$(runtime_mgw_pid)
-  if [[ -n "$mgw_pid" ]] && pid_alive "$mgw_pid"; then
-    echo "[stop] 停止 mgw_proxy sidecar (pid $mgw_pid)"
-    stop_pid "$mgw_pid" "mgw-proxy"
+# 清理 8788 端口上残留的 python_egress.py 进程（孤儿 sidecar）。
+# 优先用 runtime 中的 egress_pid；再扫 lsof 兜底找 python_egress.py。
+cleanup_python_egress() {
+  local egress_pid=""
+  egress_pid=$(runtime_egress_pid)
+  if [[ -n "$egress_pid" ]] && pid_alive "$egress_pid"; then
+    echo "[stop] 停止 python_egress sidecar (pid $egress_pid)"
+    stop_pid "$egress_pid" "python-egress"
   fi
-  # 兜底：扫描 8788 端口上仍残留的 mgw_proxy.py 进程
+  # 兜底：扫描 8788 端口上仍残留的 python_egress.py 进程
   if command -v lsof >/dev/null 2>&1; then
     local orphan_pid
     orphan_pid=$(lsof -ti :8788 2>/dev/null || true)
@@ -110,6 +110,28 @@ if [[ -z "$TARGET_PID" ]]; then
     echo "[stop] 清理残留的 runtime 清单"
     rm -f "$RUNTIME_FILE"
   fi
+  # pid 文件只由 start-background.sh 写入。用 launchd 托管时根本没有这个文件
+  # （KeepAlive 拉起、由 launchctl 管生命周期），旧版这里会直接报「未在运行」，
+  # 而实际上端口仍被占用——用户随后执行 start.sh 只会得到「端口已被占用」。
+  # 先探测 launchd，把真实情况说清楚，而不是给出误导性结论。
+  LAUNCHD_LABEL="com.xiaoxu.llm-local.gateway"
+  LAUNCHD_PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
+  if command -v launchctl >/dev/null 2>&1 && launchctl list 2>/dev/null | grep -q "$LAUNCHD_LABEL"; then
+    echo "[stop] local-llm-gateway 由 launchd 托管（${LAUNCHD_LABEL}），pid 文件方式管不到它。"
+    echo "[stop] 当前是运行状态，请改用："
+    echo "         launchctl unload $LAUNCHD_PLIST   # 停止"
+    echo "         launchctl load   $LAUNCHD_PLIST   # 启动"
+    exit 1
+  fi
+  # 兜底：端口被占但认不出是谁（手动前台启动、别的副本等），同样要说清楚。
+  if command -v lsof >/dev/null 2>&1; then
+    HEAD_PID=$(lsof -ti :17888 2>/dev/null | head -n 1 || true)
+    if [[ -n "$HEAD_PID" ]]; then
+      echo "[stop] 端口 17888 仍被 pid $HEAD_PID 占用（不是本脚本启动的实例）。"
+      echo "[stop] 如果确认要停：kill -TERM $HEAD_PID"
+      exit 1
+    fi
+  fi
   echo "[stop] local-llm-gateway 未在运行"
   exit 0
 fi
@@ -120,8 +142,8 @@ else
   echo "[stop] 警告: pid $TARGET_PID 未能停止；请手动检查 (kill -0 $TARGET_PID)"
 fi
 
-# 清理 mgw_proxy sidecar（8788 端口），避免孤儿进程阻塞下次启动
-cleanup_mgw_proxy
+# 清理 python_egress sidecar（8788 端口），避免孤儿进程阻塞下次启动
+cleanup_python_egress
 
 rm -f "$PID_FILE"
 if [[ -f "$RUNTIME_FILE" ]]; then

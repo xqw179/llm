@@ -79,19 +79,19 @@ if tcp_listening "$GATEWAY_PORT"; then
 fi
 echo "[start-background] gateway port $GATEWAY_PORT is free"
 
-# 清理 8788 端口上残留的 mgw_proxy.py 孤儿进程。
+# 清理 8788 端口上残留的 python_egress.py 孤儿进程。
 # 网关每次启动会生成新的 sidecar 身份令牌，旧进程的令牌不匹配会导致
 # 身份校验失败、网关拒绝启动。必须在启动前清掉旧 sidecar。
-MGW_PORT=8788
-if tcp_listening "$MGW_PORT"; then
+EGRESS_PORT=8788
+if tcp_listening "$EGRESS_PORT"; then
   if command -v lsof >/dev/null 2>&1; then
-    stale_mgw_pid=$(lsof -ti :"$MGW_PORT" 2>/dev/null || true)
-    if [[ -n "$stale_mgw_pid" ]]; then
-      echo "[start-background] 发现 8788 端口残留进程 (pid $stale_mgw_pid)，正在清理..."
-      kill -TERM "$stale_mgw_pid" 2>/dev/null || true
+    stale_egress_pid=$(lsof -ti :"$EGRESS_PORT" 2>/dev/null || true)
+    if [[ -n "$stale_egress_pid" ]]; then
+      echo "[start-background] 发现 8788 端口残留进程 (pid $stale_egress_pid)，正在清理..."
+      kill -TERM "$stale_egress_pid" 2>/dev/null || true
       sleep 1
-      if gateway_pid_alive "$stale_mgw_pid"; then
-        kill -KILL "$stale_mgw_pid" 2>/dev/null || true
+      if gateway_pid_alive "$stale_egress_pid"; then
+        kill -KILL "$stale_egress_pid" 2>/dev/null || true
         sleep 0.5
       fi
       echo "[start-background] 已清理 8788 端口残留进程"

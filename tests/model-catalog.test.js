@@ -35,11 +35,11 @@ test('模型目录扫描限制并发，且只持久化安全字段', async () =>
   assert.equal(catalogView(catalog.entries()).models.length, 2);
 });
 
-test('目录 API 提供首页三类模型和 sidecar 阻塞原因', async () => {
+test('目录 API 提供首页三类模型和 Python 出口状态', async () => {
   const dir = tempDir();
   const app = createApp({
     gateway: { host: '127.0.0.1', port: 0, local_api_key: 'test-key', max_log_entries: 10 },
-    providers: [{ id: 'p', name: 'P', type: 'openai-chat', base_url: 'http://127.0.0.1:8788', api_key: '', enabled: true }],
+    providers: [{ id: 'p', name: 'P', type: 'openai-chat', base_url: 'https://api.example.com/v1', api_key: '', enabled: true, egress: 'python' }],
     routes: { registered: [{ provider_id: 'p', priority: 1, enabled: true }] },
   }, { configPath: path.join(dir, 'providers.json'), ledgerPath: path.join(dir, 'ledger.json'), catalogPath: path.join(dir, 'model-catalog.json') });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -52,7 +52,7 @@ test('目录 API 提供首页三类模型和 sidecar 阻塞原因', async () => 
     assert.deepEqual(body.healthy_models, [], '未实际成功请求的已注册模型不能标为健康');
     assert.equal(body.sidecar.required, true);
     assert.ok(['online', 'offline'].includes(body.sidecar.status));
-    assert.match(body.sidecar.reason, /sidecar|8788/);
+    assert.match(body.sidecar.reason, /sidecar|8788|Python 出口/);
 
     app.health.recordSuccess('p', 'registered', { duration_ms: 12 });
     const verified = await fetch(`http://127.0.0.1:${server.address().port}/api/overview`, { headers: { Authorization: 'Bearer test-key' } });

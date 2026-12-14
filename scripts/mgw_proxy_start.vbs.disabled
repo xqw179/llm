@@ -1,7 +1,0 @@
-' Merge Gateway 反代无窗口启动器
-' 开机自启：本文件放在启动文件夹即可
-' 手动运行：双击本文件
-Set sh = CreateObject("WScript.Shell")
-' 后台启动 pythonw（无窗口版）运行反代脚本
-sh.Run """D:\Python312\pythonw.exe"" ""D:\workspace\mgw_proxy.py"" 8788", 0, False
-Set sh = Nothing

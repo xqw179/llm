@@ -1,4 +1,5 @@
 import { isRoutable } from './healthState.js';
+import { normalizeUpstreamModel } from './routeIdentity.js';
 
 // 模型卡收起态的路由链摘要：一行里要同时回答「挂了几个站、谁在扛量、还能不能打出去」。
 // 无 DOM 依赖，tests/routeChain.test.js 可直接跑。
@@ -12,15 +13,23 @@ import { isRoutable } from './healthState.js';
 //   4. usable 只说「能不能发出去」，不说「发出去会不会成」。degraded（连续失败
 //      但尚未冷却）照样能发，所以单独计数：全部候选都在连续失败时给 atRisk，
 //      这是「绿灯但一直在挂」的唯一可见信号。
-export function summarizeRouteChain(list, providers, healthOf) {
+//
+// 同一站点可能挂多个上游模型（同一个 provider_id 出现多次）：items 带 key
+// （provider + upstream），active 仍是 provider_id 以便旧调用方/样式沿用，
+// 但「哪一条是首选」要看 activeKey。
+export function summarizeRouteChain(list, providers, healthOf, model = '') {
   const known = new Set(providers.map((p) => p.id));
   const items = list.map((r) => {
     const gone = !known.has(r.provider_id);
+    const upstream = normalizeUpstreamModel(model, r.upstream_model);
     return {
       provider_id: r.provider_id,
+      upstream_model: upstream,
+      // 同 provider 多上游时唯一：provider::upstream
+      key: `${r.provider_id}::${upstream}`,
       enabled: r.enabled !== false,
       gone,
-      health: gone ? { className: 'unknown', label: 'provider 已删除' } : healthOf(r.provider_id),
+      health: gone ? { className: 'unknown', label: 'provider 已删除' } : healthOf(r.provider_id, upstream || undefined),
     };
   });
   const first = items.find((i) => i.enabled && !i.gone);
@@ -31,6 +40,7 @@ export function summarizeRouteChain(list, providers, healthOf) {
   return {
     items,
     active: first ? first.provider_id : null,
+    activeKey: first ? first.key : null,
     usable,
     healthy,
     degraded,

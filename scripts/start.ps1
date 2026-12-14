@@ -12,8 +12,8 @@ $ownsLock = $false
 
 function Assert-ProxyEnvironment {
     if ($env:LOCAL_LLM_GATEWAY_NETWORK_MODE -eq 'split') {
-        if (-not $env:LOCAL_LLM_GATEWAY_MGW_PROXY) {
-            throw '分流模式缺少 LOCAL_LLM_GATEWAY_MGW_PROXY'
+        if (-not $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY) {
+            throw '分流模式缺少 LOCAL_LLM_GATEWAY_EGRESS_PROXY'
         }
         if ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:NODE_USE_ENV_PROXY -eq '1') {
             throw '分流模式要求 Node 网关代理变量为空'
@@ -64,7 +64,7 @@ try {
 
     try {
         # 健康检查异步跑：结果写入 logs/health.log，控制台继续留给网关日志。
-        # 网关起来后 mgw(8788) 才会被拉起，所以给 30s 轮询窗口。
+        # 网关起来后 Python 出口(8788) 才会被拉起，所以给 30s 轮询窗口。
         $healthScript = Join-Path $PSScriptRoot 'health-check.ps1'
         Start-Process -FilePath 'powershell.exe' `
             -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$healthScript`"") `

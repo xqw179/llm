@@ -84,11 +84,17 @@ export default function ProvidersPage() {
   // 老版本存过 '1'（按类型）/'0'（不分组），进来时迁移。
   const [view, setView] = useState(() => {
     const stored = localStorage.getItem('llgw_group_providers');
-    return stored === '1' ? 'type' : stored === '0' ? 'none' : 'site';
+    return stored === '1' || stored === 'type' ? 'type' : stored === '0' || stored === 'none' ? 'none' : 'site';
   });
+  function changeView(next) {
+    setView(next);
+    localStorage.setItem('llgw_group_providers', next);
+  }
   const [balance, setBalance] = useState({}); // { [providerId]: { loading, data, error } }
   const [providerFilter, setProviderFilter] = useState('');
   const [providerStatus, setProviderStatus] = useState('all');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [deleting, setDeleting] = useState(false);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   // { [providerId]: { successes, failures, latencySum, latencyN, cooling } }
@@ -167,6 +173,7 @@ export default function ProvidersPage() {
       const next = await api.listProviders();
       if (seq !== reloadSeq.current) return;
       setProviders(next);
+      setSelectedIds((prev) => new Set(next.filter((p) => prev.has(p.id)).map((p) => p.id)));
       setListError('');
       loadHealth();
     } catch (e) {
@@ -294,6 +301,12 @@ export default function ProvidersPage() {
       const rawCost = String(form.cost_usd ?? '').trim();
       if (rawCost === '') { if (editingId) payload.cost_usd = ''; else delete payload.cost_usd; }
       else payload.cost_usd = Number(rawCost);
+      // 秘钥脱敏三态：'inherit' 表示跟随网关默认，提交 null 让后端清掉字段；
+      // 'on'/'off' 落成真正的布尔值。不能把 'inherit' 这串字符串发上去，
+      // 后端校验只收布尔值或 null。
+      if (payload.redact_secrets === 'on') payload.redact_secrets = true;
+      else if (payload.redact_secrets === 'off') payload.redact_secrets = false;
+      else payload.redact_secrets = null;
       if (editingId) {
         const savedId = editingId;
         const saved = await api.updateProvider(editingId, payload);
@@ -347,21 +360,44 @@ export default function ProvidersPage() {
     }
   }
 
-  async function remove(id) {
+  async function remove(ids) {
+    if (deleting || !ids.length) return;
+    const count = ids.length;
     if (!(await confirmAction({
-      title: '删除 provider',
-      message: `删除 provider "${id}"？同时会从所有 model routes 中移除它。`,
+      title: count === 1 ? '删除 provider' : `批量删除 ${count} 个 provider`,
+      message: (
+        <>
+          确认删除以下 {count} 个 provider？此操作无法撤销。
+          <ul className="provider-delete-list">
+            {ids.map((id) => <li key={id}><code>{id}</code></li>)}
+          </ul>
+          将同步移除相关路由候选。失去全部候选的模型路由也会被删除。
+        </>
+      ),
       danger: true,
       confirmText: '删除',
     }))) return;
+
+    setDeleting(true);
     try {
-      await api.deleteProvider(id); // 服务端 204，无响应体
+      // 每次 DELETE 都会写同一份配置，串行执行，整批只刷新一次。
+      const failed = [];
+      for (const id of ids) {
+        try {
+          await api.deleteProvider(id);
+        } catch (e) {
+          failed.push({ id, message: e.message });
+        }
+      }
       await reload();
-      // 删除是破坏性操作，成功后必须给出确认回执：以前删完只剩列表少一行，
-      // 用户无法分辨「删掉了」和「点了没反应」。
-      toast.ok(`已删除 ${id}，相关路由候选已同步移除`);
-    } catch (e) {
-      toast.err(e.message);
+      if (failed.length) {
+        const first = failed[0];
+        toast.err(`已删除 ${count - failed.length} 个，失败 ${failed.length} 个：${first.id}（${first.message}）${failed.length > 1 ? '等' : ''}`);
+      } else {
+        toast.ok(`已删除 ${count === 1 ? ids[0] : `${count} 个 provider`}，相关路由候选已同步移除`);
+      }
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -436,7 +472,7 @@ export default function ProvidersPage() {
     if (action === 'balance') fetchBalance(provider.id);
     if (action === 'copy-key') copyProviderKey(provider.id);
     if (action === 'unblock') unblockProvider(provider);
-    if (action === 'delete') remove(provider.id);
+    if (action === 'delete') remove([provider.id]);
   }
 
   // 换 key 后立刻恢复调度：只解熔断不动历史统计。失败直接抛给 toast，
@@ -481,6 +517,36 @@ export default function ProvidersPage() {
         : providerStatus === 'enabled' ? !!p.enabled : !p.enabled);
     return matchesText && matchesStatus;
   });
+
+  // 删除目标始终与当前筛选结果取交集；视图切换和折叠不改变筛选范围。
+  const selected = filteredProviders.filter((p) => selectedIds.has(p.id)).map((p) => p.id);
+  const selectionDisabled = deleting || listLoading || !!listError;
+
+  function selectionBox(items, label) {
+    const count = items.filter((p) => selectedIds.has(p.id)).length;
+    return (
+      <input
+        type="checkbox"
+        className="provider-check"
+        aria-label={label}
+        title={label}
+        disabled={selectionDisabled || !items.length}
+        checked={count > 0 && count === items.length}
+        ref={(el) => { if (el) el.indeterminate = count > 0 && count < items.length; }}
+        onChange={(e) => {
+          const checked = e.target.checked;
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const { id } of items) {
+              if (checked) next.add(id);
+              else next.delete(id);
+            }
+            return next;
+          });
+        }}
+      />
+    );
+  }
 
   // 缺失协议基于全量配置计算，过滤只影响展示，避免搜索结果改变实际操作语义。
   const allSiteGroups = groupProviders(providers);
@@ -627,9 +693,15 @@ export default function ProvidersPage() {
             className="provider-search"
             placeholder="搜索 ID / 名称 / 域名 / Key 指纹"
             value={providerFilter}
-            onChange={(e) => setProviderFilter(e.target.value)}
+            disabled={deleting}
+            onChange={(e) => { setProviderFilter(e.target.value); setSelectedIds(new Set()); }}
           />
-          <select value={providerStatus} onChange={(e) => setProviderStatus(e.target.value)} title="筛选 provider 状态">
+          <select
+            title="筛选 provider 状态"
+            value={providerStatus}
+            disabled={deleting}
+            onChange={(e) => { setProviderStatus(e.target.value); setSelectedIds(new Set()); }}
+          >
             <option value="all">全部状态</option>
             <option value="enabled">仅启用</option>
             <option value="disabled">仅禁用</option>
@@ -664,6 +736,26 @@ export default function ProvidersPage() {
       <p className="providers-hint">
         同一个中转站支持多种协议：新增时勾选多个类型一次建齐；事后补协议用行内「添加类型」，换账号才用「复制」。
       </p>
+      <div className="row provider-bulk-toolbar" role="group" aria-label="批量操作">
+        <label className="row">
+          {selectionBox(filteredProviders, '全选当前筛选结果')}
+          全选当前筛选结果（{filteredProviders.length}）
+        </label>
+        <span aria-live="polite">已选 {selected.length} 个</span>
+        {selected.length > 0 && (
+          <button type="button" className="btn secondary" disabled={deleting} onClick={() => setSelectedIds(new Set())}>
+            清空选择
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn danger"
+          disabled={selectionDisabled || !selected.length}
+          onClick={() => remove(selected)}
+        >
+          {deleting ? '删除中…' : '批量删除'}
+        </button>
+      </div>
 
       {view === 'site' && listLoading && (
         <div className="card site-cards site-cards-loading">
@@ -699,6 +791,7 @@ export default function ProvidersPage() {
               {isSectionOpen(s) && (
                 <SiteCards
                   groups={s.groups}
+                  selectionBox={selectionBox}
                   healthById={healthById}
                   onEdit={startEdit}
                   onAction={handleProviderAction}
@@ -756,6 +849,7 @@ export default function ProvidersPage() {
                   p.auth_blocked ? 'provider-row-blocked' : null].filter(Boolean).join(' ') || undefined}>
                   <td>
                     <span className="row provider-cell-nowrap">
+                      {selectionBox([p], `选择 provider ${p.id}`)}
                       {p.id}
                       <CopyButton text={p.id} title="复制 ID" />
                     </span>
@@ -1036,6 +1130,45 @@ export default function ProvidersPage() {
                 : form.network === 'proxy'
                   ? '该主机会从直连白名单里剔除，强制经过网关代理。重启网关后生效。'
                   : '继承全局 network_mode；需要单独绕开代理时选「直连」。'}
+            </span>
+          </div>
+          <div className="form-grid">
+            <label>出站实现</label>
+            <select
+              value={form.egress || 'node'}
+              onChange={(e) => setForm({ ...form, egress: e.target.value })}
+            >
+              <option value="node">Node 直发（默认）</option>
+              <option value="python">Python 出口（sidecar 代发）</option>
+            </select>
+          </div>
+          <div className="form-grid">
+            <label></label>
+            <span className="form-hint">
+              {form.egress === 'python'
+                ? '该上游由本机 Python 出口代发（需网关已拉起 8788）。适合 Node 直连被站点防护拦截、或经代理读流被掐断的上游。'
+                : '用网关自身的 fetch 直接请求上游；出站代理由上面的「出站网络」和全局网络模式决定。'}
+            </span>
+          </div>
+          <div className="form-grid">
+            <label>秘钥脱敏</label>
+            <select
+              value={form.redact_secrets || 'inherit'}
+              onChange={(e) => setForm({ ...form, redact_secrets: e.target.value })}
+            >
+              <option value="inherit">跟随网关默认</option>
+              <option value="on">开启：出站前替换成 [REDACTED:…]</option>
+              <option value="off">关闭：原文照发</option>
+            </select>
+          </div>
+          <div className="form-grid">
+            <label></label>
+            <span className="form-hint">
+              {form.redact_secrets === 'on'
+                ? '发往该上游的请求里，API key / 私钥块 / 连接串密码会被换成 [REDACTED:类型]。模型能看到结构，但看不到原值。'
+                : form.redact_secrets === 'off'
+                  ? '明文凭据会原样发到该上游；只对完全可信的自建上游这么设。'
+                  : '继承「设置 → 网关 → 出站秘钥脱敏」的总开关；默认关闭。'}
             </span>
           </div>
           <div className="form-grid">

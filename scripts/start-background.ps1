@@ -16,8 +16,8 @@ if (-not (Test-Path $logDir -PathType Container)) { New-Item -ItemType Directory
 
 function Assert-ProxyEnvironment {
     if ($env:LOCAL_LLM_GATEWAY_NETWORK_MODE -eq 'split') {
-        if (-not $env:LOCAL_LLM_GATEWAY_MGW_PROXY) {
-            throw '分流模式缺少 LOCAL_LLM_GATEWAY_MGW_PROXY'
+        if (-not $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY) {
+            throw '分流模式缺少 LOCAL_LLM_GATEWAY_EGRESS_PROXY'
         }
         if ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:NODE_USE_ENV_PROXY -eq '1') {
             throw '分流模式要求 Node 网关代理变量为空'

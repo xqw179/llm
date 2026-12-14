@@ -23,7 +23,8 @@ test.beforeEach(async ({ page }) => {
 test('查看 provider、扫描模型、配置路由并完成测试请求', async ({ page }) => {
   await page.goto(baseURL);
   await expect(page.getByRole('heading', { name: '首页总览' })).toBeVisible();
-  await expect(page.getByText('已注册路由模型', { exact: true })).toBeVisible();
+  await page.getByText('模型目录与路由配置', { exact: true }).click();
+  await expect(page.locator('.overview-section-title').first()).toContainText('已注册路由模型');
   await expect(page.getByText('路由策略：')).toBeVisible();
   await expect(page.getByLabel('路由策略')).toHaveValue('priority');
   await page.getByLabel('路由策略').selectOption('adaptive:latency');
@@ -66,7 +67,9 @@ test('查看 provider、扫描模型、配置路由并完成测试请求', async
   await expect(page.locator('.test-result-card')).toContainText('E2E OK');
 
   await page.getByRole('button', { name: '首页总览' }).click();
-  await expect(page.locator('.trust-chip.verified', { hasText: 'demo-model' })).toBeVisible();
+  await page.getByText('模型目录与路由配置', { exact: true }).click();
+  await expect(page.locator('.overview-model-group').last()).toContainText('demo-model');
+  await page.locator('.routing-details > summary').click();
   await expect(page.locator('.routing-preview-row', { hasText: 'demo-model' })).toContainText('当前首选');
     const demoPreview = page.locator('.routing-preview-row', { hasText: 'demo-model' });
     await expect(demoPreview.getByText('候选 Provider')).toBeVisible();

@@ -18,6 +18,11 @@ function sampleConfig() {
       'claude': [{ provider_id: 'beta', priority: 1, enabled: true }],
       'orphan-model': [{ provider_id: 'delta', priority: 1, enabled: true }],
     },
+    model_defaults: {
+      'gpt-4o': { reasoning_effort: 'high' },
+      claude: { reasoning_effort: 'medium' },
+      'orphan-model': { reasoning_effort: 'low' },
+    },
   };
 }
 
@@ -31,6 +36,7 @@ test('导出：默认脱敏，密钥不出现', () => {
     { provider_id: 'alpha', priority: 1, enabled: true },
     { provider_id: 'beta', priority: 2, enabled: true },
   ]);
+  assert.deepEqual(out.model_defaults, { 'gpt-4o': { reasoning_effort: 'high' }, claude: { reasoning_effort: 'medium' } });
 });
 
 test('导出：${ENV} 引用在脱敏模式下给出变量名提示', () => {
@@ -53,6 +59,7 @@ test('导出：ids 过滤只导出指定 provider，路由只保留涉及的模�
   assert.equal(out.providers[0].id, 'alpha');
   // gpt-4o 挂了 alpha+beta，过滤后只留 alpha 一条
   assert.deepEqual(out.routes['gpt-4o'], [{ provider_id: 'alpha', priority: 1, enabled: true }]);
+  assert.deepEqual(out.model_defaults, { 'gpt-4o': { reasoning_effort: 'high' } }, '只导出本次导出的模型默认值');
   // claude 只挂 beta，beta 不在导出范围 -> 不导出
   assert.ok(!('claude' in out.routes));
 });
@@ -73,6 +80,10 @@ test('导入：校验通过', () => {
   assert.equal(result.ok, true);
   assert.equal(result.providers.length, 3);
   assert.deepEqual(Object.keys(result.routes), ['gpt-4o', 'claude']);
+  assert.deepEqual(result.model_defaults, {
+    'gpt-4o': { reasoning_effort: 'high' },
+    claude: { reasoning_effort: 'medium' },
+  });
   assert.equal(result.errors.length, 0);
 });
 
@@ -111,6 +122,27 @@ test('导入：文件内 provider id 重复报错', () => {
   assert.equal(result.ok, false);
   assert.equal(result.providers.length, 1);
   assert.match(result.errors[0], /provider id 重复/);
+});
+
+test('导入：同 provider 的不同 upstream 保留，完全相同的 provider+upstream 合并时仅追加一次', () => {
+  const payload = buildTransferExport(sampleConfig(), { includeSecrets: true });
+  payload.routes['gpt-4o'] = [
+    { provider_id: 'alpha', priority: 1, enabled: true, upstream_model: 'up-a' },
+    { provider_id: 'alpha', priority: 2, enabled: true, upstream_model: 'up-b' },
+    { provider_id: 'alpha', priority: 3, enabled: true, upstream_model: 'up-a' },
+  ];
+  const result = validateTransferImport(payload, { existingIds: [] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.routes['gpt-4o'].map((r) => r.upstream_model), ['up-a', 'up-b']);
+});
+
+test('导入：无路由模型的 defaults 不导入', () => {
+  const payload = buildTransferExport(sampleConfig(), { includeSecrets: true });
+  payload.model_defaults.ghost = { reasoning_effort: 'high' };
+  delete payload.routes.ghost;
+  const result = validateTransferImport(payload, { existingIds: [] });
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(result.model_defaults, 'ghost'), false);
 });
 
 test('导入：路由全部引用未知 provider 时跳过并报错', () => {

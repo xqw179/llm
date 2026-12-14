@@ -9,7 +9,7 @@
 //   node scripts/codex-quota.mjs                # 查当前用量
 //   node scripts/codex-quota.mjs --json         # 输出原始 JSON
 //
-// 需要能连 chatgpt.com：默认走 gateway.mgw_proxy（10808），可用 --proxy 覆盖。
+// 需要能连 chatgpt.com：默认走 gateway.egress_proxy（10808），可用 --proxy 覆盖。
 
 import fs from 'node:fs';
 import path from 'node:path';

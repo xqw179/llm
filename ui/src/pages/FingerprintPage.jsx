@@ -49,7 +49,10 @@ export default function FingerprintPage() {
   const [enabled, setEnabled] = useState(true);
   const [model, setModel] = useState('');
   const [targets, setTargets] = useState([]);
-  const [providerId, setProviderId] = useState('');
+  // 目标身份 = 站点 + 上游模型：同一站点在同一个模型下可以挂多个上游，
+  // 只存 provider_id 无法区分下拉项，也无法告诉服务端要检测哪一条。
+  const [targetId, setTargetId] = useState('');
+  const target = targets.find((t) => t.target_id === targetId) || null;
   const [rounds, setRounds] = useState(1);
   const [tokenizer, setTokenizer] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -83,13 +86,15 @@ export default function FingerprintPage() {
   }, [status?.running, status?.queued]);
 
   useEffect(() => {
-    if (!model) { setTargets([]); setProviderId(''); return; }
+    if (!model) { setTargets([]); setTargetId(''); return; }
     let stop = false;
     api.fingerprintTargets(model)
       .then((data) => {
         if (stop || modelRef.current !== model) return;
-        setTargets(data.targets || []);
-        setProviderId((cur) => ((data.targets || []).some((t) => t.provider_id === cur) ? cur : ''));
+        const next = data.targets || [];
+        setTargets(next);
+        // 旧选择在新模型里可能不存在（或指向另一条上游）：失效就回到「自动」
+        setTargetId((cur) => (next.some((t) => t.target_id === cur) ? cur : ''));
       })
       .catch(() => { if (!stop) setTargets([]); });
     return () => { stop = true; };
@@ -102,7 +107,9 @@ export default function FingerprintPage() {
     try {
       await api.runFingerprint({
         model,
-        provider_id: providerId || undefined,
+        provider_id: target?.provider_id,
+        // 上游与网关模型 ID 相同时不必传（服务端会取该站点第一条）
+        upstream_model: target && target.upstream_mapped ? target.upstream_model : undefined,
         rounds,
         count: 3,
         tokenizer,
@@ -172,11 +179,13 @@ export default function FingerprintPage() {
         </div>
         <div className="form-grid">
           <label>检测目标</label>
-          <select value={providerId} onChange={(e) => setProviderId(e.target.value)} style={{ maxWidth: 360 }} disabled={!enabled || busy}>
+          <select value={targetId} onChange={(e) => setTargetId(e.target.value)} style={{ maxWidth: 420 }} disabled={!enabled || busy}>
             <option value="">自动（按路由优先级）</option>
             {targets.map((t) => (
-              <option key={t.provider_id} value={t.provider_id} disabled={!t.supported}>
-                P{t.priority ?? '-'} {t.provider_name}（{t.provider_id}）{t.supported ? '' : ' · 不可检测'}
+              <option key={t.target_id} value={t.target_id} disabled={!t.supported}>
+                P{t.priority ?? '-'} {t.provider_name}（{t.provider_id}）
+                {t.upstream_mapped ? ` → ${t.upstream_model}` : ''}
+                {t.supported ? '' : ' · 不可检测'}
               </option>
             ))}
           </select>
@@ -213,7 +222,9 @@ export default function FingerprintPage() {
           <div className="row between">
             <span>
               正在检测 <code>{running.model}</code>
-              {running.provider_id ? ` · 定点 ${running.provider_id}` : ' · 自动路由'}
+              {running.provider_id
+                ? ` · 定点 ${running.provider_id}${running.upstream_model && running.upstream_model !== running.model ? ` → ${running.upstream_model}` : ''}`
+                : ' · 自动路由'}
               <span className="observe-hint">（开始于 {timeLabel(running.started_at)}）</span>
             </span>
             <button className="btn secondary" onClick={() => cancel(running.id)}>取消</button>
@@ -250,7 +261,13 @@ export default function FingerprintPage() {
                       <tr key={run.id}>
                         <td>{timeLabel(run.created_at)}</td>
                         <td><code>{run.model}</code></td>
-                        <td>{run.provider_id ? <code>{run.provider_id}</code> : '自动'}</td>
+                        <td>
+                          {run.provider_id ? <code>{run.provider_id}</code> : '自动'}
+                          {/* 同站点多上游：记录里必须显示钉的是哪一个，否则事后分不清 */}
+                          {run.provider_id && run.upstream_model && run.upstream_model !== run.model && (
+                            <span className="upstream-model-chip route-health-upstream" title="本次检测钉住的上游模型">→ {run.upstream_model}</span>
+                          )}
+                        </td>
                         <td>{s?.prediction || '—'}</td>
                         <td>{s?.family || '—'}</td>
                         <td>{confidenceLabel(s)}</td>

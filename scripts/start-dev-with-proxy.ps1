@@ -22,7 +22,7 @@ $originalProxyEnv = @{
     HTTPS_PROXY = $env:HTTPS_PROXY
     NO_PROXY = $env:NO_PROXY
     NODE_USE_ENV_PROXY = $env:NODE_USE_ENV_PROXY
-    LOCAL_LLM_GATEWAY_MGW_PROXY = $env:LOCAL_LLM_GATEWAY_MGW_PROXY
+    LOCAL_LLM_GATEWAY_EGRESS_PROXY = $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY
     LOCAL_LLM_GATEWAY_NETWORK_MODE = $env:LOCAL_LLM_GATEWAY_NETWORK_MODE
 }
 $mutex = $null
@@ -62,7 +62,7 @@ try {
 
     # 变量只存在于本脚本的 PowerShell 进程和它的子进程：PowerShell 脚本退出后，
     # 调用者 shell 不会残留 HTTP(S)_PROXY/NODE_USE_ENV_PROXY。
-    $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $Proxy
+    $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY = $Proxy
     $env:NO_PROXY = Merge-NoProxy $env:NO_PROXY
     if ($DirectUpstreams) {
         foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY')) {
@@ -70,11 +70,11 @@ try {
         }
         Remove-Item Env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'split'
-        Write-Host "[dev] 分流模式: Node providers 直连; merge sidecar 代理=$Proxy; CPA 使用自身配置"
+        Write-Host "[dev] 分流模式: Node providers 直连; Python 出口代理=$Proxy; CPA 使用自身配置"
     } else {
         $env:HTTP_PROXY = $Proxy
         $env:HTTPS_PROXY = $Proxy
-        $env:LOCAL_LLM_GATEWAY_MGW_PROXY = $null
+        $env:LOCAL_LLM_GATEWAY_EGRESS_PROXY = $null
         $env:NODE_USE_ENV_PROXY = '1'
         $env:LOCAL_LLM_GATEWAY_NETWORK_MODE = 'proxy-all'
         Write-Host "[dev] 全代理模式: HTTP(S)_PROXY=$Proxy NO_PROXY=$env:NO_PROXY NODE_USE_ENV_PROXY=1"
@@ -87,7 +87,7 @@ try {
     Write-Host '[dev] 启动 CLIProxyAPI ...'
     $cliproxyStarted = & $cliproxyScript -Action start
     try {
-        # 先启动 sidecar，再异步健康检查；网关启动后 mgw(8788) 会由 index.js 拉起，
+        # 先启动 sidecar，再异步健康检查；网关启动后 Python 出口(8788) 会由 index.js 拉起，
         # 默认 30s 轮询窗口足够覆盖三项就绪。结果写 logs/health.log。
         Start-Process -FilePath 'powershell.exe' `
             -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$healthScript`"") `
@@ -107,7 +107,7 @@ try {
 finally {
     if ($ownsLock -and $mutex) { $mutex.ReleaseMutex() | Out-Null }
     if ($mutex) { $mutex.Dispose() }
-    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_MGW_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY', 'LOCAL_LLM_GATEWAY_EGRESS_PROXY', 'LOCAL_LLM_GATEWAY_NETWORK_MODE')) {
         $value = $originalProxyEnv[$name]
         if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
         else { Set-Item "Env:$name" $value }

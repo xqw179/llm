@@ -14,6 +14,30 @@ function routingOptions(cfg = {}) {
   };
 }
 
+// 路由条目的身份 = 站点 + 实际发往上游的模型名。同一条路由里同一个站点可以出现
+// 多次，只要上游模型不同（agent2api→hy4flash 与 agent2api→deepseek…）。健康度、
+// 并发租约、定向测试都按这个身份区分条目，不再只看 provider_id。
+
+// 条目真正发往上游的模型名；没配 upstream_model 时与网关模型 ID 相同。
+export function routeUpstream(model, route) {
+  const upstream = typeof route?.upstream_model === 'string' ? route.upstream_model.trim() : '';
+  return upstream || model;
+}
+
+// 健康度用来区分同站点多个条目的后缀。上游模型与网关模型 ID 相同（或没配）时为
+// null：这类条目的 key 保持 provider::model 不变，落盘的健康历史零迁移。
+export function upstreamSuffix(model, upstreamModel) {
+  return upstreamModel && upstreamModel !== model ? upstreamModel : null;
+}
+
+export function routeEntryKey(providerId, model, route) {
+  return JSON.stringify([providerId, routeUpstream(model, route)]);
+}
+
+export function upstreamKey(model, route) {
+  return route ? upstreamSuffix(model, routeUpstream(model, route)) : null;
+}
+
 function routeEntries(cfg, model) {
   const route = typeof model === 'string' && Object.hasOwn(cfg.routes || {}, model)
     ? cfg.routes[model] : null;
@@ -22,11 +46,14 @@ function routeEntries(cfg, model) {
     .map((r) => ({ route: r, provider: (cfg.providers || []).find((p) => p.id === r.provider_id) }))
     .filter((x) => x.provider && x.provider.enabled !== false);
   entries.sort((a, b) => Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
-    || a.provider.id.localeCompare(b.provider.id));
+    || a.provider.id.localeCompare(b.provider.id)
+    || routeUpstream(model, a.route).localeCompare(routeUpstream(model, b.route)));
   const seen = new Set();
   return entries.filter((x) => {
-    if (seen.has(x.provider.id)) return false;
-    seen.add(x.provider.id);
+    // 完全相同的条目（同站点、同上游模型）只保留排在最前的那条
+    const id = routeEntryKey(x.provider.id, model, x.route);
+    if (seen.has(id)) return false;
+    seen.add(id);
     return true;
   });
 }
@@ -64,7 +91,7 @@ function costOf(candidate, stats) {
 }
 
 function scoreParts(candidate, health, model, available = true) {
-  const stats = health?.stats?.(candidate.provider.id, model) || {};
+  const stats = health?.stats?.(candidate.provider.id, model, upstreamKey(model, candidate.route)) || {};
   const attempts = attemptsOf(stats);
   const successes = Number(stats.successes) || 0;
   const failures = Number(stats.failures) || 0;
@@ -98,7 +125,7 @@ function normalized(value, values, fallback = 0.5) {
 function weightedByPriority(entries, model) {
   const sorted = [...entries].sort((a, b) => Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999));
   const top = Number(sorted[0].route.priority ?? 999);
-  const toOut = (x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model });
+  const toOut = (x) => ({ provider: x.provider, route: x.route, upstreamModel: routeUpstream(model, x.route) });
   const tier = sorted.filter((x) => Number(x.route.priority ?? 999) === top);
   const rest = sorted.filter((x) => Number(x.route.priority ?? 999) !== top);
   if (tier.length <= 1) return [...tier, ...rest].map(toOut);
@@ -114,7 +141,8 @@ function weightedByPriority(entries, model) {
   if (allEqual) {
     return [...tier, ...rest]
       .sort((a, b) => (Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999))
-        || a.provider.id.localeCompare(b.provider.id))
+        || a.provider.id.localeCompare(b.provider.id)
+        || routeUpstream(model, a.route).localeCompare(routeUpstream(model, b.route)))
       .map(toOut);
   }
   // 权重有差异时按指数分布抽样：权重越大越可能排前，但每个候选都保留
@@ -144,7 +172,8 @@ function reasonFor(profile, parts, { exploration = false, coldStart = false } = 
 }
 
 function decorate(entries, health, model, options, availableIds) {
-  const parts = entries.map((x) => scoreParts(x, health, model, availableIds.has(x.provider.id)));
+  const parts = entries.map((x) => scoreParts(x, health, model,
+    availableIds.has(routeEntryKey(x.provider.id, model, x.route))));
   const latencyValues = parts.map((s) => s.latency);
   const costValues = parts.map((s) => s.cost);
   const weights = profileWeights(options.profile);
@@ -161,10 +190,14 @@ function decorate(entries, health, model, options, availableIds) {
   const leastSampledIndex = parts.reduce((best, p, i) => {
     if (best < 0) return i;
     const b = parts[best];
+    const priorityDelta = Number(entries[i].route.priority ?? 999) - Number(entries[best].route.priority ?? 999);
+    const providerDelta = entries[i].provider.id.localeCompare(entries[best].provider.id);
+    const upstreamDelta = routeUpstream(model, entries[i].route)
+      .localeCompare(routeUpstream(model, entries[best].route));
     return p.attempts < b.attempts
-      || (p.attempts === b.attempts && (Number(entries[i].route.priority ?? 999) < Number(entries[best].route.priority ?? 999)
-        || (Number(entries[i].route.priority ?? 999) === Number(entries[best].route.priority ?? 999)
-          && entries[i].provider.id.localeCompare(entries[best].provider.id) < 0))) ? i : best;
+      || (p.attempts === b.attempts && (priorityDelta < 0
+        || (priorityDelta === 0 && (providerDelta < 0
+          || (providerDelta === 0 && upstreamDelta < 0))))) ? i : best;
   }, -1);
   return entries.map((candidate, index) => {
     const p = parts[index];
@@ -186,7 +219,7 @@ function decorate(entries, health, model, options, availableIds) {
     return {
       provider: candidate.provider,
       route: candidate.route,
-      upstreamModel: candidate.route.upstream_model || model,
+      upstreamModel: routeUpstream(model, candidate.route),
       score: Number(score.toFixed(8)),
       safety_score: p.safetyScore,
       selection_reason: reasonFor(options.profile, { ...p, priority: candidate.route.priority ?? 999 }, {
@@ -195,7 +228,7 @@ function decorate(entries, health, model, options, availableIds) {
       routing_profile: options.profile,
       exploration: forcedExplore,
       cold_start: forcedCold,
-      available: availableIds.has(candidate.provider.id),
+      available: availableIds.has(routeEntryKey(candidate.provider.id, model, candidate.route)),
       stats: p.stats,
     };
   });
@@ -204,7 +237,7 @@ function decorate(entries, health, model, options, availableIds) {
 export function pickCandidates(cfg, health, model, now) {
   const observedAt = Number.isFinite(now) ? now : (typeof health?.now === 'function' ? health.now() : Date.now());
   const unique = routeEntries(cfg, model);
-  const available = unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt) !== false);
+  const available = unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt, upstreamKey(model, x.route)) !== false);
   const options = routingOptions(cfg);
   if (available.length > 0) {
     if (options.strategy !== 'adaptive') {
@@ -213,21 +246,23 @@ export function pickCandidates(cfg, health, model, now) {
       // 的常见配法：同 priority 分散流量，不同 priority 做故障梯度。
       return weightedByPriority(available, model);
     }
-    const decorated = decorate(available, health, model, options, new Set(available.map((x) => x.provider.id)));
+    const decorated = decorate(available, health, model, options, new Set(available.map((x) => routeEntryKey(x.provider.id, model, x.route))));
     const forced = decorated.find((x) => x.exploration || x.cold_start);
     return decorated.slice().sort((a, b) => (a === forced ? -1 : 0) - (b === forced ? -1 : 0)
       || a.score - b.score || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
-      || a.provider.id.localeCompare(b.provider.id));
+      || a.provider.id.localeCompare(b.provider.id)
+      || routeUpstream(model, a.route).localeCompare(routeUpstream(model, b.route)));
   }
   // 幂等兜底：全部候选都在冷却时挑最早恢复的那个试一次。但 provider 级
   // 鉴权熔断是「确定性不可用」——key 失效时再试必然 401，试一次只是把
   // 失败延迟几百毫秒并继续打穿上游。这类候选直接排除，让请求快速失败。
   const notBlocked = unique.filter((x) => health?.isProviderBlocked?.(x.provider.id, observedAt) !== true);
-  const soonest = notBlocked.slice().sort((a, b) => (health?.cooldownUntil?.(a.provider.id, model) ?? 0)
-    - (health?.cooldownUntil?.(b.provider.id, model) ?? 0)
+  const soonest = notBlocked.slice().sort((a, b) => (health?.cooldownUntil?.(a.provider.id, model, upstreamKey(model, a.route)) ?? 0)
+    - (health?.cooldownUntil?.(b.provider.id, model, upstreamKey(model, b.route)) ?? 0)
     || Number(a.route.priority ?? 999) - Number(b.route.priority ?? 999)
-    || a.provider.id.localeCompare(b.provider.id))[0];
-  return soonest ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: soonest.route.upstream_model || model,
+      || a.provider.id.localeCompare(b.provider.id)
+      || routeUpstream(model, a.route).localeCompare(routeUpstream(model, b.route)))[0];
+  return soonest ? [{ provider: soonest.provider, route: soonest.route, upstreamModel: routeUpstream(model, soonest.route),
     selection_reason: '所有候选均在冷却中：选择最早恢复的 provider', safety_score: 0, available: false }] : [];
 }
 
@@ -243,9 +278,9 @@ export function previewRoute(cfg, health, model, now) {
   const options = routingOptions(cfg);
   const unique = routeEntries(cfg, model);
   const observedAt = Number.isFinite(now) ? now : (typeof health?.now === 'function' ? health.now() : Date.now());
-  const availableIds = new Set(unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt) !== false)
-    .map((x) => x.provider.id));
-  const availableEntries = unique.filter((x) => availableIds.has(x.provider.id));
+  const availableIds = new Set(unique.filter((x) => health?.isAvailable?.(x.provider.id, model, observedAt, upstreamKey(model, x.route)) !== false)
+    .map((x) => routeEntryKey(x.provider.id, model, x.route)));
+  const availableEntries = unique.filter((x) => availableIds.has(routeEntryKey(x.provider.id, model, x.route)));
   // 与实际请求完全共用 pickCandidates 的冷却兜底：全部不可用时，预览也要
   // 标出最早恢复的那个候选，而不能把 priority 第一项虚标为 selected。
   const actualCandidates = pickCandidates(cfg, health, model, observedAt);
@@ -254,31 +289,32 @@ export function previewRoute(cfg, health, model, now) {
   // 预览必须使用同一排序后的候选，尤其探索时 selected 的 rank 必须是 1。
   const decorated = options.strategy === 'adaptive'
     ? decorate(availableEntries, health, model, options, availableIds)
-    : availableEntries.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: x.route.upstream_model || model,
+    : availableEntries.map((x) => ({ provider: x.provider, route: x.route, upstreamModel: routeUpstream(model, x.route),
       available: true, safety_score: scoreParts(x, health, model, true).safetyScore,
       selection_reason: 'priority 模式：按配置 priority 顺序', score: Number(x.route.priority ?? 999) }));
-  const decoratedById = new Map(decorated.map((x) => [x.provider.id, x]));
+  const decoratedById = new Map(decorated.map((x) => [routeEntryKey(x.provider.id, model, x.route), x]));
   const ranked = actualCandidates
-    .filter((x) => availableIds.has(x.provider.id))
-    .map((x) => decoratedById.get(x.provider.id) || x);
-  const selectedId = actual?.provider?.id || null;
-  const order = new Map(ranked.map((x, i) => [x.provider.id, i]));
+    .filter((x) => availableIds.has(routeEntryKey(x.provider.id, model, x.route)))
+    .map((x) => decoratedById.get(routeEntryKey(x.provider.id, model, x.route)) || x);
+  const order = new Map(ranked.map((x, i) => [routeEntryKey(x.provider.id, model, x.route), i]));
+  const selectedId = actual ? routeEntryKey(actual.provider.id, model, actual.route) : null;
   if (selectedId && !order.has(selectedId)) order.set(selectedId, 0);
   return {
     model, strategy: options.strategy, profile: options.profile,
     candidates: unique.map((x) => {
-      const item = ranked.find((r) => r.provider.id === x.provider.id);
-      const stats = item?.stats || health?.stats?.(x.provider.id, model) || {};
+      const id = routeEntryKey(x.provider.id, model, x.route);
+      const item = ranked.find((r) => routeEntryKey(r.provider.id, model, r.route) === id);
+      const stats = item?.stats || health?.stats?.(x.provider.id, model, upstreamKey(model, x.route)) || {};
       return {
         provider_id: x.provider.id, provider_name: x.provider.name || x.provider.id,
-        upstream_model: x.route.upstream_model || model, priority: x.route.priority ?? 999,
-        available: availableIds.has(x.provider.id), selected: x.provider.id === selectedId,
-        rank: order.has(x.provider.id) ? order.get(x.provider.id) + 1 : null,
+        upstream_model: routeUpstream(model, x.route), priority: x.route.priority ?? 999,
+        available: availableIds.has(id), selected: id === selectedId,
+        rank: order.has(id) ? order.get(id) + 1 : null,
         score: item?.score ?? null, safety_score: item?.safety_score ?? 0,
         attempts: attemptsOf(stats), successes: Number(stats.successes) || 0,
         failures: Number(stats.failures) || 0, ewma_latency_ms: stats.ewma_latency_ms ?? null,
         ewma_cost_usd: stats.ewma_cost_usd ?? null,
-        selection_reason: item?.selection_reason || (actual?.provider?.id === x.provider.id
+        selection_reason: item?.selection_reason || (actual && routeEntryKey(actual.provider.id, model, actual.route) === id
           ? (actual.selection_reason || '所有候选均在冷却中：选择最早恢复的 provider') : '当前不可用'),
       };
     }),

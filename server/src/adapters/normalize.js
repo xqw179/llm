@@ -47,6 +47,8 @@
 // 提取文本块和工具调用块，两者互不排斥（模型可能同时说话又调用工具）。
 
 const FALLBACK_TOOL_NAME = 'unknown_tool';
+// 编码侧也要用同一个占位名（流式首帧无名时兜底），从一处导出避免两处写死。
+export { FALLBACK_TOOL_NAME };
 
 // 工具调用的 name 在三个协议里都是必填非空。客户端回传上一轮工具调用历史时
 // 偶尔会把 name 丢成空字符串，而上游对此零容忍：2026-08-27 实测 merge 上游
@@ -59,11 +61,20 @@ export function ensureToolName(name) {
 }
 
 // 流式增量专用：name 只出现在一次工具调用的第一帧，后续帧本来就没有这个
-// 字段，缺失必须保持缺失（编码侧靠 name != null 判断要不要写 function.name），
-// 只有"字段存在但是空串"才是需要兜底的非法值。
+// 字段，缺失必须保持缺失（编码侧靠 name != null 判断要不要写 function.name）。
+//
+// 空串在本层也必须按"缺失"处理，不能兜底成占位名。2026-11-02 实测 xqapi 的
+// 流式帧：首帧给真实 name，后续每一帧都带 function.name: ""。若这里把空串
+// 兜底成 unknown_tool，编码侧会把它当成新名字逐帧下发，客户端 SDK 聚合时用
+// 后到的值覆盖首帧，最终拿到 unknown_tool，工具调用整条失败（Codex/AtomCode
+// 报"重复同样的工具调用"死循环、Codex 直接认不出工具）。
+//
+// 注意：真正的兜底不能在解析层做，否则"上游全程没给过 name"的畸形流会被
+// 单条丢弃（handler 组装时按 name 过滤）。名字的兜底统一放在组装/编码出口，
+// 见 stream.js 的 resolveStreamToolName 与 handler.js 的 toolCalls 组装处。
 export function ensureToolNameDelta(name) {
-  if (name == null) return name;
-  return ensureToolName(name);
+  if (typeof name !== 'string' || name.trim() === '') return undefined;
+  return name;
 }
 
 // ---- 未识别字段的透传策略（extra）----
@@ -181,15 +192,32 @@ function textContentWithCache(text, cacheControl) {
   return [{ type: 'text', text: typeof text === 'string' ? text : String(text ?? ''), cache_control: cacheControl }];
 }
 
+function appendSystemContent(current, content) {
+  const text = flattenContent(content);
+  if (!text.trim()) return current;
+  if (typeof current !== 'string' || !current.trim()) return text;
+  return `${current}\n\n${text}`;
+}
+
+// OpenAI 的 developer 角色是 system 的新名字，语义完全等价。部分上游
+// （实测 WorkBuddy / copilot.tencent.com，2026-11-04）不认这个角色名，
+// 会直接回 400 "Illegal API invocation from an unapproved channel"。
+// 这里在网关入口就归一成 system，不让它到达上游——上游自己的角色转换层
+// 反而会把请求改坏。
+export function normalizeRole(role) {
+  return role === 'developer' ? 'system' : role;
+}
+
 export function chatRequestToCanonical(body) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   let system = null;
   const rest = [];
   for (const m of messages) {
-    if (m.role === 'system' && system == null) system = flattenContent(m.content);
-    else if (m.role === 'tool') rest.push({ role: 'tool', tool_call_id: m.tool_call_id ?? null, content: flattenContent(m.content) });
+    const role = normalizeRole(m.role);
+    if (role === 'system') system = appendSystemContent(system, m.content);
+    else if (role === 'tool') rest.push({ role: 'tool', tool_call_id: m.tool_call_id ?? null, content: flattenContent(m.content) });
     else {
-      const msg = { role: m.role, content: normalizeContent(m.content) };
+      const msg = { role, content: normalizeContent(m.content) };
       if (Array.isArray(m.tool_calls)) {
         msg.tool_calls = m.tool_calls.map((tc) => ({
           id: tc.id,
@@ -215,7 +243,85 @@ export function chatRequestToCanonical(body) {
   };
 }
 
-export function canonicalToChatRequest(c) {
+// ---- 虚拟模型分组的默认思考强度（OpenAI Chat / Responses 专用） ----
+//
+// 需求边界：默认值只补「客户端没表态」的场合，且只对 OpenAI 系上游生效。
+//   * Chat 上游      -> reasoning_effort: 'high'
+//   * Responses 上游 -> reasoning: { effort: 'high' }
+//   * Anthropic 上游 -> 一律不注入。它没有 effort 这一档，只能猜
+//     thinking.budget_tokens；猜错会把一个本来正常的请求变成 400。
+//
+// 显式值永远优先，三种写法都算显式：
+//   chat:      reasoning_effort: 'low'
+//   responses: reasoning: { effort: 'low' }   或   reasoning_effort: 'low'
+// 显式值不做枚举校验——客户端/上游可能有网关还不认识的档位，网关没资格改它。
+// 显式传 'none' 也照旧放行，默认值不能把它盖掉。
+
+// canonical 里是否已经有客户端显式指定的 effort。extra 保存了入口协议里
+// canonical 未消费的字段，两种协议的显式写法都会落在那里。
+// 空串按「没给」处理：它到上游一定是 400，不属于有意义的显式值。
+function explicitReasoningEffort(extra) {
+  if (!extra || typeof extra !== 'object') return null;
+  const flat = extra.reasoning_effort;
+  if (flat != null && !(typeof flat === 'string' && flat.trim() === '')) return flat;
+  const reasoning = extra.reasoning;
+  if (reasoning && typeof reasoning === 'object' && !Array.isArray(reasoning)
+      && reasoning.effort != null && reasoning.effort !== '') {
+    return reasoning.effort;
+  }
+  return null;
+}
+
+// 另一个方向：显式值是按「入口协议」的形状给的，跨协议时必须换成目标协议的
+// 规范形状，否则严格上游会直接 400（Responses 只认 reasoning.effort，
+// Chat 只认 reasoning_effort）。这条规则与默认值无关，对显式请求同样成立。
+//   入口 chat 的 reasoning_effort  -> Responses 上游：reasoning.effort
+//   入口 Responses 的 reasoning.effort -> Chat 上游：reasoning_effort
+function normalizeExplicitReasoningShape(out, c, targetKind) {
+  if (c.extra_from === targetKind) return; // 同协议：形状本来就是对的
+  const reasoningIsObject = out.reasoning != null
+    && typeof out.reasoning === 'object' && !Array.isArray(out.reasoning);
+  if (targetKind === 'responses' && out.reasoning_effort != null) {
+    // reasoning 已经是对象就只补 effort；已经带了 effort 的以它为准
+    // （那是入口协议里更具体的写法），不覆盖。
+    if (out.reasoning != null && !reasoningIsObject) return; // 客户端的非对象写法，原样保留
+    const next = { ...(out.reasoning || {}) };
+    if (next.effort == null) next.effort = out.reasoning_effort;
+    out.reasoning = next;
+    delete out.reasoning_effort;
+    return;
+  }
+  if (targetKind === 'chat' && reasoningIsObject && out.reasoning.effort != null) {
+    // Chat 上游只认扁平字段；reasoning 对象是入口协议的载体，不能一起发出去。
+    // 扁平字段已经存在时以它为准（同一条规则：越具体越优先）。
+    if (out.reasoning_effort == null) out.reasoning_effort = out.reasoning.effort;
+    delete out.reasoning;
+  }
+}
+
+// 请求侧的 Chat 编码：只在目标 body 里还没有 reasoning_effort 时才补默认。
+// applyExtra 在同协议下会把 extra 全量展开（包括客户端的 reasoning_effort），
+// 所以这一步必须放在它之后判断，否则会误判"没有显式值"。
+function applyChatReasoningEffort(out, c, effort) {
+  if (!effort) return;
+  if (out.reasoning_effort != null) return; // 显式值已经在 out 里了
+  if (explicitReasoningEffort(c.extra) != null) return;
+  out.reasoning_effort = effort;
+}
+
+// 请求侧的 Responses 编码：默认值必须发成 reasoning: { effort }，这是
+// Responses API 的规范形状。已经存在的 reasoning 对象要保留它其它成员
+// （summary / generate_summary 等），只补 effort；已经存在的非对象值
+// 属于客户端自己的写法，宁可不动也不覆盖成网关的形状。
+function applyResponsesReasoningEffort(out, c, effort) {
+  if (!effort) return;
+  if (out.reasoning_effort != null) return; // 显式走了非规范形状，别覆盖
+  if (explicitReasoningEffort(c.extra) != null) return;
+  if (out.reasoning != null && (typeof out.reasoning !== 'object' || Array.isArray(out.reasoning))) return;
+  out.reasoning = { ...(out.reasoning || {}), effort };
+}
+
+export function canonicalToChatRequest(c, { reasoningEffort = null } = {}) {
   const messages = [];
   if (c.system) messages.push({ role: 'system', content: c.system });
   for (const m of c.messages) {
@@ -247,12 +353,17 @@ export function canonicalToChatRequest(c) {
   if (c.tools) out.tools = canonicalToChatTools(c.tools); // 形状已对齐，只需摘掉 cache_control
   if (c.tool_choice) out.tool_choice = c.tool_choice;
   applyExtra(out, c, 'chat');
+  // 跨协议时把显式 effort 换成 Chat 的规范形状（reasoning.effort -> reasoning_effort）。
+  normalizeExplicitReasoningShape(out, c, 'chat');
+  // 必须放在 applyExtra 之后：同协议下客户端显式的 reasoning_effort 是通过
+  // extra 展开进 out 的，先判断就永远看不到显式值是否存在。
+  applyChatReasoningEffort(out, c, reasoningEffort);
   return out;
 }
 
 export function responsesRequestToCanonical(body) {
   const input = body.input;
-  let system = body.instructions ?? null;
+  let system = body.instructions == null ? null : flattenContent(body.instructions);
   const messages = [];
   if (typeof input === 'string') {
     messages.push({ role: 'user', content: input });
@@ -273,11 +384,11 @@ export function responsesRequestToCanonical(body) {
         messages.push({ role: 'tool', tool_call_id: item.call_id ?? null, content: flattenContent(item.output) });
         continue;
       }
-      if (item.role === 'system' && system == null) {
-        system = flattenContent(item.content);
+      if (normalizeRole(item.role) === 'system') {
+        system = appendSystemContent(system, item.content);
         continue;
       }
-      messages.push({ role: item.role || 'user', content: normalizeContent(item.content) });
+      messages.push({ role: normalizeRole(item.role) || 'user', content: normalizeContent(item.content) });
     }
   }
   return {
@@ -295,7 +406,7 @@ export function responsesRequestToCanonical(body) {
   };
 }
 
-export function canonicalToResponsesRequest(c) {
+export function canonicalToResponsesRequest(c, { reasoningEffort = null } = {}) {
   const input = [];
   for (const m of c.messages) {
     const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
@@ -328,6 +439,11 @@ export function canonicalToResponsesRequest(c) {
   if (tools) out.tools = tools;
   if (c.tool_choice) out.tool_choice = c.tool_choice; // 枚举/嵌套形状两协议一致
   applyExtra(out, c, 'responses');
+  // 跨协议时把显式 effort 换成 Responses 的规范形状（reasoning_effort -> reasoning.effort）。
+  normalizeExplicitReasoningShape(out, c, 'responses');
+  // 同 chat：显式值可能来自 extra（reasoning 或 reasoning_effort），必须
+  // 在 applyExtra 之后判断，并且发成 Responses 规范形状 reasoning.effort。
+  applyResponsesReasoningEffort(out, c, reasoningEffort);
   return out;
 }
 
@@ -405,9 +521,26 @@ export function messagesRequestToCanonical(body) {
 // defaultMaxTokens 是网关侧给 Anthropic 上游的兜底：仅当客户端没有显式给出
 // max_tokens 时生效。Anthropic 强制要求该字段，必须给出一个值。可在
 // gateway.default_max_tokens 或路由级 default_max_tokens 配置。
+//
+// reasoningEffort 这个选项在这里被**故意忽略**：Anthropic 没有 reasoning effort
+// 这一档，唯一的对应物是 thinking.budget_tokens，而「medium 等于多少 token」
+// 没有唯一答案，猜一个值会把原本正常的请求变成 400。所以默认思考强度只对
+// OpenAI Chat / Responses 上游生效；Anthropic 侧只有客户端显式给的 thinking
+// 能进来（走 extra 的同协议透传），网关永不自行推断 budget。
 export function canonicalToMessagesRequest(c, { defaultMaxTokens = 8192 } = {}) {
   const messages = [];
+  const systemParts = [];
+  if (c.system != null) {
+    const initialSystem = flattenContent(c.system);
+    if (initialSystem.trim()) systemParts.push(initialSystem);
+  }
   for (const m of c.messages) {
+    if (normalizeRole(m.role) === 'system') {
+      const content = flattenContent(m.content);
+      if (content.trim()) systemParts.push(content);
+      continue;
+    }
+    const role = m.role === 'assistant' ? 'assistant' : 'user';
     const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
     if (m.role === 'tool') {
       // OpenAI 的一条 role:'tool' 结果 -> Anthropic 的一个 user 轮 + tool_result 块。
@@ -421,12 +554,12 @@ export function canonicalToMessagesRequest(c, { defaultMaxTokens = 8192 } = {}) 
       for (const tc of m.tool_calls) {
         content.push({ type: 'tool_use', id: tc.id, name: tc.name, input: safeParseJSON(tc.arguments) });
       }
-      messages.push({ role: m.role, content: applyCacheControl(content, m.cache_control) });
+      messages.push({ role, content: applyCacheControl(content, m.cache_control) });
     } else if (Array.isArray(m.content)) {
       // 多模态块数组：转成 Anthropic 的块形态，断点落在最后一个块上
-      messages.push({ role: m.role, content: applyCacheControl(contentToAnthropic(m.content), m.cache_control) });
+      messages.push({ role, content: applyCacheControl(contentToAnthropic(m.content), m.cache_control) });
     } else {
-      messages.push({ role: m.role, content: textContentWithCache(m.content, m.cache_control) });
+      messages.push({ role, content: textContentWithCache(m.content, m.cache_control) });
     }
   }
   const out = {
@@ -435,11 +568,12 @@ export function canonicalToMessagesRequest(c, { defaultMaxTokens = 8192 } = {}) 
     max_tokens: c.max_tokens ?? defaultMaxTokens, // Anthropic 强制要求该字段
     stream: !!c.stream,
   };
-  if (c.system) {
-    // 带缓存断点的 system 必须升级成块数组形态，字符串 system 挂不住 cache_control
+  const system = systemParts.filter(Boolean).join('\n\n');
+  if (system) {
+    // 带缓存断点的 system 必须升级成块数组形态，断点继续挂在合并后系统提示的末尾。
     out.system = c.system_cache_control
-      ? [{ type: 'text', text: c.system, cache_control: c.system_cache_control }]
-      : c.system;
+      ? [{ type: 'text', text: system, cache_control: c.system_cache_control }]
+      : system;
   }
   if (c.temperature != null) out.temperature = c.temperature;
   if (c.top_p != null) out.top_p = c.top_p;

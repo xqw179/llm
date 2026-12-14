@@ -13,6 +13,7 @@ import LogEntry from '../components/observe/LogEntry.jsx';
 import { fmtLogTime } from '../timeFmt.js';
 import { formatCost } from '../tokenUsage.js';
 import { toast } from '../toast.jsx';
+import { entryHealthKey, describeRouteEntry } from '../routeIdentity.js';
 
 // 合并原 Health / Logs 两页：三个子页签（用量/健康/日志）+ 页内过滤。
 // 本文件只保留页签切换、日志轮询/过滤与健康表；用量/速度/时间轴等卡片
@@ -124,10 +125,12 @@ export default function ObservePage() {
   useEffect(() => { if (tab === 'usage') loadBudget(); }, [tab, loadBudget]);
   useVisiblePolling(loadBudget, tab === 'usage' && auto ? 3000 : null, [loadBudget, tab, auto]);
 
-  async function reset(provider_id, model) {
+  // 健康表的行身份是 (provider, model, upstream)：同一站点在同一模型下挂了多个
+  // 上游模型时各有独立冷却，重置也必须只清那一条。
+  async function reset(provider_id, model, upstream_model) {
     try {
-      setHealth(await api.resetHealth(provider_id, model));
-      toast.ok(`已重置 ${provider_id} · ${model} 的健康记录`);
+      setHealth(await api.resetHealth(provider_id, model, upstream_model || null));
+      toast.ok(`已重置 ${describeRouteEntry(model, { provider_id, upstream_model })} · ${model} 的健康记录`);
     } catch (e) {
       setError(e.message);
     }
@@ -168,7 +171,9 @@ export default function ObservePage() {
     const valueOf = (e) => {
       switch (sort.key) {
         case 'provider': return e.provider_id || '';
-        case 'model': return e.model || '';
+        // 同一 provider 下同模型可能有多个上游模型，排序时把上游一起当次要键，
+        // 否则两行在稳定排序里谁前谁后取决于快照顺序。
+        case 'model': return `${e.model || ''}::${e.upstream_model || ''}`;
         case 'success': {
           const total = (e.successes || 0) + (e.failures || 0);
           return total > 0 ? (e.successes || 0) / total : null;
@@ -279,13 +284,22 @@ export default function ObservePage() {
             </thead>
             <tbody>
               {sortedHealth.map((e) => {
-                const rowKey = `${e.provider_id}::${e.model}`;
+                // 同站点同模型可以有多条上游模型，各自独立冷却；行 key 必须带上游，
+                // 否则两行共用一个 key，详情展开和「重置」会串到另一条。
+                const rowKey = entryHealthKey(e.model, e);
                 const open = healthDetail === rowKey;
                 return (
                   <React.Fragment key={rowKey}>
                     <tr className={open ? 'row-expanded' : ''}>
                       <td>{e.provider_id}</td>
-                      <td>{e.model}</td>
+                      <td>
+                        {e.model}
+                        {e.upstream_model && (
+                          <span className="upstream-model-chip route-health-upstream" title="发往该 provider 的上游模型名（与网关模型 ID 不同）">
+                            → {e.upstream_model}
+                          </span>
+                        )}
+                      </td>
                       <td><span className={`badge ${e.state === 'cooling' ? 'err' : e.state === 'degraded' ? 'warn' : 'ok'}`}>{e.state === 'cooling' ? '冷却中' : e.state === 'degraded' ? `告警 ${e.consecutive_failures}/${e.failure_threshold || 3}` : '可用'}</span></td>
                       <td className="num">{(e.successes || e.failures) ? `${Math.round((e.successes || 0) / ((e.successes || 0) + (e.failures || 0)) * 100)}% (${e.successes || 0}/${(e.successes || 0) + (e.failures || 0)})` : '-'}</td>
                       <td className="num">{Number.isFinite(e.ewma_latency_ms) ? `${Math.round(e.ewma_latency_ms)}ms` : '-'}</td>
@@ -293,7 +307,11 @@ export default function ObservePage() {
                       <td className="cooldown-left num">{cooldownLeft(e)}</td>
                       <td>
                         <button className="btn secondary" title="展开次要信息" onClick={() => setHealthDetail(open ? null : rowKey)}>{open ? '收起' : '详情'}</button>{' '}
-                        <button className="btn secondary" onClick={() => reset(e.provider_id, e.model)}>重置</button>{' '}
+                        <button
+                          className="btn secondary"
+                          title={`只重置 ${describeRouteEntry(e.model, e)} 这一条的健康记录`}
+                          onClick={() => reset(e.provider_id, e.model, e.upstream_model)}
+                        >重置</button>{' '}
                         <button className="btn secondary" title="去测试控制台验证此模型" onClick={() => goTest(e.model)}>测试</button>
                       </td>
                     </tr>

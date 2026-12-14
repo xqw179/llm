@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
-import { ensureMgwProxy, getMgwProxyPid, stopMgwProxy } from './core/mgw-proxy.js';
+import { ensurePythonEgress, getPythonEgressPid, stopPythonEgress, usesPythonEgress } from './core/python-egress.js';
 import { DEFAULT_ADMIN_API_KEY, DEFAULT_LOCAL_API_KEY, ROOT } from './config/loader.js';
 import { gatewayExposureError } from './middleware/auth.js';
 
@@ -15,27 +15,17 @@ const adminKey = app.cfg.gateway.admin_api_key;
 const exposureError = gatewayExposureError(app.cfg.gateway);
 if (exposureError) throw new Error(`拒绝在非回环地址启动：${exposureError}`);
 
-// 仅当启用的 provider 确实指向本机 8788 时才启动 Merge sidecar。身份校验失败
-// 时拒绝继续，避免把上游凭据发给占用该端口的未知进程。
-function usesManagedMgwProxy(provider) {
-  if (provider.enabled === false) return false;
-  try {
-    const url = new URL(provider.base_url);
-    return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.port === '8788';
-  } catch {
-    return false;
-  }
-}
-
-const needsMgwProxy = app.cfg.providers.some(usesManagedMgwProxy);
-if (needsMgwProxy) {
-  const mgwStatus = await ensureMgwProxy();
-  if (mgwStatus === 'started' || mgwStatus === 'reused-running') {
-    console.log(`[mgw-proxy] merge proxy on 127.0.0.1:8788 (${mgwStatus === 'started' ? 'spawned' : 'reused running instance'})`);
-  } else if (mgwStatus === 'occupied-unverified') {
-    throw new Error('8788 端口的进程未通过 Merge sidecar 身份校验，网关拒绝启动');
+// 仅当有启用的 provider 标了 egress="python" 时才启动 Python 出口。身份校验
+// 失败时拒绝继续，避免把上游凭据发给占用 8788 的未知进程。
+const needsPythonEgress = app.cfg.providers.some((p) => p.enabled !== false && usesPythonEgress(p));
+if (needsPythonEgress) {
+  const egressStatus = await ensurePythonEgress({ cfgProxy: app.cfg.gateway.egress_proxy || '' });
+  if (egressStatus === 'started' || egressStatus === 'reused-running') {
+    console.log(`[python-egress] python egress on 127.0.0.1:8788 (${egressStatus === 'started' ? 'spawned' : 'reused running instance'})`);
+  } else if (egressStatus === 'occupied-unverified') {
+    throw new Error('8788 端口的进程未通过 Python 出口身份校验，网关拒绝启动');
   } else {
-    console.warn(`[mgw-proxy] not ensured: ${mgwStatus} (providers using 127.0.0.1:8788 will fail)`);
+    console.warn(`[python-egress] not ensured: ${egressStatus} (providers with egress=python will fail)`);
   }
 }
 
@@ -53,7 +43,7 @@ const runtime = {
   // The lifecycle scripts can match this non-secret instance id against
   // /api/ping even when Windows denies process command-line inspection.
   boot_id: app.logs.bootId,
-  get mgw_pid() { return getMgwProxyPid(); },
+  get egress_pid() { return getPythonEgressPid(); },
   host,
   port,
   entry: path.join(ROOT, 'server', 'src', 'index.js'),
@@ -103,7 +93,7 @@ async function shutdown(signal) {
       try { app.ledger.flush(); } catch {}
       try { app.health?.flush(); } catch {}
       try { app.catalogScheduler?.stop(); } catch {}
-      try { stopMgwProxy(); } catch {}
+      try { stopPythonEgress(); } catch {}
       try { fs.unlinkSync(runtimePath); } catch {}
       try { fs.unlinkSync(runtimeTmpPath); } catch {}
       process.exit(1);
@@ -129,8 +119,8 @@ async function shutdown(signal) {
       closeError = closeError || err;
       console.error('[local-llm-gateway] shutdown error', err);
     } finally {
-      // sidecar 最后停止，确保正在 drain 的 Merge 请求不会被提前掐断。
-      stopMgwProxy();
+      // Python 出口最后停止，确保正在 drain 的 egress=python 请求不会被提前掐断。
+      stopPythonEgress();
       clearTimeout(forceTimer);
     }
     if (closeError) process.exit(1);

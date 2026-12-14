@@ -329,6 +329,12 @@ export default function Agent2ApiPage() {
             <p className="muted">读不到积分（Agent2API 未登录或该版本没有该接口）。</p>
           )}
 
+          <h3>协议端点</h3>
+          {/* 上半：上游到底有哪些端点（状态码探测，空 body 零成本）。
+                下半：网关自己接了几条 provider、各走什么协议。两者对照着看，
+                「上游支持 Anthropic 但网关没配」这种缺口才看得见。 */}
+          {renderProtocols(snap)}
+
           <h3>模型</h3>
           {snap.modelCatalog?.available ? (() => {
             const q = modelQuery.trim().toLowerCase();
@@ -587,4 +593,123 @@ export default function Agent2ApiPage() {
       ) : null}
     </div>
   );
+}
+
+// 协议端点区块。抽成函数而不是组件：它只读 snap，没有自己的 state，
+// 放在组件外还能避免每次轮询重建一个组件类型（那会让 React 丢掉整棵子树）。
+//
+// 三列信息，缺一列就会让人误判：
+//   上游端点  —— 这个版本到底有没有 /v1/messages
+//   网关接线  —— 我们配了几条 provider 指向它，各走什么协议
+//   路由占用  —— 这些 provider 被哪些模型用到，优先级多少
+// 「上游有、网关没配」和「网关配了、但没接进任何路由」是两种完全不同的故障，
+// 面板上必须分得开。
+function renderProtocols(snap) {
+  const up = snap.upstream;
+  const wiring = snap.wiring;
+
+  if (!up?.available && !wiring?.available) {
+    return <p className="muted">读不到协议信息（Agent2API 未连接）。</p>;
+  }
+
+  const protocols = up?.protocols || [];
+  const supportedKeys = new Set(protocols.filter((p) => p.supported).map((p) => p.key));
+  const providers = wiring?.providers || [];
+
+  return (
+    <>
+      <div className="table-scroll" style={{ maxHeight: 220, marginBottom: 12 }}>
+        <table>
+          <thead>
+            <tr>
+              <th>上游端点</th>
+              <th>路径</th>
+              <th>结果</th>
+              <th>网关是否已接</th>
+            </tr>
+          </thead>
+          <tbody>
+            {protocols.map((p) => (
+              <tr key={p.key}>
+                <td>{p.label || p.key}</td>
+                <td><code>{p.path}</code></td>
+                <td>
+                  {p.supported
+                    ? <span className={`badge ${p.authRejected ? 'warn' : 'ok'}`}>可用{p.status ? ` (${p.status})` : ''}</span>
+                    : <span className="badge err">{p.status === 404 ? '不存在 (404)' : (p.error || `不可用${p.status ? ` (${p.status})` : ''}`)}</span>}
+                  {p.authRejected ? <span className="muted" style={{ fontSize: 12 }}> 探测用的 key 被拒</span> : null}
+                </td>
+                <td>
+                  {p.key === 'anthropic-count-tokens'
+                    ? <span className="muted" style={{ fontSize: 12 }}>随 messages 一起用</span>
+                    : (supportedKeys.has(p.key) && hasWiredType(wiring, p.key)
+                      ? <span className="badge ok">已接</span>
+                      : <span className="badge muted">未接</span>)}
+                </td>
+              </tr>
+            ))}
+            {protocols.length === 0 && (
+              <tr><td colSpan={4} className="muted">上游没返回任何协议探测结果。</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="card" style={{ marginBottom: 12 }}>
+        <div className="muted" style={{ marginBottom: 8 }}>
+          网关接线（指向 <code>{wiring?.origin || snap.base}</code> 的 provider）
+        </div>
+        {providers.length === 0 ? (
+          <p className="muted">没有 provider 指向这个地址。</p>
+        ) : (
+          <div className="table-scroll" style={{ maxHeight: 200 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>provider</th>
+                  <th>协议</th>
+                  <th>状态</th>
+                  <th>被这些模型用到</th>
+                </tr>
+              </thead>
+              <tbody>
+                {providers.map((p) => {
+                  const usedBy = (wiring.models || []).filter((m) => m.providerId === p.id);
+                  return (
+                    <tr key={p.id}>
+                      <td><code>{p.id}</code></td>
+                      <td><code>{p.type}</code></td>
+                      <td>
+                        <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
+                      </td>
+                      <td>
+                        {usedBy.length === 0
+                          ? <span className="badge muted">未接进任何路由</span>
+                          : usedBy.map((m) => (
+                            <code key={`${m.model}-${m.priority}`} style={{ marginRight: 6 }} title={`priority ${m.priority ?? '—'}`}>
+                              {m.model}{m.priority != null ? `·p${m.priority}` : ''}
+                            </code>
+                          ))}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {(wiring?.hints || []).map((hint) => (
+          <p key={hint} className="muted" style={{ marginTop: 8 }}>· {hint}</p>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// 协议 key 与 provider.type 不是一一对应的（Anthropic 的计数端点属于
+// anthropic-messages 这条通道），所以单独判一次。
+function hasWiredType(wiring, protocolKey) {
+  if (!wiring?.available) return false;
+  if (protocolKey === 'anthropic-messages') return (wiring.wiredTypes || []).includes('anthropic-messages');
+  return (wiring.wiredTypes || []).includes(protocolKey);
 }

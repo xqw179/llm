@@ -1,10 +1,10 @@
+import Icon from './components/Icon.jsx';
 import { useState, useEffect } from 'react';
 import { api, getAdminKey, setAdminKey } from './api.js';
 import ProvidersPage from './pages/ProvidersPage.jsx';
 import RoutesPage from './pages/RoutesPage.jsx';
 import ObservePage from './pages/ObservePage.jsx';
 import TestConsolePage from './pages/TestConsolePage.jsx';
-import FreeRadarPage from './pages/FreeRadarPage.jsx';
 import FingerprintPage from './pages/FingerprintPage.jsx';
 import AssistantPage from './pages/AssistantPage.jsx';
 import Agent2ApiPage from './pages/Agent2ApiPage.jsx';
@@ -18,14 +18,11 @@ import NotificationStrip from './components/NotificationStrip.jsx';
 
 const PAGES = [
   { id: 'overview', label: '首页总览' },
-  { id: 'providers', label: 'Providers' },
-  { id: 'routes', label: 'Models / Routing' },
   { id: 'observe', label: '观测' },
-  { id: 'settings', label: '设置' },
+  { id: 'routes', label: 'Models / Routing' },
+  { id: 'providers', label: 'Providers' },
   { id: 'test', label: '测试控制台' },
-  // 扩展功能：上游免费模型实时探活。低频工具，沉到侧栏底部
-  { id: 'radar', label: '免费雷达 ⚡', ext: true },
-  // 扩展功能：模型指纹核对。同样低频、按次计费，一并沉到底部
+  { id: 'settings', label: '设置' },
   { id: 'fingerprint', label: '指纹检测', ext: true },
   // 扩展功能：只读分析网关状态。同样低频
   { id: 'assistant', label: '网关助手', ext: true },
@@ -43,6 +40,7 @@ function pageFromHash() {
 
 export default function App() {
   const [page, setPage] = useState(pageFromHash);
+  const [compact, setCompact] = useState(() => localStorage.getItem("llgw_compact") === "1");
   const [navOpen, setNavOpen] = useState(false);
   const [pingOk, setPingOk] = useState(null);
   const [keyInput, setKeyInput] = useState(getAdminKey());
@@ -58,7 +56,7 @@ export default function App() {
     api.ping().then(() => setPingOk(true)).catch(() => setPingOk(false));
   }, []);
 
-  // 侧栏 Key 的状态机：empty（没有可用凭据）/ saved（与已存值一致）/
+  // 设置页 Key 的状态机：empty（没有可用凭据）/ saved（与已存值一致）/
   // dirty（改过没存）/ clearing（把已有 Key 清成空，需要二次确认）
   const trimmedKey = keyInput.trim();
   const keyState = (() => {
@@ -124,7 +122,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => { setPage(pageFromHash()); setNavOpen(false); setKeyRevealed(false); window.scrollTo(0, 0); };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -133,37 +131,60 @@ export default function App() {
     <>
       <ToastHost />
       <ConfirmDialogHost />
-      <div className="app">
+      <div className={compact ? "app slim" : "app"}>
         <aside className={`sidebar${navOpen ? ' open' : ''}`}>
-        <h1>Local LLM Gateway</h1>
-        <nav>
-          {MAIN_PAGES.map((p) => (
-            <button
-              key={p.id}
-              className={page === p.id ? 'active' : ''}
-              aria-current={page === p.id ? 'page' : undefined}
-              onClick={() => { window.location.hash = p.id; setNavOpen(false); }}
-            >
-              {p.label}
-            </button>
-          ))}
-        </nav>
-        <div style={{ padding: '16px', borderTop: '1px solid var(--border)', marginTop: 12 }}>
-          <nav>
-            {EXT_PAGES.map((p) => (
+        <h1><span className="brand-mark"><Icon name="layers" size={22} /></span><span>Local LLM Gateway</span></h1>
+        {[['常用', MAIN_PAGES], ['工具', EXT_PAGES]].map(([title, pages]) => (
+          <nav key={title} aria-label={title}>
+            <div className="nav-caption">{title}</div>
+            {pages.map((p) => (
               <button
-                key={p.id}
-                className={`radar-nav ${page === p.id ? 'active' : ''}`}
+                key={p.id} title={p.label} aria-label={p.label}
+                className={page === p.id ? 'active' : ''}
                 aria-current={page === p.id ? 'page' : undefined}
                 onClick={() => { window.location.hash = p.id; setNavOpen(false); }}
               >
-                {p.label}
+                <Icon name={p.id} /><span>{p.label}</span>
               </button>
             ))}
           </nav>
-          <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
-            网关状态：{pingOk == null ? '检测中…' : pingOk ? <span className="badge ok">在线</span> : <span className="badge err">离线</span>}
+        ))}
+        <div className="gateway-access">
+          <div className="row between gateway-status" title={pingOk == null ? "检测中" : pingOk ? "在线" : "离线"}>
+            <span>网关状态</span>
+            <span className={pingOk == null ? '' : pingOk ? 'ok' : 'err'}>
+              {pingOk == null ? '检测中…' : pingOk ? '在线' : '离线'}
+            </span>
           </div>
+          <button className="collapse-nav" aria-label={compact ? '展开侧栏' : '收起侧栏'} onClick={() => {
+            localStorage.setItem('llgw_compact', compact ? '0' : '1');
+            setCompact(!compact);
+          }}><Icon name="panel" /><span>收起侧栏</span></button>
+        </div>
+      </aside>
+      {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
+      <main className="main">
+        <button
+          className="nav-toggle"
+          aria-label="切换导航"
+          aria-expanded={navOpen}
+          onClick={() => setNavOpen((v) => !v)}
+        >
+          <Icon name="menu" />
+        </button>
+        <NotificationStrip
+          security={security}
+          logs={bannerLogs}
+          dismissed={bannerDismissed}
+          onDismiss={(pid) => setBannerDismissed((prev) => [...prev, pid])}
+          onGoDetail={() => { window.location.hash = 'observe'; }}
+        />
+        {page === 'providers' && <ProvidersPage />}
+        {page === 'overview' && <OverviewPage />}
+        {page === 'routes' && <RoutesPage />}
+        {page === 'observe' && <ObservePage />}
+        {page === 'settings' && <>
+          <section className="card access-settings">
           <div className="row between" style={{ marginBottom: 4 }}>
             <label htmlFor="admin-api-key" style={{ fontSize: 12, color: 'var(--muted)' }}>
               管理面板 Key
@@ -180,7 +201,7 @@ export default function App() {
           <div className="row" style={{ marginBottom: 4, flexWrap: 'wrap', gap: 4 }}>
             <input
               id="admin-api-key"
-              style={{ flex: '1 1 100%', minWidth: 0 }}
+              style={{ flex: '1 1 220px', minWidth: 0 }}
               type={keyRevealed ? 'text' : 'password'}
               placeholder="admin_api_key"
               value={keyInput}
@@ -200,39 +221,17 @@ export default function App() {
             <button
               type="button"
               className="btn secondary"
-              style={{ flex: '1 1 auto' }}
+              style={{ flex: '0 0 auto' }}
               onClick={saveAdminKey}
             >
               {keyState.saveLabel}
             </button>
           </div>
           <div className="admin-key-hint">{keyState.hint}</div>
-        </div>
-      </aside>
-      {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
-      <main className="main">
-        <button
-          className="nav-toggle"
-          aria-label="切换导航"
-          aria-expanded={navOpen}
-          onClick={() => setNavOpen((v) => !v)}
-        >
-          ☰
-        </button>
-        <NotificationStrip
-          security={security}
-          logs={bannerLogs}
-          dismissed={bannerDismissed}
-          onDismiss={(pid) => setBannerDismissed((prev) => [...prev, pid])}
-          onGoDetail={() => { window.location.hash = 'observe'; }}
-        />
-        {page === 'providers' && <ProvidersPage />}
-        {page === 'overview' && <OverviewPage />}
-        {page === 'routes' && <RoutesPage />}
-        {page === 'observe' && <ObservePage />}
-        {page === 'settings' && <SettingsPage />}
+          </section>
+          <SettingsPage key={savedKey} />
+        </>}
         {page === 'test' && <TestConsolePage />}
-        {page === 'radar' && <FreeRadarPage />}
         {page === 'fingerprint' && <FingerprintPage />}
         {page === 'assistant' && <AssistantPage />}
         {page === 'agent2api' && <Agent2ApiPage />}

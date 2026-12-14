@@ -1,5 +1,41 @@
 # 变更记录
 
+## 未发布 — Agent2API 的 Anthropic 端点接入
+
+### 新增
+
+- **`agent2api-anthropic` provider**（`type: anthropic-messages`，同一个
+  `http://127.0.0.1:3065/v1`）。Agent2API 3.x 起同时提供 `/v1/messages` 与
+  `/v1/messages/count_tokens`，此前网关只用了它的 OpenAI Chat 端点。
+  - 挂在 `glm-5.3` / `deepseek-v4.1-flash` / `kimi-k3.1-pro` 上，priority 排在
+    原有条目之后 —— 主流量不变，chat 路径故障时才兜底过来。
+  - `hy3` / `hy4free` **没有**接：上游 `/v1/models` 里不存在这两个 id，
+    `/v1/chat/completions` 与 `/v1/messages` 都回 404，属于既有配置腐化。
+  - 副作用：`POST /v1/messages/count_tokens` 现在优先转发给这个 provider 做
+    精确计数（原来该模型的路由里没有 anthropic 上游，只能本地按字符估算，
+    `hi` 估算 4 tokens，上游实际 28）。
+- **Agent2API 页新增「协议端点」区块**，分三列回答三个不同的问题：
+  1. **上游端点**：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、
+     `/v1/messages/count_tokens` 各自在不在。探测方式是发**空 body** 再看状态码
+     —— 400/401 表示路由存在（只是请求不合法），404 才是没有。零 token 成本，
+    TTL 60s，`?refresh=1` 可强制重探。
+  2. **网关接线**：指向同一 origin 的 provider 各是什么协议、启用与否。
+     「上游有端点」和「网关配了 provider」是两件事，分开列才不会互相掩盖。
+  3. **路由占用**：每个 provider 被哪些模型用到、优先级多少。加了 provider
+     却忘了接进路由，在这里是一眼可见的「未接进任何路由」。
+  - 上游支持 Anthropic 而网关没配对应 provider 时，直接给出补配建议。
+
+### 修复
+
+- 协议探测把 401 判成「不支持」会误导人去升级 Agent2API。现在 401/403 单独
+  标为「端点存在，但探测用的 key 被拒」。
+
+### 测试
+
+`tests/agent2api-protocols.test.js` 9 例（400/404/401 判定、探测 body 必为空、
+TTL 缓存与 refresh、按 origin 认亲、禁用 provider 不算接线、跨 origin 不混入）；
+全量 609/609。
+
 ## 0.2.3 — 2026-10-21
 
 本版主题：**扫描结果按「要不要动手」重排**。
@@ -218,3 +254,33 @@
 
 - `npm run ui:build` 后重启网关；`network` 与 `proxy_bypass` 在启动时转成 `NO_PROXY`。
 - 如果面板提示「模型只有单候选」，说明该模型没有故障转移能力，建议补一个备用 provider。
+
+## 未发布 — merge 下线，Python 出口泛化
+
+### 移除
+
+- **merge provider 及其 4 条路由**。上游 `api-gateway.merge.dev` 自 2026-11-11
+  起持续返回 402，且即使绕开本地代理、用 Python 栈直连也稳定被 Cloudflare 拦截
+  （`403 Attention Required`），Python 反代已失去存在意义。
+  受影响路由：`zai/glm-5.3-flash`（仅剩已停用的 pie 后备）、`deepseek/deepseek-v4.1-flash-1017`
+  （xc / 书生ds / ip 三个后备接管）、`deepseek-v4.1-flash`（agent2api / xc 接管）、
+  `glm-5.3`（agent2api / 书生 接管）。
+- `scripts/mgw_proxy_start.vbs.disabled`（早已停用的旧自启脚本）。
+
+### 改动
+
+- **Python 反代泛化成通用出站出口**。`vendor/mgw_proxy.py` → `vendor/python_egress.py`，
+  `server/src/core/mgw-proxy.js` → `python-egress.js`。provider 新增
+  `egress: "node" | "python"`：标 python 的 provider 由 sidecar 代发出站那一跳，
+  `base_url` 保持真实上游，路由/健康/冷却/用量全不变。
+- sidecar 不再绑定单一上游：目标 origin 由请求头
+  `X-Local-LLM-Gateway-Egress-Upstream` 指定，因此一套进程可服务多个 provider。
+- 安全收口：每个请求必须带每进程随机 token；回环目标默认拒绝（仅测试用
+  `LOCAL_LLM_GATEWAY_EGRESS_ALLOW_LOOPBACK=1` 放行），避免被当成内网端口转发器。
+- 配置键 `gateway.mgw_proxy` → `gateway.egress_proxy`，环境变量
+  `LOCAL_LLM_GATEWAY_MGW_PROXY` → `LOCAL_LLM_GATEWAY_EGRESS_PROXY`；旧配置加载时
+  自动迁移，不丢已有代理设置。
+- 运行时清单字段 `mgw_pid` → `egress_pid`；健康检查项 `merge-mgw` → `python-egress`；
+  启停脚本按新名字清理孤儿 sidecar。
+- 面板：首页「Merge sidecar」改为「Python 出口」；provider 编辑表单新增「出站实现」
+  选项（Node 直发 / Python 出口）。

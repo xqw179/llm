@@ -109,6 +109,12 @@ function baseCfg(port) {
         { provider_id: 'beta', priority: 2, enabled: true },
         { provider_id: 'off', priority: 3, enabled: true },
       ],
+      // 同一站点挂两个上游模型：定点身份必须是「站点 + 上游」，只钉 provider
+      // 无法区分这两条链路。上游名带 '/' 用来验证路径段编码。
+      'dual-model': [
+        { provider_id: 'alpha', priority: 1, enabled: true, upstream_model: 'zai/glm-5.3-flash' },
+        { provider_id: 'alpha', priority: 2, enabled: true, upstream_model: 'zai/deepseek-v3' },
+      ],
     },
   };
 }
@@ -195,6 +201,53 @@ test('定点入口仍需 /v1 本地鉴权', async (t) => {
   assert.equal(res.status, 401);
 });
 
+test('定点入口用路径段选上游：同 provider 双上游可各自钉住', async (t) => {
+  const { base } = await withServer(t);
+  const call = (upstream, extra = '') => fetch(`${base}/v1/pin/alpha/u/${encodeURIComponent(upstream)}/chat/completions${extra}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${LOCAL_KEY}` },
+    body: JSON.stringify({ model: 'dual-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+
+  const first = await call('zai/glm-5.3-flash');
+  assert.equal(first.status, 200);
+  await first.json();
+  assert.equal(lastReceivedRequests.chat?.model, 'zai/glm-5.3-flash',
+    '路径段里的上游模型必须真的发给上游（含 / 的编码要能还原）');
+
+  const second = await call('zai/deepseek-v3');
+  assert.equal(second.status, 200);
+  await second.json();
+  assert.equal(lastReceivedRequests.chat?.model, 'zai/deepseek-v3', '第二条上游独立可选');
+
+  // 该 provider 在该模型下不存在的上游：明确报 invalid_upstream，而不是
+  // 悄悄退回第一条（那会让检测结论指向错误的链路）
+  const ghost = await call('zai/not-configured');
+  assert.equal(ghost.status, 400);
+  assert.equal((await ghost.json()).error.type, 'invalid_upstream');
+});
+
+test('定点入口兼容旧 query 形式，并在与路径冲突时拒绝', async (t) => {
+  const { base } = await withServer(t);
+  const post = (url) => fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${LOCAL_KEY}` },
+    body: JSON.stringify({ model: 'dual-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+
+  // 旧调用方：/v1/pin/<provider>?upstream_model=...
+  const legacy = await post(`${base}/v1/pin/alpha/chat/completions?upstream_model=${encodeURIComponent('zai/deepseek-v3')}`);
+  assert.equal(legacy.status, 200);
+  await legacy.json();
+  assert.equal(lastReceivedRequests.chat?.model, 'zai/deepseek-v3', 'query 形式仍生效');
+
+  // 路径与 query 同时给且不一致：拒绝，避免"看起来钉了 A 实际打了 B"
+  const conflict = await post(`${base}/v1/pin/alpha/u/${encodeURIComponent('zai/deepseek-v3')}/chat/completions`
+    + `?upstream_model=${encodeURIComponent('zai/glm-5.3-flash')}`);
+  assert.equal(conflict.status, 400);
+  assert.equal((await conflict.json()).error.type, 'invalid_upstream');
+});
+
 // ---- 管理面 ----
 
 test('targets 接口列出模型下的 provider 及其可检测性', async (t) => {
@@ -206,9 +259,28 @@ test('targets 接口列出模型下的 provider 及其可检测性', async (t) =
   assert.equal(byId.beta.supported, true);
   assert.equal(byId.off.enabled, false);
   assert.equal(byId.off.supported, false);
+  // 未做上游映射时 upstream_model 就是网关模型 ID
+  assert.equal(byId.alpha.upstream_model, 'test-model');
+  assert.equal(byId.alpha.upstream_mapped, false);
 
   const missing = await adminJson(base, '/api/fingerprint/targets?model=ghost');
   assert.equal(missing.status, 404);
+});
+
+test('targets 接口：同 provider 多上游各成一条可选目标', async (t) => {
+  const { base } = await withServer(t);
+  const { status, body } = await adminJson(base, '/api/fingerprint/targets?model=dual-model');
+  assert.equal(status, 200);
+  assert.equal(body.targets.length, 2, '每个上游模型一个目标，而不是每个 provider 一个');
+  const byUpstream = Object.fromEntries(body.targets.map((x) => [x.upstream_model, x]));
+  assert.ok(byUpstream['zai/glm-5.3-flash']);
+  assert.ok(byUpstream['zai/deepseek-v3']);
+  for (const target of body.targets) {
+    assert.equal(target.provider_id, 'alpha');
+    assert.equal(target.upstream_mapped, true);
+    assert.equal(target.supported, true);
+    assert.equal(target.target_id, `alpha::${target.upstream_model}`, 'target_id 供前端区分下拉项');
+  }
 });
 
 test('检测入队后以定点 base URL 调用 CLI，并解析出摘要', async (t) => {
@@ -253,6 +325,65 @@ test('自动模式（不指定 provider）用网关默认入口', async (t) => {
   assert.equal(finished.status, 'done');
   assert.equal(finished.base_url, `http://127.0.0.1:${port}/v1`);
   assert.equal(app.fingerprint.report(body.run.id).request.baseUrl, `http://127.0.0.1:${port}/v1`);
+});
+
+test('同 provider 双上游：base URL 带 /u/<upstream> 路径段，运行记录写明上游身份', async (t) => {
+  const dir = tempDir();
+  const entry = writeFakeCli(dir, { report: CANNED_REPORT });
+  const { app, base, port } = await withServer(t, { fingerprintEntry: entry });
+
+  const runFor = async (upstream) => {
+    const { status, body } = await adminJson(base, '/api/fingerprint/run', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'dual-model', provider_id: 'alpha', upstream_model: upstream, rounds: 1, count: 3 }),
+    });
+    assert.equal(status, 200, `入队 ${upstream} 应成功`);
+    return { body, finished: await app.fingerprint.waitFor(body.run.id) };
+  };
+
+  const first = await runFor('zai/glm-5.3-flash');
+  // lmfpd 拒绝带 query 的 base URL，所以上游只能走路径段；'/' 必须编码成 %2F
+  const expectedBase = `http://127.0.0.1:${port}/v1/pin/alpha/u/zai%2Fglm-5.3-flash`;
+  assert.equal(first.body.run.base_url, expectedBase);
+  assert.equal(first.body.run.upstream_model, 'zai/glm-5.3-flash', '记录里保留未编码的上游名');
+  assert.equal(first.body.run.target_id, 'alpha::zai/glm-5.3-flash');
+  assert.equal(first.finished.status, 'done');
+  assert.equal(app.fingerprint.report(first.body.run.id).request.baseUrl, expectedBase,
+    'CLI 实际收到的 base URL 必须带上游路径段');
+
+  // 同一 provider 的另一条上游独立入队、独立成记录
+  const second = await runFor('zai/deepseek-v3');
+  const secondBase = `http://127.0.0.1:${port}/v1/pin/alpha/u/zai%2Fdeepseek-v3`;
+  assert.equal(second.body.run.base_url, secondBase);
+  assert.equal(second.body.run.upstream_model, 'zai/deepseek-v3');
+  assert.notEqual(second.body.run.id, first.body.run.id);
+  assert.equal(app.fingerprint.report(second.body.run.id).request.baseUrl, secondBase);
+
+  // 记录索引里两条都在，各自的身份不互相覆盖
+  const records = app.fingerprint.runs();
+  assert.deepEqual(records.map((r) => r.upstream_model).sort(), ['zai/deepseek-v3', 'zai/glm-5.3-flash']);
+
+  // 不存在的上游：入队被拒，不能退回第一条（会让结论指向错误链路）
+  const ghost = await adminJson(base, '/api/fingerprint/run', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'dual-model', provider_id: 'alpha', upstream_model: 'zai/nope' }),
+  });
+  assert.equal(ghost.status, 400);
+  assert.equal(ghost.body.error.type, 'invalid_upstream');
+});
+
+test('未指定上游时按该站点在路由里的第一条入队，并记录实际钉住的上游', async (t) => {
+  const dir = tempDir();
+  const entry = writeFakeCli(dir, { report: CANNED_REPORT });
+  const { app, base, port } = await withServer(t, { fingerprintEntry: entry });
+
+  const { body } = await adminJson(base, '/api/fingerprint/run', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'dual-model', provider_id: 'alpha', rounds: 1 }),
+  });
+  assert.equal(body.run.upstream_model, 'zai/glm-5.3-flash', '记录写明实际钉住的上游，事后可追溯');
+  assert.equal(body.run.base_url, `http://127.0.0.1:${port}/v1/pin/alpha/u/zai%2Fglm-5.3-flash`);
+  assert.equal((await app.fingerprint.waitFor(body.run.id)).status, 'done');
 });
 
 test('CLI 无有效样本时标记为失败，而不是假装成功', async (t) => {

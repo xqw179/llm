@@ -19,10 +19,11 @@ const TYPE_DOT = {
 
 // provider 操作（编辑/启停/复制/添加类型/删除）沿用父组件的回调，避免
 // 在卡片里重做一套状态机。
-function TypeEntry({ p, onEdit, onAction }) {
+function TypeEntry({ p, selectionBox, onEdit, onAction }) {
   const missing = p.__missing || [];
   return (
     <div className={`site-entry${p.enabled ? '' : ' site-entry-disabled'}`}>
+      {selectionBox([p], `选择 provider ${p.id}`)}
       <span className={`type-chip type-chip--${p.type}`}>{p.type}</span>
       <code className="site-entry-id">{p.id}</code>
       <span className={`badge ${p.enabled ? 'ok' : 'muted'}`}>{p.enabled ? '启用' : '禁用'}</span>
@@ -64,35 +65,38 @@ function TypeEntry({ p, onEdit, onAction }) {
 // 成功率），点开展开协议明细。这样一屏能看十几张卡——之前每张卡把三条协议行
 // 和四五个按钮全摊开，25 张卡铺出 214 个可点元素，扫视成本高得离谱。
 // 一次只展开一张：展开是为了改配置，不是为了同时看两张卡的细节。
-function SiteCard({ g, healthById, open, onToggle, onEdit, onAction, onQuickAddType }) {
+function SiteCard({ g, healthById, selectionBox, open, onToggle, onEdit, onAction, onQuickAddType }) {
   const health = summarizeHealth(g.members, healthById);
   const enabledCount = g.members.filter((m) => m.enabled).length;
   return (
     <div className={`card site-card${open ? ' site-card-open' : ''}`}>
-      <button
-        type="button"
-        className="site-card-head"
-        aria-expanded={open}
-        onClick={onToggle}
-        title={open ? '收起明细' : '展开协议明细'}
-      >
-        <span className={`health-dot health-dot--${health.tone}`} title={health.title} aria-label={health.title} />
-        <strong className="site-card-name">{g.name}</strong>
-        <span className="site-proto-dots">
-          {g.members.map((p) => (
-            <i
-              key={p.id}
-              className={`proto-dot proto-dot--${TYPE_DOT[p.type]?.cls || 'chat'}${p.enabled ? '' : ' proto-dot-off'}`}
-              title={`${p.type} · ${p.id} · ${p.enabled ? '启用' : '停用'}`}
-            />
-          ))}
-        </span>
-        <span className={`site-health-text site-health-text--${health.tone}`}>{health.text}</span>
-        <span className="site-card-count">
-          {enabledCount < g.members.length ? `${enabledCount}/${g.members.length} 协议` : `${g.members.length} 协议`}
-        </span>
-        <span className="site-card-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
-      </button>
+      <div className="site-card-summary">
+        {selectionBox(g.members, `选择站点 ${g.name} 的 ${g.members.length} 个匹配项`)}
+        <button
+          type="button"
+          className="site-card-head"
+          aria-expanded={open}
+          onClick={onToggle}
+          title={open ? '收起明细' : '展开协议明细'}
+        >
+          <span className={`health-dot health-dot--${health.tone}`} title={health.title} aria-label={health.title} />
+          <strong className="site-card-name">{g.name}</strong>
+          <span className="site-proto-dots">
+            {g.members.map((p) => (
+              <i
+                key={p.id}
+                className={`proto-dot proto-dot--${TYPE_DOT[p.type]?.cls || 'chat'}${p.enabled ? '' : ' proto-dot-off'}`}
+                title={`${p.type} · ${p.id} · ${p.enabled ? '启用' : '停用'}`}
+              />
+            ))}
+          </span>
+          <span className={`site-health-text site-health-text--${health.tone}`}>{health.text}</span>
+          <span className="site-card-count">
+            {enabledCount < g.members.length ? `${enabledCount}/${g.members.length} 协议` : `${g.members.length} 协议`}
+          </span>
+          <span className="site-card-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        </button>
+      </div>
 
       {open && (
         <div className="site-card-body">
@@ -107,7 +111,7 @@ function SiteCard({ g, healthById, open, onToggle, onEdit, onAction, onQuickAddT
                 <span className="site-credential-meta">{c.members.length} 个协议</span>
               </div>
               {c.members.map((p) => (
-                <TypeEntry key={p.id} p={{ ...p, __missing: p.__missing || [] }} onEdit={onEdit} onAction={onAction} />
+                <TypeEntry key={p.id} p={p} selectionBox={selectionBox} onEdit={onEdit} onAction={onAction} />
               ))}
             </div>
           ))}
@@ -136,7 +140,7 @@ function SiteCard({ g, healthById, open, onToggle, onEdit, onAction, onQuickAddT
   );
 }
 
-export default function SiteCards({ groups, healthById, onEdit, onAction, onQuickAddType }) {
+export default function SiteCards({ groups, healthById, selectionBox, onEdit, onAction, onQuickAddType }) {
   const [openKey, setOpenKey] = useState(null);
   if (groups.length === 0) {
     return <div className="list-state">没有匹配的 provider，请调整搜索或状态筛选。</div>;
@@ -147,6 +151,7 @@ export default function SiteCards({ groups, healthById, onEdit, onAction, onQuic
         <SiteCard
           key={g.key}
           g={g}
+          selectionBox={selectionBox}
           healthById={healthById}
           open={openKey === g.key}
           onToggle={() => setOpenKey((prev) => (prev === g.key ? null : g.key))}

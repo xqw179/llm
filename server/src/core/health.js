@@ -14,10 +14,20 @@ const PROVIDER_NUMERIC_FIELDS = [
   'auth_failures', 'quarantine_until', 'last_auth_failure_at', 'last_auth_success_at',
 ];
 
-function blankEntry(providerId, model) {
+// upstream：条目设了 upstream_model 且与网关模型 ID 不同时记下来，健康度据此区分
+// 同一站点的多个条目；其余条目为 null。
+function normalizedUpstream(model, upstream) {
+  if (typeof upstream !== 'string') return null;
+  const value = upstream.trim();
+  return value && value !== model ? value : null;
+}
+
+function blankEntry(providerId, model, upstream = null) {
+  const upstreamModel = normalizedUpstream(model, upstream);
   return {
     provider_id: providerId,
     model,
+    ...(upstreamModel ? { upstream_model: upstreamModel } : {}),
     consecutive_failures: 0,
     cooldown_until: 0,
     last_error: null,
@@ -81,13 +91,17 @@ export class HealthStore {
     this._persistWarned = false;
   }
 
-  key(providerId, model) {
-    return `${providerId}::${model}`;
+  // 同一条路由里同一个站点可以挂多个上游模型，它们的冷却必须各自独立：hy4flash
+  // 被限流不该让同站点的 deepseek 一起被跳过。所以设了 upstream_model 的条目 key
+  // 多一段上游模型名；没设的保持 provider::model，落盘历史零迁移。
+  key(providerId, model, upstream = null) {
+    const upstreamModel = normalizedUpstream(model, upstream);
+    return upstreamModel ? `${providerId}::${model}::${upstreamModel}` : `${providerId}::${model}`;
   }
 
-  entry(providerId, model) {
-    const k = this.key(providerId, model);
-    if (!this.map.has(k)) this.map.set(k, blankEntry(providerId, model));
+  entry(providerId, model, upstream = null) {
+    const k = this.key(providerId, model, upstream);
+    if (!this.map.has(k)) this.map.set(k, blankEntry(providerId, model, upstream));
     return this.map.get(k);
   }
 
@@ -154,8 +168,8 @@ export class HealthStore {
     }));
   }
 
-  recordSuccess(providerId, model, meta = {}) {
-    const e = this.entry(providerId, model);
+  recordSuccess(providerId, model, meta = {}, upstream = null) {
+    const e = this.entry(providerId, model, upstream);
     const now = this.now();
     const durationMs = typeof meta === 'number' ? meta : Number(meta?.duration_ms ?? meta?.durationMs);
     e.consecutive_failures = 0;
@@ -173,8 +187,8 @@ export class HealthStore {
   // cooldownDisabled 由调用方从路由条目配置传入（router 在记录失败时
   // 已经能拿到 route 对象）。豁免时仍累计失败计数用于观测，只是不置
   // 冷却截止时间——用户明确要「先观察，不自动切走」。
-  recordFailure(providerId, model, kind, meta = {}, cooldownDisabled = false) {
-    const e = this.entry(providerId, model);
+  recordFailure(providerId, model, kind, meta = {}, cooldownDisabled = false, upstream = null) {
+    const e = this.entry(providerId, model, upstream);
     const now = this.now();
     const durationMs = typeof meta === 'number' ? meta : Number(meta?.duration_ms ?? meta?.durationMs);
     e.consecutive_failures += 1;
@@ -219,8 +233,8 @@ export class HealthStore {
       ? value : Math.round((this.ewmaAlpha * value + (1 - this.ewmaAlpha) * e.ewma_cost_usd) * 1e12) / 1e12;
   }
 
-  recordSelection(providerId, model, at = this.now()) {
-    const e = this.entry(providerId, model);
+  recordSelection(providerId, model, at = this.now(), upstream = null) {
+    const e = this.entry(providerId, model, upstream);
     e.selections += 1;
     e.last_selected_at = at;
     this.schedulePersist();
@@ -232,17 +246,17 @@ export class HealthStore {
     return total;
   }
 
-  stats(providerId, model) {
-    const e = this.map.get(this.key(providerId, model));
+  stats(providerId, model, upstream = null) {
+    const e = this.map.get(this.key(providerId, model, upstream));
     if (e) return { ...e };
     // 未记录过的组合沿用旧的默认快照形状（不含 last_error / cooldown_disabled）：
     // router 的冷启动打分依赖字段集合稳定，多出来的字段会让调用方误判"有样本"。
-    const { last_error, cooldown_disabled, ...blank } = blankEntry(providerId, model);
+    const { last_error, cooldown_disabled, ...blank } = blankEntry(providerId, model, upstream);
     return blank;
   }
 
-  isAvailable(providerId, model, now = this.now()) {
-    const e = this.map.get(this.key(providerId, model));
+  isAvailable(providerId, model, now = this.now(), upstream = null) {
+    const e = this.map.get(this.key(providerId, model, upstream));
     // 手动豁免冷却的条目始终算可用：用户明确要它留在候选里
     if (e?.cooldown_disabled === true) return true;
     // provider 级鉴权熔断先于模型级冷却：key 失效时所有模型都过不去，
@@ -254,12 +268,13 @@ export class HealthStore {
 
   // 冷却截止时间戳；从未记录过失败的返回 0（等价于"立刻可用"）。
   // router 在全部候选都冷却中时用它挑"最快能恢复"的那一个。
-  cooldownUntil(providerId, model) {
-    return this.map.get(this.key(providerId, model))?.cooldown_until ?? 0;
+  cooldownUntil(providerId, model, upstream = null) {
+    return this.map.get(this.key(providerId, model, upstream))?.cooldown_until ?? 0;
   }
 
-  reset(providerId, model) {
-    if (providerId && model) this.map.delete(this.key(providerId, model));
+  // 只复位一个条目：同一站点下其它上游模型的健康度不受影响
+  reset(providerId, model, upstream = null) {
+    if (providerId && model) this.map.delete(this.key(providerId, model, upstream));
     else if (providerId) {
       for (const k of [...this.map.keys()]) if (k.startsWith(providerId + '::')) this.map.delete(k);
     } else this.map.clear();
@@ -280,13 +295,13 @@ export class HealthStore {
   }
 
   // 豁免中的条目即使失败累积也不冷却，快照里标出来让前端显示「豁免中」
-  markCooldownDisabled(providerId, model, disabled) {
-    const e = this.entry(providerId, model);
+  markCooldownDisabled(providerId, model, disabled, upstream = null) {
+    const e = this.entry(providerId, model, upstream);
     e.cooldown_disabled = !!disabled;
   }
 
-  isCooldownDisabled(providerId, model) {
-    return this.map.get(this.key(providerId, model))?.cooldown_disabled === true;
+  isCooldownDisabled(providerId, model, upstream = null) {
+    return this.map.get(this.key(providerId, model, upstream))?.cooldown_disabled === true;
   }
 
   snapshot() {
@@ -305,8 +320,8 @@ export class HealthStore {
 
   // 路由条目的豁免开关写入后，相关 health 条目要同步标记，
   // 否则已经累积失败的条目不会立刻反映「现在豁免了」
-  applyRouteCooldownFlag(providerId, model, disabled) {
-    this.markCooldownDisabled(providerId, model, disabled);
+  applyRouteCooldownFlag(providerId, model, disabled, upstream = null) {
+    this.markCooldownDisabled(providerId, model, disabled, upstream);
   }
 
   // ===== 持久化 =====
@@ -327,8 +342,11 @@ export class HealthStore {
       if (!item || typeof item.provider_id !== 'string' || typeof item.model !== 'string') continue;
       const last = Math.max(Number(item.last_success_at) || 0, Number(item.last_failure_at) || 0);
       if (!last || now - last > this.persistMaxAgeMs) continue;
-      const e = blankEntry(item.provider_id, item.model);
+      const e = blankEntry(item.provider_id, item.model,
+        typeof item.upstream_model === 'string' ? item.upstream_model : null);
       for (const field of NUMERIC_FIELDS) {
+        // null 表示还没有样本，不能让 Number(null) 把它恢复成实测 0。
+        if (item[field] == null) continue;
         const n = Number(item[field]);
         if (Number.isFinite(n) && n >= 0) e[field] = n;
       }
@@ -337,7 +355,7 @@ export class HealthStore {
       if (e.cooldown_until <= now) e.cooldown_until = 0;
       e.last_error = typeof item.last_error === 'string' ? item.last_error : null;
       e.cooldown_disabled = item.cooldown_disabled === true;
-      this.map.set(this.key(e.provider_id, e.model), e);
+      this.map.set(this.key(e.provider_id, e.model, e.upstream_model), e);
       restored += 1;
     }
     // provider 级熔断同样恢复：重启不该让一个已确认失效的 key 重新开始

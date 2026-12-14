@@ -10,7 +10,6 @@ export const ROUTE_DESC = {
   'DELETE /api/providers/:id': '删除 provider，并移除路由中对它的引用',
   'POST /api/providers/:id/duplicate': '复制 provider 为新 id',
   'POST /api/providers/:id/models': '实时拉取该 provider 上游模型列表（不入目录）',
-  'POST /api/providers/:id/probe-free': '探测该 provider 免费可用模型（不入目录）',
   'GET /api/providers/:id/key': '按窗口策略查看 provider 凭据',
   'GET /api/providers/:id/balance': '查询 provider 上游余额/用量',
   'GET /api/routes': '列出模型→provider 候选的路由配置',

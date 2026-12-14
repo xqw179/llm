@@ -22,33 +22,29 @@
     "log_retention": 5,
     "default_max_tokens": 8192,
     "network_mode": "proxy-all",
-    "mgw_proxy": "",
     "proxy_bypass": [],
-    "fingerprint_enabled": true
+    "fingerprint_enabled": true,
+    "egress_proxy": ""
   },
   "providers": [
     {
-      "id": "merge",
-      "name": "Merge Gateway",
+      "id": "example",
+      "name": "Example Upstream",
       "type": "openai-chat",
-      "base_url": "https://api-gateway.merge.dev/v1",
-      "api_key": "${MERGE_API_KEY}",
-      "enabled": true,
+      "base_url": "https://api.example.com/v1",
+      "api_key": "${EXAMPLE_API_KEY}",
+      "enabled": false,
       "network": "inherit",
       "timeout_ms": 120000,
-      "max_concurrency": 4,
-      "headers": {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-      }
+      "max_concurrency": 4
     }
   ],
   "routes": {
-    "glm-5.3": [
+    "example-model": [
       {
-        "provider_id": "merge",
+        "provider_id": "example",
         "priority": 1,
-        "enabled": true,
-        "max_concurrency": 2
+        "enabled": true
       }
     ]
   }

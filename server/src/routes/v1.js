@@ -5,7 +5,9 @@ import {
   messagesRequestToCanonical,
 } from '../adapters/normalize.js';
 import { handleCanonicalRequest } from '../core/handler.js';
+import { routeUpstream } from '../core/router.js';
 import { countTokensUpstream } from '../upstreams/request.js';
+import { redactOutbound } from '../security/redact.js';
 
 // count_tokens 的本地估算兜底:按 ~4 字符/token 的经验值粗算,足够支撑
 // "这段上下文还剩多少预算"级别的判断,不追求精确。
@@ -105,18 +107,39 @@ export function createV1Router(app) {
   // 另一个，而普通请求按优先级打到哪条上游并不确定，检测结果因此掺了噪音。
   // 这三条路由让检测能钉住单个 provider，回答"这条上游到底给的是什么"。
   //
+  // 定点身份是「站点 + 上游模型」：同一站点可以在一个网关模型下挂多个
+  // upstream_model（agent2api→hy4flash 与 agent2api→deepseek），只钉 provider
+  // 仍然会打到不确定的那一条。上游模型用**路径段**而不是 query 指定：
+  // 指纹检测 CLI（lmfpd）会校验 base URL 不允许带 query，但会保留路径再追加
+  // 端点，所以 /v1/pin/<providerId>/u/<upstream_model> 是它能表达的唯一形状。
+  //
   // 路径形状刻意与常规端点同构（/pin/<providerId>/chat/completions 等），
   // 因为指纹检测 CLI 会把 base URL 的路径保留下来再追加端点：把 base URL
-  // 设成 http://127.0.0.1:<port>/v1/pin/<providerId>，它就会落到这里。
+  // 设成 http://127.0.0.1:<port>/v1/pin/<providerId>/u/<upstream_model>，
+  // 它就会落到这里。旧的 /v1/pin/<providerId>（靠 ?upstream_model=）继续保留，
+  // 兼容手工 curl 与既有调用方。
   //
-  // 仍然走 localAuth（/v1 统一鉴权），且 provider 必须真的在该模型的路由里，
-  // 否则发出去的上游模型名可能与实际配置不符，检测结论会误导人。
+  // 仍然走 localAuth（/v1 统一鉴权），且 provider 必须真的在该模型的路由里、
+  // 指定的上游模型必须真的挂在该 provider 下，否则发出去的上游模型名可能与
+  // 实际配置不符，检测结论会误导人。
   function pinHandler(clientKind, { messages = false } = {}) {
     return guard(async (req, res) => {
       const invalid = validateRequestEnvelope(req.body, { messages });
       if (invalid) return rejectInvalidEnvelope(res, invalid);
       const providerId = String(req.params.providerId || '');
       const model = req.body.model;
+      // 上游模型来源：路径段（指纹检测用）优先于 query（老调用方兼容）。
+      // Express 已解码路径参数，zai%2Fglm-5.3 到这里就是 zai/glm-5.3。
+      const pathUpstream = typeof req.params.upstreamModel === 'string' && req.params.upstreamModel
+        ? req.params.upstreamModel : null;
+      const queryUpstream = typeof req.query.upstream_model === 'string' && req.query.upstream_model
+        ? req.query.upstream_model : null;
+      const wantUpstream = pathUpstream || queryUpstream;
+      if (pathUpstream && queryUpstream && pathUpstream !== queryUpstream) {
+        return res.status(400).json({
+          error: { type: 'invalid_upstream', message: '路径里的上游模型与 upstream_model 查询参数不一致' },
+        });
+      }
       const provider = app.cfg.providers.find((p) => p.id === providerId);
       if (!provider) {
         return res.status(404).json({ error: { type: 'unknown_provider', message: `未知 provider：${providerId}` } });
@@ -130,15 +153,30 @@ export function createV1Router(app) {
           error: { type: 'invalid_provider', message: `provider "${providerId}" 不属于模型 "${model}" 的路由` },
         });
       }
+      // provider 在路由里，但指定的上游模型不在：这是上游身份错误，不是
+      // provider 配置错误，单独报 invalid_upstream，别让调用方去查路由。
+      if (wantUpstream != null && !route.some((entry) => entry?.provider_id === providerId
+        && routeUpstream(model, entry) === wantUpstream)) {
+        return res.status(400).json({
+          error: {
+            type: 'invalid_upstream',
+            message: `provider "${providerId}" 在模型 "${model}" 下没有上游模型 "${wantUpstream}"`,
+          },
+        });
+      }
       const toCanonical = { chat: chatRequestToCanonical, responses: responsesRequestToCanonical, messages: messagesRequestToCanonical }[clientKind];
       const canonical = toCanonical(req.body);
-      await handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId });
+      await handleCanonicalRequest({ app, clientKind, canonical, req, res, providerId, pinUpstream: wantUpstream });
     });
   }
 
   router.post('/pin/:providerId/chat/completions', pinHandler('chat', { messages: true }));
   router.post('/pin/:providerId/responses', pinHandler('responses'));
   router.post('/pin/:providerId/messages', pinHandler('messages', { messages: true }));
+  // 路径段指定上游模型（指纹检测的唯一可用形状：CLI 不允许 base URL 带 query）
+  router.post('/pin/:providerId/u/:upstreamModel/chat/completions', pinHandler('chat', { messages: true }));
+  router.post('/pin/:providerId/u/:upstreamModel/responses', pinHandler('responses'));
+  router.post('/pin/:providerId/u/:upstreamModel/messages', pinHandler('messages', { messages: true }));
 
   // 聚合展示所有 routes 里出现过的模型 ID（不代表全部可用，只是已注册）。
   // 形状是 [OI] 与 Anthropic 的混合体：[OI] 客户端读 id/object，
@@ -167,7 +205,20 @@ export function createV1Router(app) {
       .filter((p) => p && p.enabled && p.type === 'anthropic-messages');
 
     for (const provider of providers) {
-      const out = await countTokensUpstream(provider, body);
+      // count_tokens 也会把完整 messages 发到上游 —— 它一样是一条出站请求，
+      // 一样会把明文 key 送到中转站。脱敏口径必须和 /v1/messages 完全一致，
+      // 否则客户端换个端点就能绕过过滤器。
+      const guarded = redactOutbound(body, { provider, gateway: app.cfg.gateway });
+      if (guarded.stats?.hits) {
+        app.logs.add({
+          type: 'count_tokens_redacted',
+          final_status: 200,
+          provider_id: provider.id,
+          redacted_hits: guarded.stats.hits,
+          redacted_kinds: guarded.stats.kinds,
+        });
+      }
+      const out = await countTokensUpstream(provider, guarded.body);
       if (out.ok) return res.json({ input_tokens: out.input_tokens });
     }
     return res.json({ input_tokens: estimateTokens(body) });

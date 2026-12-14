@@ -9,8 +9,9 @@
 // 实现方式：FPD 只发布 CLI（npm 包 lmfpd 没有可编程导出，检测逻辑与 17MB
 // 参考库都封在 bin/fpd.js 里），因此这里以子进程方式调用它，读它的 --json
 // stdout。定点检测某个 provider 靠的是 FPD 会保留 base URL 的路径再追加端点
-// 这一行为：把 base URL 设成 /v1/pin/<providerId>，请求就会落到只走该
-// provider 的定点入口上（见 routes/v1.js）。
+// 这一行为：把 base URL 设成 /v1/pin/<providerId>（同站点多上游时再带
+// /u/<upstream_model>），请求就会落到只走那条上游的定点入口上（见 routes/v1.js）。
+// 上游模型必须走路径段而非 query —— lmfpd 会拒绝带 query 的 base URL。
 //
 // 一次检测要几分钟（3 个样本 × 每样本 ~300 个整数），所以对外是"入队 + 轮询"
 // 而不是同步返回：run() 立刻回记录，调用方轮询 runs() 看状态，或 await waitFor()。
@@ -114,8 +115,11 @@ function saveIndex(runs, indexPath) {
  * 检测很贵（一轮 3 个请求，每个要模型现写 ~300 个整数），且多个并发检测会
  * 互相抢上游配额、把结果搅浑，所以队列强制一次只跑一个；后来的排队等待。
  *
- * resolveTarget 由调用方注入（网关侧读 cfg），返回
- * { baseUrl, apiKey, kind }；返回 null 表示该 provider 无法检测。
+ * resolveTarget 由调用方注入（网关侧读 cfg），接收 { model, providerId, upstreamModel }
+ * 并返回 { baseUrl, apiKey, kind, upstreamModel }；返回 null 表示该目标无法检测。
+ *
+ * 检测身份是「站点 + 上游模型」：同一站点可以挂多个 upstream_model，运行记录
+ * 必须写清钉的是哪一条，否则事后无法判断这份指纹对应哪条链路。
  */
 export function createFingerprintRunner({
   runsDir = DEFAULT_RUNS_DIR,
@@ -293,7 +297,11 @@ export function createFingerprintRunner({
     // record 必须挂进 current：execute 里 persist({...}) 会用新对象替换索引里的
     // 同 id 记录，之后再改 runs[idx] 就改不到 execute 手上那个对象了。取消标记
     // 只有落在同一个引用上，close 处理器才看得见。
-    current = { id: record.id, model: record.model, provider_id: record.provider_id, started_at: record.started_at, child: null, pid: null, record };
+    current = {
+      id: record.id, model: record.model, provider_id: record.provider_id,
+      upstream_model: record.upstream_model, started_at: record.started_at,
+      child: null, pid: null, record,
+    };
     execute(record, target, options).then(() => {
       current = null;
       drain();
@@ -312,21 +320,29 @@ export function createFingerprintRunner({
     status() {
       return {
         available: Boolean(fpdEntry),
-        running: current ? { id: current.id, model: current.model, provider_id: current.provider_id, started_at: current.started_at } : null,
+        running: current ? {
+          id: current.id, model: current.model, provider_id: current.provider_id,
+          upstream_model: current.upstream_model || null, started_at: current.started_at,
+        } : null,
         queued: queue.length,
       };
     },
 
     // 入队一次检测，立刻返回记录（不等待检测完成）。调用方轮询 runs() 或 await waitFor(id)。
     // 调用方负责校验 model/provider 合法；这里只保证串行与落盘。
-    async run({ model, providerId = null, rounds = 1, count = 3, tokenizer = false, timeoutSeconds = 180 } = {}) {
+    // providerId + upstreamModel 共同构成定点身份；upstreamModel 为空表示该
+    // 站点在路由里只有一条，目标解析器会自己确定。
+    async run({ model, providerId = null, upstreamModel = null, rounds = 1, count = 3, tokenizer = false, timeoutSeconds = 180 } = {}) {
       if (!fpdEntry) {
         throw Object.assign(new Error('指纹检测器未安装（npm 可选依赖 lmfpd 缺失），请先运行 npm install'), { status: 503 });
       }
-      const target = resolveTarget({ model, providerId });
+      const target = resolveTarget({ model, providerId, upstreamModel });
       if (!target) {
         throw Object.assign(new Error(`无法为 ${providerId ? `provider "${providerId}"` : `模型 "${model}"`} 构造检测目标`), { status: 400 });
       }
+      // 身份以目标解析器实际选中的那条为准：它读的是当前配置，比调用方
+      // 传进来的 upstreamModel 更能代表真正会被命中的上游。
+      const pinnedUpstream = target.upstreamModel || upstreamModel || null;
       const record = {
         id: crypto.randomUUID(),
         created_at: new Date(now()).toISOString(),
@@ -335,6 +351,8 @@ export function createFingerprintRunner({
         status: 'queued',
         model,
         provider_id: providerId,
+        upstream_model: pinnedUpstream,
+        target_id: providerId ? `${providerId}::${pinnedUpstream || model}` : null,
         base_url: target.baseUrl,
         rounds: clampInt(rounds, 1, 10, 1),
         count: clampInt(count, 1, 3, 3),

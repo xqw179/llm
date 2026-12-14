@@ -43,7 +43,7 @@
 
 import crypto from 'node:crypto';
 import {
-  ensureToolNameDelta, mapFinishReason,
+  FALLBACK_TOOL_NAME, ensureToolNameDelta, mapFinishReason,
   normalizeUsageFrom, usageToOpenAIShape, usageToAnthropicShape, usageToResponsesShape,
 } from './normalize.js';
 
@@ -199,7 +199,8 @@ export function parseResponsesEvent(dataStr) {
         index: json.output_index ?? 0,
         arguments: args,
         id: json.item_id ?? null,
-        name: json.name ?? null,
+        // 空串在这里必须降级成"缺失"（null），否则编码侧会把它当成新名字。
+        name: ensureToolNameDelta(json.name) ?? null,
         raw: json,
       };
     }
@@ -211,7 +212,7 @@ export function parseResponsesEvent(dataStr) {
           // item 上是权威快照：incremental 上游也能靠它校验/补齐累积串
           arguments: json.item.arguments ?? null,
           id: json.item.call_id ?? json.item.id ?? null,
-          name: json.item.name ?? null,
+          name: ensureToolNameDelta(json.item.name) ?? null,
           raw: json,
         };
       }
@@ -261,6 +262,24 @@ function absorbToolArguments(ctx, index, deltaArguments, snapshot) {
   return next.startsWith(prev) ? next.slice(prev.length) : '';
 }
 
+// 流式工具名的唯一"出口裁决函数"：解析层（ensureToolNameDelta）只把空串翻译成
+// 缺失，真正的兜底在这里，并且按"是不是第一次见到该 index"区分两种情形：
+//   - 第一次见到（ctx 里还没有名字）：缺失就兜底成 unknown_tool，保证客户端
+//     至少拿到一个非空 name，而不是一个没有 name 的 tool_use/function_call；
+//   - 已经见过名字：后续帧的缺失/空串**必须原样当作"没有新名字"**，绝不覆盖。
+//     这正是 2026-11-02 xqapi 脏数据的病灶：后续帧带空串，旧实现把它兜底成
+//     unknown_tool 并逐帧下发，客户端 SDK 聚合时用后到的值覆盖首帧真实名。
+function resolveStreamToolName(ctx, index, name) {
+  const prevName = ctx._toolNames.get(index);
+  if (typeof name === 'string' && name.trim() !== '') {
+    ctx._toolNames.set(index, name);
+    return name;
+  }
+  if (prevName) return undefined; // 已有名字，本帧没有新名字 → 什么都不发
+  ctx._toolNames.set(index, FALLBACK_TOOL_NAME);
+  return FALLBACK_TOOL_NAME;
+}
+
 export function encodeAsChatChunk(delta, ctx) {
   if (delta.type === 'done') return '[DONE]';
 
@@ -288,9 +307,11 @@ export function encodeAsChatChunk(delta, ctx) {
     // 并算出相对上一帧真正需要补发的片段。纯快照上游（不发 arguments.delta）
     // 在这里一次性吐出整份参数，而不是像旧版那样什么都不吐。
     const argsDelta = absorbToolArguments(ctx, delta.index, delta.arguments_delta, delta.arguments);
-    if (delta.name != null || delta.arguments_delta != null || argsDelta) {
+    // 名字走 resolveStreamToolName：首帧缺失才兜底，后续帧不会用占位名覆盖真名。
+    const toolName = resolveStreamToolName(ctx, delta.index, delta.name);
+    if (toolName != null || delta.arguments_delta != null || argsDelta) {
       toolCall.function = {};
-      if (delta.name != null) toolCall.function.name = delta.name;
+      if (toolName != null) toolCall.function.name = toolName;
       // 首帧故意保留空串 arguments：OpenAI SDK 靠它认定"这是一个工具调用帧"。
       if (argsDelta) toolCall.function.arguments = argsDelta;
       else if (delta.arguments_delta != null) toolCall.function.arguments = '';
@@ -309,15 +330,19 @@ export function encodeAsChatChunk(delta, ctx) {
     // 有未发出的参数就补一帧普通 tool_calls 增量，否则安静收尾。
     // 注意只有真的带了参数才 absorb：reasoning item 的收尾也走这个事件，
     // 无参数时把它记进 _toolArgs 会让纯思考轮次被误判成工具轮次。
-    if (delta.arguments == null) return null;
+    if (delta.arguments == null && ensureToolNameDelta(delta.name) == null) return null;
+    // 收尾帧可能才第一次带来名字（Responses 的 .done 带 item 快照）；
+    // 已有名字时不会被空串/非字符串覆盖，也不会重复下发。
+    const stopName = resolveStreamToolName(ctx, delta.index, delta.name);
     const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
-    if (!argsDelta) return null;
-    const toolCall = { index: delta.index, function: { arguments: argsDelta } };
+    if (!argsDelta && stopName == null) return null;
+    const toolCall = { index: delta.index, function: {} };
     if (delta.id) {
       toolCall.id = delta.id;
       toolCall.type = 'function';
     }
-    if (delta.name != null) toolCall.function.name = delta.name;
+    if (stopName != null) toolCall.function.name = stopName;
+    if (argsDelta) toolCall.function.arguments = argsDelta;
     return JSON.stringify({
       id: ctx.id,
       object: 'chat.completion.chunk',
@@ -417,8 +442,52 @@ export function encodeAsMessagesEvent(delta, ctx) {
     out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: ctx._anthropicTextBlockIndex }) });
   };
 
+  const openPendingToolBlock = (srcIndex, pending, allowFallback = false) => {
+    const name = pending.name || (allowFallback ? FALLBACK_TOOL_NAME : null);
+    const hasId = typeof pending.id === 'string' && pending.id.trim() !== '';
+    const id = hasId ? pending.id : (allowFallback ? `toolu_${ctx.id}_${srcIndex}` : null);
+    if (!name || !id) return null;
+    closeTextBlock();
+    const blockIndex = ctx._anthropicNextBlockIndex++;
+    ctx._anthropicPendingTools.delete(srcIndex);
+    ctx._anthropicBlockMap.set(srcIndex, blockIndex);
+    ctx._toolNames.set(srcIndex, name);
+    out.push({
+      event: 'content_block_start',
+      data: JSON.stringify({
+        type: 'content_block_start',
+        index: blockIndex,
+        content_block: { type: 'tool_use', id, name, input: {} },
+      }),
+    });
+    if (pending.arguments) {
+      out.push({
+        event: 'content_block_delta',
+        data: JSON.stringify({
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'input_json_delta', partial_json: pending.arguments },
+        }),
+      });
+    }
+    return blockIndex;
+  };
+
+  const flushPendingToolBlock = (srcIndex) => {
+    const pending = ctx._anthropicPendingTools.get(srcIndex);
+    if (!pending) return null;
+    return openPendingToolBlock(srcIndex, pending, true);
+  };
+
+  const flushPendingToolBlocks = (exceptIndex = null) => {
+    for (const srcIndex of ctx._anthropicPendingTools.keys()) {
+      if (srcIndex !== exceptIndex) flushPendingToolBlock(srcIndex);
+    }
+  };
+
   // 收尾前把还开着的工具块与思考块也关掉，避免留下没有 stop 的块
   const closeOpenToolBlocks = () => {
+    flushPendingToolBlocks();
     for (const [srcIndex, blockIndex] of ctx._anthropicBlockMap) {
       if (ctx._anthropicClosedBlocks.has(srcIndex)) continue;
       ctx._anthropicClosedBlocks.add(srcIndex);
@@ -437,6 +506,7 @@ export function encodeAsMessagesEvent(delta, ctx) {
   if (delta.type === 'thinking') {
     if (delta.thinking_from !== 'anthropic') return null;
     ensureMessageStart();
+    flushPendingToolBlocks();
     const key = delta.index ?? 0;
     let state = ctx._anthropicThinkingBlocks.get(key);
     if (!state) {
@@ -477,35 +547,37 @@ export function encodeAsMessagesEvent(delta, ctx) {
 
   if (delta.type === 'tool_call_delta') {
     ensureMessageStart();
-    const isFirstSeen = !ctx._anthropicBlockMap.has(delta.index);
+    const pending = ctx._anthropicPendingTools.get(delta.index);
+    const isFirstSeen = !ctx._anthropicBlockMap.has(delta.index) && !pending;
     // 参数先过 absorb，纯快照上游在这里就能拿到整份参数
     const argsDelta = absorbToolArguments(ctx, delta.index, delta.arguments_delta, delta.arguments);
     if (isFirstSeen) {
-      closeTextBlock(); // 工具块开始前先收掉文本块，块不能交错
-      const blockIndex = ctx._anthropicNextBlockIndex++;
-      ctx._anthropicBlockMap.set(delta.index, blockIndex);
-      out.push({
-        event: 'content_block_start',
-        data: JSON.stringify({
-          type: 'content_block_start',
-          index: blockIndex,
-          content_block: { type: 'tool_use', id: delta.id, name: delta.name, input: {} },
-        }),
-      });
-      // OpenAI Chat 上游的第一个工具帧同时带 id/name 和第一段 arguments，
-      // 只发 content_block_start 会把这段参数丢掉，客户端拼出来的 JSON 少开头。
-      // Anthropic/Responses 上游的首帧 arguments 是空串，这里天然跳过。
-      if (argsDelta) {
-        out.push({
-          event: 'content_block_delta',
-          data: JSON.stringify({
-            type: 'content_block_delta',
-            index: blockIndex,
-            delta: { type: 'input_json_delta', partial_json: argsDelta },
-          }),
-        });
+      const name = ensureToolNameDelta(delta.name);
+      const pending = {
+        id: delta.id,
+        name,
+        arguments: argsDelta || '',
+      };
+      ctx._anthropicPendingTools.set(delta.index, pending);
+      // Anthropic 的 tool_use.name/id 在 start 之后无法修正，所以首帧无名时
+      // 必须只缓冲参数，不能先发占位名——真名到达后再开块（见下面的 pending
+      // 分支）。只有真名已到才立即开块，此时缺 id 就补一个稳定占位 id。
+      if (name) {
+        flushPendingToolBlocks(delta.index);
+        openPendingToolBlock(delta.index, pending, true);
       }
       return out;
+    }
+    if (pending) {
+      if (!pending.name) pending.name = ensureToolNameDelta(delta.name);
+      if (argsDelta) pending.arguments += argsDelta;
+      if (pending.name) {
+        // 真名到了：先把更早缓冲的工具块按占位冲出去，再以真名开这一块。
+        flushPendingToolBlocks(delta.index);
+        openPendingToolBlock(delta.index, pending, true);
+      }
+      // 仍然无名：继续缓冲参数，等真名、其它内容或收尾来决定名字。
+      return out.length ? out : null;
     }
     if (!argsDelta) return null; // 纯快照的上游在 stop 帧才给参数，这里没有增量
     const blockIndex = ctx._anthropicBlockMap.get(delta.index);
@@ -531,30 +603,42 @@ export function encodeAsMessagesEvent(delta, ctx) {
       }
       return out;
     }
-    if (!ctx._anthropicBlockMap.has(delta.index)) return null; // 不是工具块的收尾（比如文本块），忽略
-    if (ctx._anthropicClosedBlocks.has(delta.index)) return null; // 已经关过，不重复发
-    ctx._anthropicClosedBlocks.add(delta.index);
-    const blockIndex = ctx._anthropicBlockMap.get(delta.index);
-    // 纯快照上游整份参数都在收尾帧里：content_block_stop 之前必须补一条
-    // input_json_delta，否则客户端拿到的 tool_use.input 是空的（老 bug 的
-    // 直接表现就是 "The required parameter file_path is missing"）。
-    const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
-    if (argsDelta) {
-      out.push({
-        event: 'content_block_delta',
-        data: JSON.stringify({
-          type: 'content_block_delta',
-          index: blockIndex,
-          delta: { type: 'input_json_delta', partial_json: argsDelta },
-        }),
-      });
+    if (ctx._anthropicBlockMap.has(delta.index)) {
+      const blockIndex = ctx._anthropicBlockMap.get(delta.index);
+      const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
+      if (argsDelta) {
+        out.push({
+          event: 'content_block_delta',
+          data: JSON.stringify({
+            type: 'content_block_delta',
+            index: blockIndex,
+            delta: { type: 'input_json_delta', partial_json: argsDelta },
+          }),
+        });
+      }
+      if (!ctx._anthropicClosedBlocks.has(delta.index)) {
+        ctx._anthropicClosedBlocks.add(delta.index);
+        out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
+      }
+      return out.length ? out : null;
     }
-    out.push({ event: 'content_block_stop', data: JSON.stringify({ type: 'content_block_stop', index: blockIndex }) });
-    return out;
+    const pending = ctx._anthropicPendingTools.get(delta.index);
+    if (pending) {
+      if (!pending.name) pending.name = ensureToolNameDelta(delta.name);
+      const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
+      if (argsDelta) pending.arguments += argsDelta;
+      flushPendingToolBlocks(delta.index);
+      openPendingToolBlock(delta.index, pending, true);
+      return out;
+    }
+    return null; // 未见过的 stop（如 thinking/text）不应制造工具块
   }
 
   if (delta.type === 'text') {
     ensureMessageStart();
+    // Anthropic 不能在 tool_use 开始后改名；若文本抢先推进流，就为仍无名的工具
+    // 立即开块并兜底，避免稍后的真名改变已观察到的事件顺序。
+    flushPendingToolBlocks();
     ensureTextBlockOpen();
     out.push({
       event: 'content_block_delta',
@@ -679,6 +763,15 @@ export function encodeAsResponsesEvent(delta, ctx) {
   const closeToolItem = (state, delta) => {
     if (state.closed) return;
     state.closed = true;
+    // 收尾帧可能才第一次带来可信的名字（Responses 的 .done 带 item 快照）。
+    // 空串一律忽略；若到收尾时 item 仍然没有名字，补占位名，别把 null 交给客户端。
+    if (typeof delta?.name === 'string' && delta.name.trim() !== '') {
+      state.item.name = delta.name;
+      ctx._toolNames.set(delta.index, delta.name);
+    } else if (!state.item.name) {
+      state.item.name = FALLBACK_TOOL_NAME;
+      ctx._toolNames.set(delta.index, FALLBACK_TOOL_NAME);
+    }
     if (delta?.arguments != null) {
       const argsDelta = absorbToolArguments(ctx, delta.index, '', delta.arguments);
       if (argsDelta) {
@@ -704,7 +797,12 @@ export function encodeAsResponsesEvent(delta, ctx) {
     ensureCreated();
     let state = ctx._responsesToolItems.get(delta.index);
     if (!state) {
-      const item = { id: `fc_${ctx.id}_${delta.index}`, type: 'function_call', call_id: delta.id ?? null, name: delta.name ?? null, arguments: '', status: 'in_progress' };
+      // name 走 resolveStreamToolName：上游首帧就没给名字时才兜底成占位名，
+      // 正常情况下首帧就有真名。Responses 的 item 一旦 output_item.added 发出去，
+      // 客户端就认这个 name 了，所以这里不能留 null（严格客户端会当成
+      // "匿名 function_call" 直接报错）。
+      const itemName = resolveStreamToolName(ctx, delta.index, delta.name) ?? null;
+      const item = { id: `fc_${ctx.id}_${delta.index}`, type: 'function_call', call_id: delta.id ?? null, name: itemName, arguments: '', status: 'in_progress' };
       const outputIndex = ctx._responsesNextOutputIndex++;
       state = { item, outputIndex, closed: false };
       ctx._responsesToolItems.set(delta.index, state);
@@ -713,8 +811,9 @@ export function encodeAsResponsesEvent(delta, ctx) {
         event: 'response.output_item.added',
         data: JSON.stringify({ type: 'response.output_item.added', output_index: outputIndex, item }),
       });
-    } else if (delta.name != null) {
-      state.item.name = delta.name; // 首帧 name 为空被兜底过、后续帧才补上的罕见形状
+    } else if (typeof delta.name === 'string' && delta.name.trim() !== '') {
+      // 只在真的有新名字时更新。空串和非字符串绝不能污染客户端状态。
+      state.item.name = delta.name;
     }
     // 参数走统一的吸收逻辑：纯快照上游（只有 .done 带 arguments）在这里就
     // 补出整份参数，增量上游照旧逐段转发。
@@ -865,6 +964,7 @@ export function newStreamContext(model) {
     // Anthropic 目标：源 index -> 分配的 content block index（从 1 开始，
     // 0 留给文本流，和文本编码里硬编码的 index:0 保持一致）。
     _anthropicBlockMap: new Map(),
+    _anthropicPendingTools: new Map(),
     _anthropicNextBlockIndex: 1,
     // Anthropic 事件序列的合法性状态：message_start 只能发一次，文本块要
     // 配对 start/stop，工具块不能重复 stop。
@@ -892,6 +992,11 @@ export function newStreamContext(model) {
     // 既用于"已发出的前缀"判重（快照上游不能重复发整份参数），也是
     // 收尾时判断这一轮到底有没有工具调用的依据（finish_reason 修正）。
     _toolArgs: new Map(),
+    // 每个 canonical 工具 index 已经"对客户端生效"的名字，由
+    // resolveStreamToolName 维护。用途只有一个：区分"这个工具还从没下发过名字"
+    // 和"已经有名字了、后续帧的空串只是噪声"。前者要兜底，后者必须无视，
+    // 否则上游每帧的空 name 会把首帧真名覆盖成占位名。
+    _toolNames: new Map(),
     // 上游在流中途（Anthropic 的 message_start）先报过一次的 usage，
     // 等收尾事件到达时与之合并，见 resolveUsage。
     _pendingUsage: null,
